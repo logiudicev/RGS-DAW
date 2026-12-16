@@ -1,0 +1,94 @@
+# Builds RGS-DAW and runs every test on each push and pull request.
+# Linux runs GCC (Debug), Clang (Release) and the RealtimeSanitizer build, with
+# a virtual display and software Vulkan so the GPU tests run too.
+# macOS and Windows build and run the unit tests.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC Debug
+            preset: linux-debug
+            cxx: g++
+          - name: Clang Release
+            preset: linux-release
+            cxx: clang++
+          - name: RealtimeSanitizer
+            preset: linux-rtsan
+            cxx: clang++-20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build and test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build clang-20 libclang-rt-20-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
+            libxfixes-dev libxkbcommon-dev libxtst-dev libgl-dev \
+            xvfb mesa-vulkan-drivers libvulkan1 jackd2 xdotool
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/${{ matrix.preset }}/_deps
+          key: deps-${{ matrix.preset }}-${{ hashFiles('cmake/Dependencies.cmake', 'libs/songfile/CMakeLists.txt') }}
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Test
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --preset ${{ matrix.preset }}
+
+  macos:
+    name: macOS Debug
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/mac-debug/_deps
+          key: deps-mac-${{ hashFiles('cmake/Dependencies.cmake', 'libs/songfile/CMakeLists.txt') }}
+      - name: Configure
+        run: cmake --preset mac-debug
+      - name: Build
+        run: cmake --build --preset mac-debug
+      - name: Test
+        run: ctest --preset mac-debug
+
+  windows:
+    name: Windows MSVC Debug
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/windows-msvc-debug/_deps
+          key: deps-windows-${{ hashFiles('cmake/Dependencies.cmake', 'libs/songfile/CMakeLists.txt') }}
+      - name: Configure
+        run: cmake --preset windows-msvc-debug
+      - name: Build
+        run: cmake --build --preset windows-msvc-debug
+      - name: Test
+        run: ctest --preset windows-msvc-debug
