@@ -22,12 +22,25 @@ struct PickerItem {
 class Picker {
 public:
     void Open(std::string prompt, std::vector<PickerItem> items) {
+        textMode_ = false;
+        submit_ = nullptr;
         prompt_ = std::move(prompt);
         items_ = std::move(items);
         query_.clear();
         open_ = true;
         Refilter();
     }
+    // Free-text prompt: Enter submits whatever was typed.
+    void OpenText(std::string prompt, std::string initial, std::function<void(const std::string&)> submit) {
+        prompt_ = std::move(prompt);
+        items_.clear();
+        visible_.clear();
+        query_ = std::move(initial);
+        submit_ = std::move(submit);
+        textMode_ = true;
+        open_ = true;
+    }
+    bool IsTextPrompt() const noexcept { return textMode_; }
     void Close() { open_ = false; }
     // Swaps the items of an open picker, keeping what was typed.
     void ReplaceItems(std::vector<PickerItem> items) {
@@ -38,7 +51,7 @@ public:
 
     void Type(const std::string& text) {
         query_ += text;
-        Refilter();
+        if (!textMode_) Refilter();
     }
     void Backspace() {
         if (query_.empty()) return;
@@ -46,7 +59,7 @@ public:
         std::size_t cut = query_.size() - 1;
         while (cut > 0 && (static_cast<unsigned char>(query_[cut]) & 0xC0) == 0x80) --cut;
         query_.erase(cut);
-        Refilter();
+        if (!textMode_) Refilter();
     }
     void Move(int step) {
         if (visible_.empty()) return;
@@ -54,6 +67,13 @@ public:
     }
     // Closes the picker, then runs the chosen item's action.
     void Choose() {
+        if (textMode_) {
+            auto submit = submit_;
+            const std::string text = query_;
+            open_ = false;
+            if (submit) submit(text);
+            return;
+        }
         if (visible_.empty()) return;
         auto action = items_[visible_[static_cast<std::size_t>(selected_)]].choose;
         open_ = false;
@@ -81,6 +101,8 @@ private:
     }
 
     bool open_ = false;
+    bool textMode_ = false;
+    std::function<void(const std::string&)> submit_;
     std::string prompt_;
     std::string query_;
     std::vector<PickerItem> items_;

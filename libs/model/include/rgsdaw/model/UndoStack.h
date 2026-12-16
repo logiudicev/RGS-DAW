@@ -32,6 +32,13 @@ public:
     std::string RedoName() const { return undone_.empty() ? std::string() : undone_.back()->Name(); }
     std::size_t UndoDepth() const noexcept { return done_.size(); }
 
+    // Renames the project (Save As). The name is file-level metadata, like the
+    // folder it lives in, so this is not an undo step.
+    void SetProjectName(std::string name) {
+        project_.name = std::move(name);
+        ++version_;
+    }
+
     // Stops the next Do from merging into the current last step.
     void BreakMerge() noexcept { mergeOpen_ = false; }
 

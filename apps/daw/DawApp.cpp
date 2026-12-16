@@ -3,6 +3,7 @@
 #include "Theme.h"
 
 #include "rgsdaw/core/Version.h"
+#include "rgsdaw/model/ProjectFile.h"
 
 #include <SDL3/SDL.h>
 
@@ -100,14 +101,158 @@ void DawApp::OpenPalette() {
     SDL_StartTextInput(window_);
 }
 
-void DawApp::Quit() { running_ = false; }
+void DawApp::Quit() {
+    if (ConfirmDiscard("app.quit", "quit")) running_ = false;
+}
 
 // --- Recording -----------------------------------------------------------------
 
 std::filesystem::path DawApp::TakesFolder() const {
-    if (const char* forced = std::getenv("RGSDAW_TAKES_DIR")) return forced;
-    const char* home = std::getenv("HOME");
-    return std::filesystem::path(home != nullptr ? home : ".") / "Music" / "RGS-DAW" / undo_.Document().name / "takes";
+    return projectDir_ / model::kTakesFolderName;
+}
+
+// --- Project files ---------------------------------------------------------------
+
+bool DawApp::IsDirty() const { return !(undo_.Document() == savedProject_); }
+
+void DawApp::UpdateWindowTitle() {
+    const std::string title = undo_.Document().name + (IsDirty() ? " *" : "") + " - RGS-DAW";
+    if (title != windowTitle_) {
+        windowTitle_ = title;
+        SDL_SetWindowTitle(window_, title.c_str());
+    }
+}
+
+bool DawApp::ConfirmDiscard(const std::string& commandId, const char* what) {
+    if (!IsDirty()) return true;
+    const std::uint64_t now = SDL_GetTicks();
+    if (pendingDiscard_ == commandId && now < pendingDiscardUntil_) {
+        pendingDiscard_.clear();
+        return true;
+    }
+    pendingDiscard_ = commandId;
+    pendingDiscardUntil_ = now + 3000;
+    pluginNote_ = std::string("Unsaved changes: press again to ") + what + " without saving (Ctrl+S saves)";
+    DamageAll();
+    return false;
+}
+
+// A fresh session gets a time-stamped folder; Save As renames it.
+void DawApp::StartUntitledProject() {
+    char stamp[32];
+    const std::time_t now = std::time(nullptr);
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
+    projectDir_ = model::DefaultProjectsRoot() / (std::string("Untitled-") + stamp);
+    projectNamed_ = false;
+}
+
+bool DawApp::SaveTo(const std::filesystem::path& folder, const std::string& name) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (folder != projectDir_) {
+        if (fs::exists(folder, ec)) {
+            pluginNote_ = "Cannot save: " + folder.string() + " already exists";
+            return false;
+        }
+        fs::create_directories(folder.parent_path(), ec);
+        if (fs::exists(projectDir_, ec)) {
+            if (projectNamed_) {
+                fs::copy(projectDir_, folder, fs::copy_options::recursive, ec); // Save As keeps the original
+            } else {
+                fs::rename(projectDir_, folder, ec); // an untitled session becomes the named project
+            }
+            if (ec) {
+                pluginNote_ = "Cannot save to " + folder.string() + ": " + ec.message();
+                return false;
+            }
+        }
+        projectDir_ = folder;
+        takeClips_.clear();
+    }
+    undo_.SetProjectName(name);
+    std::string error;
+    if (!model::SaveProject(projectDir_, undo_.Document(), error)) {
+        pluginNote_ = "Cannot save: " + error;
+        return false;
+    }
+    projectNamed_ = true;
+    savedProject_ = undo_.Document();
+    pluginNote_ = "Saved " + projectDir_.string();
+    return true;
+}
+
+void DawApp::SaveProject() {
+    if (!projectNamed_) {
+        SaveProjectAs();
+        return;
+    }
+    SaveTo(projectDir_, undo_.Document().name);
+    DamageAll();
+}
+
+void DawApp::SaveProjectAs() {
+    const std::string current = projectNamed_ ? undo_.Document().name : std::string();
+    picker_.OpenText("Project name", current, [this](const std::string& typed) {
+        const std::string folderName = model::SafeFolderName(typed);
+        SaveTo(model::DefaultProjectsRoot() / folderName, typed.empty() ? folderName : typed);
+        DamageAll();
+    });
+    pluginPickerTrack_.reset();
+    SDL_StartTextInput(window_);
+}
+
+void DawApp::LoadFrom(const std::filesystem::path& folder) {
+    const model::ProjectLoadResult loaded = model::LoadProject(folder);
+    if (!loaded.Ok()) {
+        const model::ProjectError& e = loaded.errors.front();
+        pluginNote_ = "Cannot open " + folder.filename().string() + ": " + (e.path.empty() ? "" : e.path + " ") + e.message;
+        return;
+    }
+    if (engine_.IsRecording()) StopRecording();
+    engine_.Stop();
+    undo_ = model::UndoStack(*loaded.project);
+    savedProject_ = *loaded.project;
+    projectDir_ = folder;
+    projectNamed_ = true;
+    takeClips_.clear();
+    controller_.Select(std::nullopt);
+    controller_.FixSelection();
+    pluginNote_ = "Opened " + folder.filename().string();
+}
+
+void DawApp::OpenProject() {
+    std::vector<PickerItem> items;
+    for (const std::filesystem::path& folder : model::ListProjects(model::DefaultProjectsRoot())) {
+        const model::ProjectLoadResult info = model::LoadProject(folder);
+        const std::string name = info.Ok() ? info.project->name : folder.filename().string();
+        const std::string hint = info.Ok() ? std::to_string(info.project->tracks.size()) + " tracks" : "cannot read";
+        items.push_back({name, hint, [this, folder] {
+            // Unsaved changes: the first choice warns; choosing again within 3 s opens.
+            if (ConfirmDiscard("file.open", "open another project")) {
+                LoadFrom(folder);
+            }
+            DamageAll();
+        }});
+    }
+    if (items.empty()) items.push_back({"No saved projects in " + model::DefaultProjectsRoot().string(), "", nullptr});
+    picker_.Open(IsDirty() ? "Open a project (unsaved changes here)" : "Open a project", std::move(items));
+    pluginPickerTrack_.reset();
+    SDL_StartTextInput(window_);
+}
+
+void DawApp::NewProject() {
+    if (!ConfirmDiscard("file.new", "start a new project")) return;
+    if (engine_.IsRecording()) StopRecording();
+    engine_.Stop();
+    undo_ = model::UndoStack(model::Project{});
+    controller_.AddTrack();
+    undo_ = model::UndoStack(undo_.Document());
+    savedProject_ = undo_.Document();
+    takeClips_.clear();
+    StartUntitledProject();
+    controller_.FixSelection();
+    pluginNote_ = "New project";
+    DamageAll();
 }
 
 bool DawApp::HasAudioInput() const { return device_ != nullptr; }
@@ -157,8 +302,9 @@ void DawApp::StopRecording() {
     std::uint64_t dropped = 0;
     for (const audio::FinishedTake& take : finished) {
         dropped += take.droppedFrames;
-        takeClips_.erase(take.file.string()); // reload from disk
-        undo_.Do(model::MakeSetTake(undo_.Document(), take.trackId, take.file.string()));
+        const std::string relative = std::string(model::kTakesFolderName) + "/" + take.file.filename().string();
+        takeClips_.erase(relative); // reload from disk
+        undo_.Do(model::MakeSetTake(undo_.Document(), take.trackId, relative));
     }
     pluginNote_ = dropped > 0 ? "Recording lost " + std::to_string(dropped) + " samples (disk too slow)"
                               : (finished.empty() ? "" : "Recorded " + std::to_string(finished.size()) + " take(s)");
@@ -170,7 +316,8 @@ std::shared_ptr<const audio::Clip> DawApp::TakeClip(const std::string& file) {
     if (auto it = takeClips_.find(file); it != takeClips_.end()) return it->second;
     audio::WavInfo info;
     std::string error;
-    std::shared_ptr<const audio::Clip> clip = audio::ReadWav(file, info, error);
+    // Take paths are relative to the project folder.
+    std::shared_ptr<const audio::Clip> clip = audio::ReadWav(projectDir_ / file, info, error);
     if (!clip) pluginNote_ = error;
     takeClips_[file] = clip;
     return clip;
@@ -362,6 +509,8 @@ bool DawApp::Init(std::string& error) {
     // A new project starts with one track, and that isn't an undo step.
     controller_.AddTrack();
     undo_ = model::UndoStack(undo_.Document());
+    savedProject_ = undo_.Document();
+    StartUntitledProject();
     controller_.FixSelection();
 
     if (!options_.noAudio) {
@@ -489,8 +638,10 @@ void DawApp::HandleKey(const SDL_Event& event) {
 void DawApp::HandleEvent(const SDL_Event& event) {
     switch (event.type) {
     case SDL_EVENT_QUIT:
+        running_ = false; // e.g. SIGTERM: the session is ending anyway
+        break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        running_ = false;
+        Quit(); // close button: same as Ctrl+Q, asks twice if unsaved
         break;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
@@ -586,7 +737,8 @@ void DawApp::DrawFrame() {
     list_.AddRect(l.header, theme::kPanel, white);
     list_.AddRect({0, l.header.Bottom() - line, l.header.w, line}, theme::kBorder, white);
     const float nameW = bold_->Draw(list_, {pad, centredY(l.header, *bold_)}, "RGS-DAW", theme::kAccent);
-    regular_->Draw(list_, {pad + nameW + pad, centredY(l.header, *regular_)}, undo_.Document().name, theme::kText);
+    const std::string projectLabel = undo_.Document().name + (IsDirty() ? "  (unsaved)" : "");
+    regular_->Draw(list_, {pad + nameW + pad, centredY(l.header, *regular_)}, projectLabel, theme::kText);
 
     list_.AddRect(l.meter, theme::kBackground, white);
     const float barGap = line;
@@ -789,7 +941,8 @@ void DawApp::DrawPicker(float s, float pad) {
         y += rowH;
     }
     if (rows == 0) {
-        regular_->Draw(list_, {box.x + 2 * pad, y + std::round(6 * s)}, "No matches", theme::kTextDim);
+        const char* hint = picker_.IsTextPrompt() ? "Enter to confirm, Esc to cancel" : "No matches";
+        regular_->Draw(list_, {box.x + 2 * pad, y + std::round(6 * s)}, hint, theme::kTextDim);
     }
 }
 
@@ -825,6 +978,7 @@ int DawApp::Run() {
             break;
         }
         SyncWithDocument();
+        UpdateWindowTitle();
         engine_.CollectGarbage();
         if (animating) {
             UpdateMeter(static_cast<double>(SDL_GetTicksNS()) * 1e-9);

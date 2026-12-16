@@ -13,7 +13,8 @@ add_executable(rgsdaw_unit_tests
     unit/audio/TestRecording.cpp
     unit/model/TestUndoStack.cpp
     unit/model/TestCommands.cpp
-    unit/model/TestRecordingModel.cpp)
+    unit/model/TestRecordingModel.cpp
+    unit/model/TestProjectFile.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core

@@ -34,6 +34,11 @@ public:
     virtual bool CanRecord() const { return false; }
     virtual void ChooseInputDevice() {}
     virtual bool HasAudioInput() const { return false; }
+    // Project files.
+    virtual void NewProject() {}
+    virtual void SaveProject() {}
+    virtual void SaveProjectAs() {}
+    virtual void OpenProject() {}
 };
 
 class Controller {

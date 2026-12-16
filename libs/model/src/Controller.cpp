@@ -167,6 +167,12 @@ void Controller::RegisterAll() {
                    [this] { return selected_ && services_.PluginNeedsReload(*selected_); },
                    [this] { if (selected_) services_.ReloadPlugin(*selected_); }});
 
+    commands_.Add({"file.new", "New project", {{Letter('n'), kModCtrl}}, false, nullptr, [this] { services_.NewProject(); }});
+    commands_.Add({"file.open", "Open project", {{Letter('o'), kModCtrl}}, false, nullptr, [this] { services_.OpenProject(); }});
+    commands_.Add({"file.save", "Save project", {{Letter('s'), kModCtrl}}, false, nullptr, [this] { services_.SaveProject(); }});
+    commands_.Add({"file.save_as", "Save project as", {{Letter('s'), kModCtrl | kModShift}}, false, nullptr,
+                   [this] { services_.SaveProjectAs(); }});
+
     commands_.Add({"app.palette", "Command palette", {{Letter('k'), kModCtrl}, {Letter('p'), kModCtrl | kModShift}},
                    false, nullptr, [this] { services_.OpenPalette(); }});
     commands_.Add({"app.quit", "Quit RGS-DAW", {{Letter('q'), kModCtrl}}, false, nullptr,

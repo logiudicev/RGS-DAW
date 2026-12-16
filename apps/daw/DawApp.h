@@ -64,6 +64,10 @@ private:
     bool IsPlaying() const override;
     void OpenPalette() override;
     void Quit() override;
+    void NewProject() override;
+    void SaveProject() override;
+    void SaveProjectAs() override;
+    void OpenProject() override;
     void ToggleRecord() override;
     bool CanRecord() const override;
     void ChooseInputDevice() override;
@@ -89,6 +93,13 @@ private:
     void SyncWithDocument();
     void PushGraph();
     void StopRecording();
+    bool SaveTo(const std::filesystem::path& folder, const std::string& name);
+    void LoadFrom(const std::filesystem::path& folder);
+    void StartUntitledProject();
+    bool IsDirty() const;
+    // Asks for a second press within 3 s before throwing away unsaved work.
+    bool ConfirmDiscard(const std::string& commandId, const char* what);
+    void UpdateWindowTitle();
     std::shared_ptr<const audio::Clip> TakeClip(const std::string& file);
     std::filesystem::path TakesFolder() const;
     bool InputMetersActive() const;
@@ -121,6 +132,14 @@ private:
     model::Controller controller_{undo_, *this};
     std::uint64_t syncedVersion_ = ~0ull;
     Picker picker_;
+
+    // Project folder: every session has one (untitled ones are named by time).
+    std::filesystem::path projectDir_;
+    bool projectNamed_ = false;   // saved under a name at least once
+    model::Project savedProject_; // the document as last saved or opened
+    std::string pendingDiscard_;  // command waiting for its confirming second press
+    std::uint64_t pendingDiscardUntil_ = 0;
+    std::string windowTitle_;
 
     audio::Recorder recorder_;
     std::map<std::string, std::shared_ptr<const audio::Clip>> takeClips_; // loaded takes by file

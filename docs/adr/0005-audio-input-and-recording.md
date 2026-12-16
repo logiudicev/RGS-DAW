@@ -43,9 +43,8 @@ input monitoring with an on/off toggle.
 - **Recording:** armed input tracks record while the transport records. The
   audio thread writes into a lock-free ring per track (4 seconds deep); a disk
   thread drains the rings into 32-bit float WAV files every 10 ms. Dropped
-  samples (disk too slow) are counted and reported. Takes are saved under
-  `~/Music/RGS-DAW/<project>/takes/` until projects have folders of their own
-  (override with `RGSDAW_TAKES_DIR`). A take is an undoable change to the
+  samples (disk too slow) are counted and reported. Takes are saved in the
+  project folder's `takes/` (ADR 0006), referenced by relative path. A take is an undoable change to the
   track; undo never deletes the file.
 - **Playback of takes:** loaded into memory and played in time with the
   transport while the track is not armed.
