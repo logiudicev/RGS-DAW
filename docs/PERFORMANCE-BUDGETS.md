@@ -31,3 +31,11 @@ in other JACK tools is kept and playback starts instantly. Its callback runs
 every block (375 times a second at 128 frames) and writes silence; on the
 cloud VM that costs 0.65% of a core. If this proves too high on real hardware,
 the option is to deactivate the client after a few idle seconds.
+
+## RealtimeSanitizer exemptions
+
+One, on purpose: `FutexWake` (libs/plugins/src/Protocol.cpp), the `FUTEX_WAKE`
+syscall the audio thread uses to tell a plugin host process that a block is
+ready. RTSan flags every raw `syscall()`, but `FUTEX_WAKE` never blocks; it
+wakes the sleeper and returns, without allocating, locking or touching files.
+Any new exemption needs the same written justification here.

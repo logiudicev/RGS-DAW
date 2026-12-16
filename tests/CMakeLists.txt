@@ -100,3 +100,29 @@ target_link_libraries(jack_smoke PRIVATE rgsdaw::audio)
 rgsdaw_set_warnings(jack_smoke)
 add_test(NAME jack_smoke COMMAND jack_smoke)
 set_tests_properties(jack_smoke PROPERTIES SKIP_RETURN_CODE 77 LABELS audio)
+
+# --- Plugin hosting (Linux): test plugins and integration tests --------------
+if(TARGET rgsdaw::plugins)
+    set(RGSDAW_TEST_PLUGIN_DIR "${CMAKE_BINARY_DIR}/test-plugins")
+    function(rgsdaw_test_plugin name)
+        add_library(${name} MODULE plugins/TestPlugins.cpp)
+        target_link_libraries(${name} PRIVATE rgsdaw::clap)
+        set_target_properties(${name} PROPERTIES PREFIX "" SUFFIX ".clap"
+            LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/${ARGV1}")
+    endfunction()
+    rgsdaw_test_plugin(rgsdaw-test-plugins good)
+    rgsdaw_test_plugin(rgsdaw-test-crash-on-scan bad)
+    target_compile_definitions(rgsdaw-test-crash-on-scan PRIVATE RGSDAW_TEST_BAD_SCAN=1)
+    rgsdaw_test_plugin(rgsdaw-test-hang-on-scan bad)
+    target_compile_definitions(rgsdaw-test-hang-on-scan PRIVATE RGSDAW_TEST_BAD_SCAN=2)
+
+    add_executable(plugin_tests unit/TestMain.cpp plugins/TestPluginHosting.cpp)
+    target_link_libraries(plugin_tests PRIVATE rgsdaw::plugins rgsdaw::doctest)
+    target_compile_definitions(plugin_tests PRIVATE
+        RGSDAW_PLUGHOST="$<TARGET_FILE:plughost>"
+        RGSDAW_TEST_PLUGIN_DIR="${RGSDAW_TEST_PLUGIN_DIR}")
+    rgsdaw_set_warnings(plugin_tests)
+    add_dependencies(plugin_tests plughost rgsdaw-test-plugins rgsdaw-test-crash-on-scan rgsdaw-test-hang-on-scan)
+    add_test(NAME plugin_tests COMMAND plugin_tests)
+    set_tests_properties(plugin_tests PROPERTIES LABELS plugins)
+endif()

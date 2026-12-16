@@ -25,6 +25,11 @@ add_subdirectory(libs/songfile)
 add_subdirectory(libs/ui)
 add_subdirectory(libs/audio)
 add_subdirectory(libs/model)
+# Out-of-process plugin hosting is Linux-only in milestone 1.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_subdirectory(libs/plugins)
+    add_subdirectory(apps/plughost)
+endif()
 add_subdirectory(apps/daw)
 add_subdirectory(tools)
 

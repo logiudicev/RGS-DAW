@@ -29,6 +29,11 @@ public:
         Refilter();
     }
     void Close() { open_ = false; }
+    // Swaps the items of an open picker, keeping what was typed.
+    void ReplaceItems(std::vector<PickerItem> items) {
+        items_ = std::move(items);
+        Refilter();
+    }
     bool IsOpen() const noexcept { return open_; }
 
     void Type(const std::string& text) {

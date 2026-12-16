@@ -81,4 +81,16 @@ set_target_properties(rgsdaw_harfbuzz PROPERTIES CXX_STANDARD 17 POSITION_INDEPE
 # The amalgamation has more sections than MSVC's default object format allows.
 target_compile_options(rgsdaw_harfbuzz PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 
+# --- CLAP: plugin API headers (MIT) ------------------------------------------
+# Header-only; we skip its CMakeLists.txt and define our own include target.
+FetchContent_Declare(clap
+    GIT_REPOSITORY https://github.com/free-audio/clap.git
+    GIT_TAG        1.2.11
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  rgsdaw-headers-only)
+FetchContent_MakeAvailable(clap)
+add_library(rgsdaw_clap INTERFACE)
+add_library(rgsdaw::clap ALIAS rgsdaw_clap)
+target_include_directories(rgsdaw_clap SYSTEM INTERFACE "${clap_SOURCE_DIR}/include")
+
 unset(CMAKE_POLICY_VERSION_MINIMUM)

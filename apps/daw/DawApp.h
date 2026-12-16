@@ -21,8 +21,18 @@
 #include "rgsdaw/ui/Text.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
+#include <vector>
+
+#if RGSDAW_HAVE_PLUGINS
+#include "rgsdaw/plugins/RemotePlugin.h"
+#include "rgsdaw/plugins/Scanner.h"
+#endif
 
 struct SDL_Window;
 union SDL_Event;
@@ -51,6 +61,17 @@ private:
     bool IsPlaying() const override;
     void OpenPalette() override;
     void Quit() override;
+    void ChoosePlugin(std::uint32_t trackId) override;
+    bool CanChoosePlugin() const override;
+    void OpenPluginEditor(std::uint32_t trackId) override;
+    void ReloadPlugin(std::uint32_t trackId) override;
+    bool PluginNeedsReload(std::uint32_t trackId) const override;
+
+    // Plugins: scanning in the background, one sandboxed host per track slot.
+    void StartPluginScan();
+    void SyncPlugins();
+    void LaunchPlugin(std::uint32_t trackId, const model::PluginRef& ref);
+    void WakeUi();
 
     bool Init(std::string& error);
     void StartAudio();
@@ -99,6 +120,23 @@ private:
     float scale_ = 1.0f;
     bool running_ = true;
     std::uint64_t framesDrawn_ = 0;
+    std::uint32_t wakeEvent_ = 0; // SDL user event type posted by background threads
+
+#if RGSDAW_HAVE_PLUGINS
+    struct PluginSlot {
+        model::PluginRef ref;
+        std::shared_ptr<plugins::RemotePlugin> remote;
+    };
+    std::map<std::uint32_t, PluginSlot> pluginSlots_; // by track id
+    std::string pluginHostPath_;
+    std::thread scanThread_;
+    mutable std::mutex scanMutex_;
+    bool scanDone_ = false;
+    plugins::ScanResult scanResult_;
+#endif
+    std::string pluginNote_; // last plugin message for the status bar
+    std::optional<std::uint32_t> pluginPickerTrack_; // set while the plugin chooser is open
+    std::vector<PickerItem> PluginPickerItems(std::uint32_t trackId);
 };
 
 } // namespace rgsdaw::app

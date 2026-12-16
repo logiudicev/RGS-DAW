@@ -26,6 +26,17 @@ constexpr double kMeterFrameSeconds = 1.0 / 30.0;
 constexpr float kMeterFallDbPerSecond = 24.0f;
 constexpr std::size_t kPickerRows = 10;
 
+// Shortens text with "..." so it fits in `width` pixels.
+std::string FitText(ui::Font& font, const std::string& text, float width) {
+    if (font.Measure(text) <= width) return text;
+    std::string cut = text;
+    while (!cut.empty() && font.Measure(cut + "...") > width) {
+        cut.pop_back();
+        while (!cut.empty() && (static_cast<unsigned char>(cut.back()) & 0xC0) == 0x80) cut.pop_back(); // whole UTF-8 chars
+    }
+    return cut + "...";
+}
+
 model::KeyChord ToChord(const SDL_KeyboardEvent& key) {
     std::uint8_t mods = model::kModNone;
     if (key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) mods |= model::kModCtrl; // Cmd on macOS
@@ -42,6 +53,12 @@ DawApp::~DawApp() {
     if (device_) {
         device_->Stop(); // no audio callbacks after this
     }
+#if RGSDAW_HAVE_PLUGINS
+    if (scanThread_.joinable()) {
+        scanThread_.join();
+    }
+    pluginSlots_.clear();
+#endif
     regular_.reset();
     bold_.reset();
     renderer_.reset();
@@ -73,10 +90,137 @@ void DawApp::OpenPalette() {
         items.push_back({c->title, hint, [this, id] { controller_.Commands().Run(id); }});
     }
     picker_.Open("Run a command", std::move(items));
+    pluginPickerTrack_.reset();
     SDL_StartTextInput(window_);
 }
 
 void DawApp::Quit() { running_ = false; }
+
+void DawApp::WakeUi() {
+    // Called from background threads; SDL_PushEvent is thread-safe.
+    SDL_Event e{};
+    e.type = wakeEvent_;
+    SDL_PushEvent(&e);
+}
+
+#if RGSDAW_HAVE_PLUGINS
+
+void DawApp::StartPluginScan() {
+    const char* base = SDL_GetBasePath();
+    pluginHostPath_ = (std::filesystem::path(base != nullptr ? base : "") / "plughost").string();
+    scanThread_ = std::thread([this] {
+        const auto files = plugins::FindPluginFiles(plugins::DefaultSearchPaths());
+        auto result = plugins::ScanPlugins(pluginHostPath_, files, plugins::DefaultCacheFile(), 10000,
+                                           [this](const plugins::ScanResult& soFar) {
+                                               {
+                                                   std::lock_guard lock(scanMutex_);
+                                                   scanResult_ = soFar;
+                                               }
+                                               WakeUi();
+                                           });
+        {
+            std::lock_guard lock(scanMutex_);
+            scanResult_ = std::move(result);
+            scanDone_ = true;
+        }
+        WakeUi();
+    });
+}
+
+bool DawApp::CanChoosePlugin() const { return true; }
+
+std::vector<PickerItem> DawApp::PluginPickerItems(std::uint32_t trackId) {
+    std::vector<PickerItem> items;
+    {
+        std::lock_guard lock(scanMutex_);
+        {
+            for (const plugins::PluginInfo& p : scanResult_.plugins) {
+                model::PluginRef ref{p.path, p.id, p.name};
+                items.push_back({p.name, p.vendor, [this, trackId, ref] {
+                    controller_.Select(trackId);
+                    controller_.SetPluginForSelected(ref);
+                }});
+            }
+            for (const plugins::ScanFailure& f : scanResult_.failures) {
+                items.push_back({std::filesystem::path(f.path).filename().string() + " (unavailable)", f.reason, nullptr});
+            }
+            if (!scanDone_) {
+                items.push_back({"Still scanning for plugins...", "", nullptr});
+            } else if (items.empty()) {
+                items.push_back({"No CLAP plugins found (set CLAP_PATH or use ~/.clap)", "", nullptr});
+            }
+        }
+    }
+    return items;
+}
+
+void DawApp::ChoosePlugin(std::uint32_t trackId) {
+    picker_.Open("Choose a plugin", PluginPickerItems(trackId));
+    pluginPickerTrack_ = trackId;
+    SDL_StartTextInput(window_);
+}
+
+void DawApp::OpenPluginEditor(std::uint32_t trackId) {
+    if (auto it = pluginSlots_.find(trackId); it != pluginSlots_.end()) {
+        it->second.remote->ShowEditor();
+    }
+}
+
+void DawApp::ReloadPlugin(std::uint32_t trackId) {
+    if (auto it = pluginSlots_.find(trackId); it != pluginSlots_.end()) {
+        const model::PluginRef ref = it->second.ref;
+        LaunchPlugin(trackId, ref);
+        PushGraph();
+        DamageAll();
+    }
+}
+
+bool DawApp::PluginNeedsReload(std::uint32_t trackId) const {
+    const auto it = pluginSlots_.find(trackId);
+    if (it == pluginSlots_.end()) return false;
+    const auto state = it->second.remote->GetState();
+    return state == plugins::RemotePlugin::State::Crashed || state == plugins::RemotePlugin::State::Failed;
+}
+
+void DawApp::LaunchPlugin(std::uint32_t trackId, const model::PluginRef& ref) {
+    plugins::LaunchInfo info{pluginHostPath_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048};
+    std::string error;
+    auto remote = plugins::RemotePlugin::Launch(info, [this] { WakeUi(); }, error);
+    if (!remote) {
+        pluginNote_ = error;
+        pluginSlots_.erase(trackId);
+        return;
+    }
+    // The old host (if any) shuts down when the last graph using it is freed.
+    pluginSlots_[trackId] = {ref, std::move(remote)};
+}
+
+// Starts or stops plugin hosts so they match the document.
+void DawApp::SyncPlugins() {
+    for (auto it = pluginSlots_.begin(); it != pluginSlots_.end();) {
+        const model::Track* t = undo_.Document().FindTrack(it->first);
+        it = (t == nullptr || !t->plugin) ? pluginSlots_.erase(it) : std::next(it);
+    }
+    for (const model::Track& t : undo_.Document().tracks) {
+        if (!t.plugin) continue;
+        const auto it = pluginSlots_.find(t.id);
+        if (it == pluginSlots_.end() || !(it->second.ref == *t.plugin)) {
+            LaunchPlugin(t.id, *t.plugin);
+        }
+    }
+}
+
+#else
+
+void DawApp::StartPluginScan() {}
+bool DawApp::CanChoosePlugin() const { return false; }
+void DawApp::ChoosePlugin(std::uint32_t) {}
+void DawApp::OpenPluginEditor(std::uint32_t) {}
+void DawApp::ReloadPlugin(std::uint32_t) {}
+bool DawApp::PluginNeedsReload(std::uint32_t) const { return false; }
+void DawApp::SyncPlugins() {}
+
+#endif
 
 // --- Setup -------------------------------------------------------------------
 
@@ -102,6 +246,9 @@ bool DawApp::Init(std::string& error) {
     if (!regular_ || !bold_) {
         return false;
     }
+
+    wakeEvent_ = SDL_RegisterEvents(1);
+    StartPluginScan();
 
     // A new project starts with one track, and that isn't an undo step.
     controller_.AddTrack();
@@ -140,6 +287,7 @@ void DawApp::SyncWithDocument() {
     }
     syncedVersion_ = undo_.Version();
     controller_.FixSelection();
+    SyncPlugins();
     PushGraph();
     DamageAll();
 }
@@ -155,6 +303,11 @@ void DawApp::PushGraph() {
         node.toneLevel = 0.2f;
         node.gain = DbToLinear(track.gainDb);
         node.muted = track.muted;
+#if RGSDAW_HAVE_PLUGINS
+        if (auto it = pluginSlots_.find(track.id); it != pluginSlots_.end()) {
+            node.insert = it->second.remote;
+        }
+#endif
         graph->tracks.push_back(node);
     }
     graph->Prepare();
@@ -186,6 +339,7 @@ void DawApp::HandlePickerKey(const SDL_Event& event) {
     }
     if (!picker_.IsOpen()) {
         SDL_StopTextInput(window_);
+        pluginPickerTrack_.reset();
     }
     DamageAll();
 }
@@ -237,6 +391,13 @@ void DawApp::HandleEvent(const SDL_Event& event) {
         }
         break;
     default:
+        if (event.type == wakeEvent_) {
+            // A plugin loaded or crashed, or the scan found more plugins.
+            if (picker_.IsOpen() && pluginPickerTrack_) {
+                picker_.ReplaceItems(PluginPickerItems(*pluginPickerTrack_));
+            }
+            DamageAll();
+        }
         break;
     }
 }
@@ -344,11 +505,31 @@ void DawApp::DrawFrame() {
         bold_->Draw(list_, {std::round(muteBox.x + (muteBox.w - mW) * 0.5f), centredY(muteBox, *bold_)}, "M",
                     track.muted ? theme::kBackground : theme::kTextDim);
         x = muteBox.Right() + 2 * pad;
-        const ui::Rect slot{x, row.y + pad, std::round(220 * s), row.h - 2 * pad};
-        list_.AddRect(slot, theme::kPanel, white);
-        const std::string slotText = track.plugin ? track.plugin->name : "No plugin   (P to add)";
-        regular_->Draw(list_, {slot.x + pad, centredY(slot, *regular_)}, slotText,
-                       track.plugin ? theme::kText : theme::kTextDim);
+        const ui::Rect slot{x, row.y + pad, std::max(std::round(220 * s), row.Right() - pad - x), row.h - 2 * pad};
+        std::string slotText = track.plugin ? track.plugin->name : "No plugin   (P to add)";
+        ui::Color slotColor = track.plugin ? theme::kText : theme::kTextDim;
+        ui::Color slotBack = theme::kPanel;
+#if RGSDAW_HAVE_PLUGINS
+        if (auto it = pluginSlots_.find(track.id); track.plugin && it != pluginSlots_.end()) {
+            using State = plugins::RemotePlugin::State;
+            switch (it->second.remote->GetState()) {
+            case State::Starting: slotText += "   loading..."; slotColor = theme::kTextDim; break;
+            case State::Running: slotText += "   (E window)"; break;
+            case State::Crashed:
+                slotText += "   " + it->second.remote->Message() + "   R to reload";
+                slotColor = theme::kText;
+                slotBack = {110, 30, 30, 255};
+                break;
+            case State::Failed:
+                slotText += "   failed: " + it->second.remote->Message();
+                slotColor = theme::kText;
+                slotBack = {110, 30, 30, 255};
+                break;
+            }
+        }
+#endif
+        list_.AddRect(slot, slotBack, white);
+        regular_->Draw(list_, {slot.x + pad, centredY(slot, *regular_)}, slotText, slotColor);
         y += l.trackHeight + l.trackGap;
     }
     if (tracks.empty()) {
@@ -359,7 +540,17 @@ void DawApp::DrawFrame() {
     // Status bar: last undoable action, audio, GPU.
     list_.AddRect(l.status, theme::kPanel, white);
     list_.AddRect({0, l.status.y, l.status.w, line}, theme::kBorder, white);
-    const std::string undoHint = undo_.CanUndo() ? "Ctrl+Z: " + undo_.UndoName() : "Nothing to undo";
+    std::string undoHint = undo_.CanUndo() ? "Ctrl+Z: " + undo_.UndoName() : "Nothing to undo";
+#if RGSDAW_HAVE_PLUGINS
+    if (const auto sel = controller_.SelectedTrack()) {
+        if (auto it = pluginSlots_.find(*sel); it != pluginSlots_.end() &&
+            it->second.remote->GetState() == plugins::RemotePlugin::State::Running &&
+            it->second.remote->Message() != it->second.remote->PluginName()) {
+            undoHint += "   |   " + it->second.remote->Message();
+        }
+    }
+#endif
+    if (!pluginNote_.empty()) undoHint += "   |   " + pluginNote_;
     char status[384];
     std::snprintf(status, sizeof(status), "Ctrl+K commands   |   %s   |   %s   |   GPU: %s   |   %.0f%%", undoHint.c_str(),
                   audioStatus_.c_str(), renderer_->DriverName().c_str(), static_cast<double>(s * 100.0f));
@@ -412,10 +603,13 @@ void DawApp::DrawPicker(float s, float pad) {
             list_.AddRect(row, theme::kSelection, white);
         }
         const float rowTextY = std::round(row.y + (row.h - regular_->LineHeight()) * 0.5f);
-        regular_->Draw(list_, {row.x + pad, rowTextY}, item.title, theme::kText);
-        if (!item.hint.empty()) {
-            const float hintW = regular_->Measure(item.hint);
-            regular_->Draw(list_, {row.Right() - pad - hintW, rowTextY}, item.hint, theme::kTextDim);
+        // The hint gets up to 40% of the row; the title gets the rest.
+        const std::string hint = item.hint.empty() ? std::string() : FitText(*regular_, item.hint, row.w * 0.4f);
+        const float hintW = hint.empty() ? 0.0f : regular_->Measure(hint);
+        const float titleRoom = row.w - 2 * pad - (hint.empty() ? 0.0f : hintW + 2 * pad);
+        regular_->Draw(list_, {row.x + pad, rowTextY}, FitText(*regular_, item.title, titleRoom), theme::kText);
+        if (!hint.empty()) {
+            regular_->Draw(list_, {row.Right() - pad - hintW, rowTextY}, hint, theme::kTextDim);
         }
         y += rowH;
     }
