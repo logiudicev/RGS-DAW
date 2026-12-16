@@ -319,7 +319,7 @@ TEST_CASE("16-bit integer WAV files are read too") {
     const std::uint8_t header[] = {'R', 'I', 'F', 'F', 40, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
                                    1, 0, 1, 0, 0x80, 0xBB, 0, 0, 0, 0x77, 1, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 4, 0, 0, 0,
                                    0x00, 0x40, 0x00, 0xC0}; // +0.5, -0.5
-    std::FILE* f = std::fopen(file.c_str(), "wb");
+    std::FILE* f = std::fopen(file.string().c_str(), "wb");
     std::fwrite(header, 1, sizeof(header), f);
     std::fclose(f);
     WavInfo info;
