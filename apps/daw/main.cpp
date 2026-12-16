@@ -1,12 +1,21 @@
-// RGS-DAW entry point. Step 1a stub: proves the build and the core link.
-// The SDL3 window replaces this in milestone 1, step 4.
+// RGS-DAW entry point.
+//   --exit-after-first-frame   quit as soon as the first frame is presented
+//                              (used by the startup benchmark)
+//   --stats                    print frame counts on exit
 
-#include "rgsdaw/core/Version.h"
+#include "DawApp.h"
 
-#include <cstdio>
+#include <cstring>
 
-int main() {
-    const auto version = rgsdaw::core::VersionString();
-    std::printf("%.*s\n", static_cast<int>(version.size()), version.data());
-    return 0;
+int main(int argc, char** argv) {
+    rgsdaw::app::AppOptions options;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--exit-after-first-frame") == 0) {
+            options.exitAfterFirstFrame = true;
+        } else if (std::strcmp(argv[i], "--stats") == 0) {
+            options.printStats = true;
+        }
+    }
+    rgsdaw::app::DawApp app(options);
+    return app.Run();
 }

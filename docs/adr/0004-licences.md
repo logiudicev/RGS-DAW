@@ -15,12 +15,13 @@ This is a working record, not legal advice; check again before any release.
 | --- | --- | --- |
 | CLAP headers | MIT | Free to use; keep the notice |
 | VST3 SDK (3.8 and later) | MIT | Free to use; keep the notice |
-| SDL3 | zlib | Free to use |
+| SDL3 (3.4.22) | zlib | Free to use |
 | nlohmann/json | MIT | Free to use; keep the notice |
 | doctest | MIT | Tests only |
-| FreeType | FTL or GPLv2 (we take FTL) | Credit FreeType in the docs |
-| HarfBuzz | MIT ("Old MIT") | Free to use; keep the notice |
-| Tracy | BSD-3-Clause | Free to use; keep the notice |
+| FreeType (2.14.3) | FTL or GPLv2 (we take FTL) | Credit FreeType in the docs |
+| HarfBuzz (15.2.0) | MIT ("Old MIT") | Free to use; keep the notice |
+| Tracy | BSD-3-Clause | Free to use; keep the notice (not added yet) |
+| Inter font (assets/fonts) | SIL Open Font License 1.1 | Bundled with its licence file; may not be sold on its own |
 | Wine (bundled later) | LGPL-2.1 or later | If shipped: provide Wine's source and our patches |
 | yabridge | GPL-3.0 | Not used. Its code is never copied into this repo |
 | ASIO SDK | GPLv3 or proprietary | Not used until its licence is checked |

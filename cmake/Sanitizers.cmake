@@ -18,6 +18,9 @@ if(RGSDAW_RTSAN)
             "RGSDAW_RTSAN needs Clang 20 or newer with RealtimeSanitizer. "
             "Compiler in use: ${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_VERSION}")
     endif()
-    add_compile_options(-fsanitize=realtime -fno-omit-frame-pointer)
+    # C++ only: C dependencies (SDL, FreeType) may be built by a C compiler
+    # that doesn't know -fsanitize=realtime, and RTSan only checks our
+    # RGSDAW_NONBLOCKING C++ functions anyway.
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fsanitize=realtime> $<$<COMPILE_LANGUAGE:CXX>:-fno-omit-frame-pointer>)
     add_link_options(-fsanitize=realtime)
 endif()

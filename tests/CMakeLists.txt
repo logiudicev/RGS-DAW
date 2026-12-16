@@ -7,14 +7,19 @@ add_executable(rgsdaw_unit_tests
     unit/core/TestAudioRingBuffer.cpp
     unit/songfile/TestEnums.cpp
     unit/songfile/TestManifestParser.cpp
-    unit/songfile/TestManifestWriter.cpp)
+    unit/songfile/TestManifestWriter.cpp
+    unit/ui/TestGeometryAndText.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core
     rgsdaw::songfile
+    rgsdaw::ui
     rgsdaw::doctest)
 
 rgsdaw_set_warnings(rgsdaw_unit_tests)
+
+set(RGSDAW_TEST_FONT "${PROJECT_SOURCE_DIR}/assets/fonts/Inter-Regular.ttf")
+target_compile_definitions(rgsdaw_unit_tests PRIVATE RGSDAW_TEST_FONT="${RGSDAW_TEST_FONT}")
 
 find_package(Threads REQUIRED)
 target_link_libraries(rgsdaw_unit_tests PRIVATE Threads::Threads)
@@ -56,4 +61,25 @@ if(RGSDAW_RTSAN)
     target_link_libraries(rtsan_selfcheck PRIVATE rgsdaw::core)
     add_test(NAME rtsan_selfcheck_must_abort COMMAND rtsan_selfcheck)
     set_tests_properties(rtsan_selfcheck_must_abort PROPERTIES WILL_FAIL TRUE)
+endif()
+
+# --- GPU: offscreen render through the real pipeline -----------------------
+# Skipped (exit 77) on machines with no usable GPU device.
+add_executable(gpu_render_offscreen gpu/RenderOffscreen.cpp)
+target_link_libraries(gpu_render_offscreen PRIVATE rgsdaw::ui)
+target_compile_definitions(gpu_render_offscreen PRIVATE RGSDAW_TEST_FONT="${RGSDAW_TEST_FONT}")
+rgsdaw_set_warnings(gpu_render_offscreen)
+add_test(NAME gpu_render_offscreen COMMAND gpu_render_offscreen)
+set_tests_properties(gpu_render_offscreen PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu)
+
+# --- Performance budgets (docs/PERFORMANCE-BUDGETS.md) ----------------------
+# Skipped (exit 77) without a display. Budgets: first frame under 1000 ms,
+# idle CPU under 1%.
+if(TARGET rgsdaw-bench)
+    add_test(NAME bench_startup_under_1s
+        COMMAND rgsdaw-bench startup $<TARGET_FILE:rgs-daw> 10 1000)
+    add_test(NAME bench_idle_under_1_percent
+        COMMAND rgsdaw-bench idle $<TARGET_FILE:rgs-daw> 10 1.0)
+    set_tests_properties(bench_startup_under_1s bench_idle_under_1_percent PROPERTIES
+        SKIP_RETURN_CODE 77 LABELS bench RUN_SERIAL TRUE)
 endif()

@@ -22,6 +22,7 @@ include(Dependencies)
 # Libraries first (dependencies point downward), then apps.
 add_subdirectory(libs/core)
 add_subdirectory(libs/songfile)
+add_subdirectory(libs/ui)
 add_subdirectory(apps/daw)
 add_subdirectory(tools)
 
