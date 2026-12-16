@@ -14,13 +14,16 @@
 
 #include "rgsdaw/audio/AudioDevice.h"
 #include "rgsdaw/audio/Engine.h"
+#include "rgsdaw/audio/Recorder.h"
 #include "rgsdaw/model/Controller.h"
 #include "rgsdaw/model/UndoStack.h"
 #include "rgsdaw/ui/Geometry.h"
 #include "rgsdaw/ui/Renderer.h"
 #include "rgsdaw/ui/Text.h"
 
+#include <array>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -61,6 +64,10 @@ private:
     bool IsPlaying() const override;
     void OpenPalette() override;
     void Quit() override;
+    void ToggleRecord() override;
+    bool CanRecord() const override;
+    void ChooseInputDevice() override;
+    bool HasAudioInput() const override;
     void ChoosePlugin(std::uint32_t trackId) override;
     bool CanChoosePlugin() const override;
     void OpenPluginEditor(std::uint32_t trackId) override;
@@ -81,6 +88,10 @@ private:
     void UpdateScale();
     void SyncWithDocument();
     void PushGraph();
+    void StopRecording();
+    std::shared_ptr<const audio::Clip> TakeClip(const std::string& file);
+    std::filesystem::path TakesFolder() const;
+    bool InputMetersActive() const;
     void UpdateMeter(double nowSeconds);
     void DamageAll();
     void DrawFrame();
@@ -110,6 +121,10 @@ private:
     model::Controller controller_{undo_, *this};
     std::uint64_t syncedVersion_ = ~0ull;
     Picker picker_;
+
+    audio::Recorder recorder_;
+    std::map<std::string, std::shared_ptr<const audio::Clip>> takeClips_; // loaded takes by file
+    std::array<float, audio::kMaxInputChannels> inputMeters_{}; // displayed input levels
 
     float meterLeft_ = 0.0f;  // displayed master level, linear, with fall-off
     float meterRight_ = 0.0f;

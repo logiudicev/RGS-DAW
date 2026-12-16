@@ -10,8 +10,10 @@ add_executable(rgsdaw_unit_tests
     unit/songfile/TestManifestWriter.cpp
     unit/ui/TestGeometryAndText.cpp
     unit/audio/TestEngine.cpp
+    unit/audio/TestRecording.cpp
     unit/model/TestUndoStack.cpp
-    unit/model/TestCommands.cpp)
+    unit/model/TestCommands.cpp
+    unit/model/TestRecordingModel.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core
@@ -125,4 +127,31 @@ if(TARGET rgsdaw::plugins)
     add_dependencies(plugin_tests plughost rgsdaw-test-plugins rgsdaw-test-crash-on-scan rgsdaw-test-hang-on-scan)
     add_test(NAME plugin_tests COMMAND plugin_tests)
     set_tests_properties(plugin_tests PROPERTIES LABELS plugins)
+endif()
+
+# --- Recording through a real JACK server (a helper client plays a tone into
+# input 1). Skipped without JACK. Linux/macOS (dlopen).
+if(NOT WIN32)
+    add_executable(jack_record_smoke audio/JackRecordSmoke.cpp)
+    target_link_libraries(jack_record_smoke PRIVATE rgsdaw::audio)
+    rgsdaw_set_warnings(jack_record_smoke)
+    add_test(NAME jack_record_smoke COMMAND jack_record_smoke)
+    set_tests_properties(jack_record_smoke PROPERTIES SKIP_RETURN_CODE 77 LABELS audio)
+
+    # --- Hardware check with a real MOTU M4 (see the file for how to run it).
+    # Skipped unless RGSDAW_HARDWARE_TESTS=1 and an M4 is connected.
+    add_executable(hardware_m4_record hardware/M4RecordCheck.cpp)
+    target_link_libraries(hardware_m4_record PRIVATE rgsdaw::audio)
+    rgsdaw_set_warnings(hardware_m4_record)
+    add_test(NAME hardware_m4_record COMMAND hardware_m4_record)
+    set_tests_properties(hardware_m4_record PROPERTIES SKIP_RETURN_CODE 77 LABELS hardware RUN_SERIAL TRUE TIMEOUT 60)
+endif()
+
+# --- ALSA fallback against ALSA's "null" device (Linux). Skipped if unavailable.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(alsa_null_smoke audio/AlsaNullSmoke.cpp)
+    target_link_libraries(alsa_null_smoke PRIVATE rgsdaw::audio)
+    rgsdaw_set_warnings(alsa_null_smoke)
+    add_test(NAME alsa_null_smoke COMMAND alsa_null_smoke)
+    set_tests_properties(alsa_null_smoke PROPERTIES SKIP_RETURN_CODE 77 LABELS audio)
 endif()

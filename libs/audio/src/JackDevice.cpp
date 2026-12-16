@@ -1,11 +1,17 @@
 // JACK backend. Loads libjack with dlopen and declares only the handful of
 // functions it uses, so there is no build-time dependency on JACK headers.
 // The function signatures follow the public JACK API (jack/jack.h).
+// On PipeWire systems libjack is PipeWire's own (pipewire-jack), so this
+// client runs directly in PipeWire's graph.
 
 #include "rgsdaw/audio/AudioDevice.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
+#include <fstream>
+#include <mutex>
 
 #if defined(__linux__) || defined(__APPLE__)
 #    include <dlfcn.h>
@@ -48,6 +54,7 @@ struct JackApi {
     jack_nframes_t (*get_buffer_size)(jack_client_t*) = nullptr;
     const char** (*get_ports)(jack_client_t*, const char*, const char*, unsigned long) = nullptr;
     int (*connect)(jack_client_t*, const char*, const char*) = nullptr;
+    int (*port_disconnect)(jack_client_t*, jack_port_t*) = nullptr;
     void (*free)(void*) = nullptr;
 
     template <typename Fn>
@@ -62,7 +69,7 @@ struct JackApi {
             library = dlopen("libjack.0.dylib", RTLD_NOW | RTLD_LOCAL);
         }
         if (library == nullptr) {
-            error = "JACK is not installed (libjack not found); install pipewire-jack or jack2";
+            error = "libjack not found (install pipewire-jack or jack2)";
             return false;
         }
         const bool ok = Resolve(client_open, "jack_client_open") && Resolve(client_close, "jack_client_close") &&
@@ -73,7 +80,8 @@ struct JackApi {
                         Resolve(on_shutdown, "jack_on_shutdown") && Resolve(activate, "jack_activate") &&
                         Resolve(deactivate, "jack_deactivate") && Resolve(get_sample_rate, "jack_get_sample_rate") &&
                         Resolve(get_buffer_size, "jack_get_buffer_size") && Resolve(get_ports, "jack_get_ports") &&
-                        Resolve(connect, "jack_connect") && Resolve(free, "jack_free");
+                        Resolve(connect, "jack_connect") && Resolve(port_disconnect, "jack_port_disconnect") &&
+                        Resolve(free, "jack_free");
         if (!ok) {
             error = "libjack is missing expected functions";
         }
@@ -86,6 +94,16 @@ struct JackApi {
         }
     }
 };
+
+// libjack from PipeWire links libpipewire; if it's mapped, we're on PipeWire.
+bool RunningOnPipeWire() {
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    while (std::getline(maps, line)) {
+        if (line.find("libpipewire") != std::string::npos) return true;
+    }
+    return false;
+}
 
 class JackDevice final : public AudioDevice {
 public:
@@ -102,14 +120,21 @@ public:
         int status = 0;
         client_ = api_.client_open(clientName_.c_str(), kJackNoStartServer | kJackNullOption, &status);
         if (client_ == nullptr) {
-            error = "cannot connect to a JACK server (is PipeWire or jackd running?)";
+            error = "no PipeWire or JACK server to connect to";
             return false;
         }
         engine_ = &engine;
+        onPipeWire_ = RunningOnPipeWire();
         left_ = api_.port_register(client_, "out_left", kJackDefaultAudioType, kJackPortIsOutput, 0);
         right_ = api_.port_register(client_, "out_right", kJackDefaultAudioType, kJackPortIsOutput, 0);
-        if (left_ == nullptr || right_ == nullptr) {
-            error = "cannot register JACK output ports";
+        // All input ports exist from the start; choosing a device only changes
+        // connections, so the audio thread never sees the port list change.
+        for (std::uint32_t i = 0; i < kMaxInputChannels; ++i) {
+            const std::string name = "in_" + std::to_string(i + 1);
+            inputs_[i] = api_.port_register(client_, name.c_str(), kJackDefaultAudioType, kJackPortIsInput, 0);
+        }
+        if (left_ == nullptr || right_ == nullptr || inputs_[0] == nullptr) {
+            error = "cannot register JACK ports";
             Stop();
             return false;
         }
@@ -124,6 +149,12 @@ public:
             return false;
         }
         ConnectToSpeakers();
+        // Default input: an M4 if connected, otherwise the first capture device.
+        const auto devices = ListInputDevices();
+        if (const int preferred = PreferredInputDevice(devices); preferred >= 0) {
+            std::string ignored;
+            SelectInputDevice(devices[static_cast<std::size_t>(preferred)].id, ignored);
+        }
         return true;
     }
 
@@ -140,14 +171,79 @@ public:
     double SampleRate() const override { return static_cast<double>(sampleRate_); }
     std::uint32_t BlockFrames() const override { return blockFrames_; }
     std::uint64_t XrunCount() const override { return xruns_.load(std::memory_order_relaxed); }
-    std::string Name() const override { return "JACK"; }
+    std::string Name() const override { return onPipeWire_ ? "PipeWire (JACK API)" : "JACK"; }
+
+    std::vector<InputDevice> ListInputDevices() override {
+        std::vector<InputDevice> devices;
+        if (client_ == nullptr) return devices;
+        // Hardware capture ports are physical *output* ports in JACK terms.
+        const char** ports = api_.get_ports(client_, nullptr, kJackDefaultAudioType, kJackPortIsPhysical | kJackPortIsOutput);
+        if (ports == nullptr) return devices;
+        for (int i = 0; ports[i] != nullptr; ++i) {
+            const std::string port = ports[i];
+            const std::string client = port.substr(0, port.find(':'));
+            auto it = std::find_if(devices.begin(), devices.end(), [&](const InputDevice& d) { return d.id == client; });
+            if (it == devices.end()) {
+                devices.push_back({client, client, 0});
+                it = devices.end() - 1;
+            }
+            ++it->channels;
+        }
+        api_.free(static_cast<void*>(ports));
+        return devices;
+    }
+
+    bool SelectInputDevice(const std::string& id, std::string& error) override {
+        if (client_ == nullptr) {
+            error = "audio is not running";
+            return false;
+        }
+        const char** ports = api_.get_ports(client_, nullptr, kJackDefaultAudioType, kJackPortIsPhysical | kJackPortIsOutput);
+        std::vector<std::string> devicePorts;
+        for (int i = 0; ports != nullptr && ports[i] != nullptr; ++i) {
+            const std::string port = ports[i];
+            if (port.substr(0, port.find(':')) == id) devicePorts.push_back(port);
+        }
+        if (ports != nullptr) api_.free(static_cast<void*>(ports));
+        if (devicePorts.empty()) {
+            error = "input device " + id + " not found";
+            return false;
+        }
+        for (jack_port_t* in : inputs_) {
+            if (in != nullptr) api_.port_disconnect(client_, in);
+        }
+        const std::uint32_t count = std::min<std::uint32_t>(static_cast<std::uint32_t>(devicePorts.size()), kMaxInputChannels);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            api_.connect(client_, devicePorts[i].c_str(), api_.port_name(inputs_[i]));
+        }
+        {
+            std::lock_guard lock(selectionMutex_);
+            selected_ = id;
+        }
+        inputCount_.store(count, std::memory_order_release);
+        return true;
+    }
+
+    std::string SelectedInputDevice() const override {
+        std::lock_guard lock(selectionMutex_);
+        return selected_;
+    }
+    std::uint32_t InputChannels() const override { return inputCount_.load(std::memory_order_acquire); }
 
 private:
     static int OnProcess(jack_nframes_t frames, void* self) {
         auto* device = static_cast<JackDevice*>(self);
         auto* left = static_cast<float*>(device->api_.port_get_buffer(device->left_, frames));
         auto* right = static_cast<float*>(device->api_.port_get_buffer(device->right_, frames));
-        device->engine_->Process(left, right, frames);
+        // All registered input ports have buffers; unconnected ones read as silence.
+        // We hand the engine every port, so a channel that is selected but not
+        // connected reads as silence rather than missing.
+        std::array<const float*, kMaxInputChannels> in{};
+        const std::uint32_t count = device->inputCount_.load(std::memory_order_acquire);
+        for (std::uint32_t i = 0; i < kMaxInputChannels; ++i) {
+            in[i] = static_cast<const float*>(device->api_.port_get_buffer(device->inputs_[i], frames));
+        }
+        device->engine_->Process(in.data(), std::max<std::uint32_t>(count, 2), left, right, frames);
         return 0;
     }
 
@@ -180,9 +276,14 @@ private:
     jack_client_t* client_ = nullptr;
     jack_port_t* left_ = nullptr;
     jack_port_t* right_ = nullptr;
+    std::array<jack_port_t*, kMaxInputChannels> inputs_{};
+    std::atomic<std::uint32_t> inputCount_{0};
+    mutable std::mutex selectionMutex_; // UI thread only
+    std::string selected_;
     Engine* engine_ = nullptr;
     jack_nframes_t sampleRate_ = 0;
     jack_nframes_t blockFrames_ = 0;
+    bool onPipeWire_ = false;
     std::atomic<std::uint64_t> xruns_{0};
 };
 
@@ -198,7 +299,7 @@ namespace {
 class UnavailableDevice final : public AudioDevice {
 public:
     bool Start(Engine&, std::string& error) override {
-        error = "JACK backend is not available on this platform yet";
+        error = "not available on this platform yet";
         return false;
     }
     void Stop() override {}
@@ -206,10 +307,20 @@ public:
     std::uint32_t BlockFrames() const override { return 0; }
     std::uint64_t XrunCount() const override { return 0; }
     std::string Name() const override { return "none"; }
+    std::vector<InputDevice> ListInputDevices() override { return {}; }
+    bool SelectInputDevice(const std::string&, std::string& error) override {
+        error = "no audio backend";
+        return false;
+    }
+    std::string SelectedInputDevice() const override { return {}; }
+    std::uint32_t InputChannels() const override { return 0; }
 };
 } // namespace
 
 std::unique_ptr<AudioDevice> CreateJackDevice(std::string) {
+    return std::make_unique<UnavailableDevice>();
+}
+std::unique_ptr<AudioDevice> CreateAlsaDevice(std::string) {
     return std::make_unique<UnavailableDevice>();
 }
 

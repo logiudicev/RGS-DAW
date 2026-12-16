@@ -31,9 +31,79 @@ int Project::IndexOf(std::uint32_t id) const noexcept {
     return -1;
 }
 
+std::string Track::SourceLabel() const {
+    if (source == TrackSource::TestTone) {
+        char text[48];
+        std::snprintf(text, sizeof(text), "Test tone %.0f Hz", static_cast<double>(toneHz));
+        return text;
+    }
+    return stereo ? "Stereo in 1+2" : "Mono in " + std::to_string(inputChannel + 1);
+}
+
 // --- Edits -------------------------------------------------------------------
 
 namespace {
+
+// One edit type for any single Track field: holds the old and new value.
+template <typename T>
+class SetField final : public Edit {
+public:
+    using Member = T Track::*;
+    SetField(std::uint32_t id, Member member, T from, T to, std::string name, bool mergeable)
+        : id_(id), member_(member), from_(std::move(from)), to_(std::move(to)), name_(std::move(name)),
+          mergeable_(mergeable) {}
+    void Apply(Project& p) override {
+        if (Track* t = p.FindTrack(id_)) t->*member_ = to_;
+    }
+    void Revert(Project& p) override {
+        if (Track* t = p.FindTrack(id_)) t->*member_ = from_;
+    }
+    std::string Name() const override { return name_; }
+    bool MergeWith(const Edit& next) override {
+        const auto* other = dynamic_cast<const SetField*>(&next);
+        if (!mergeable_ || other == nullptr || other->id_ != id_ || other->member_ != member_) return false;
+        to_ = other->to_;
+        name_ = other->name_;
+        return true;
+    }
+
+private:
+    std::uint32_t id_;
+    Member member_;
+    T from_;
+    T to_;
+    std::string name_;
+    bool mergeable_;
+};
+
+// Source changes touch three fields at once, so they get their own edit.
+class SetSource final : public Edit {
+public:
+    SetSource(std::uint32_t id, Track before, Track after) : id_(id), before_(std::move(before)), after_(std::move(after)) {}
+    void Apply(Project& p) override { Copy(after_, p); }
+    void Revert(Project& p) override { Copy(before_, p); }
+    std::string Name() const override { return "Set " + after_.name + " input to " + after_.SourceLabel(); }
+
+private:
+    void Copy(const Track& from, Project& p) const {
+        if (Track* t = p.FindTrack(id_)) {
+            t->source = from.source;
+            t->stereo = from.stereo;
+            t->inputChannel = from.inputChannel;
+            t->armed = from.armed;
+            t->monitoring = from.monitoring;
+        }
+    }
+    std::uint32_t id_;
+    Track before_;
+    Track after_;
+};
+
+std::string PanLabel(float pan) {
+    const int percent = static_cast<int>(std::lround(std::fabs(pan) * 100.0f));
+    if (percent == 0) return "C";
+    return (pan < 0.0f ? "L" : "R") + std::to_string(percent);
+}
 
 class AddTrack final : public Edit {
 public:
@@ -197,6 +267,58 @@ std::unique_ptr<Edit> MakeSetPlugin(const Project& project, std::uint32_t trackI
     const Track* t = project.FindTrack(trackId);
     if (t == nullptr || t->plugin == plugin) return nullptr;
     return std::make_unique<SetPlugin>(trackId, t->name, t->plugin, std::move(plugin));
+}
+
+std::unique_ptr<Edit> MakeSetPan(const Project& project, std::uint32_t trackId, float pan) {
+    const Track* t = project.FindTrack(trackId);
+    // Snap to 1% steps and to exact centre, so "C" really is centre.
+    float clamped = std::clamp(pan, -1.0f, 1.0f);
+    clamped = std::round(clamped * 100.0f) / 100.0f;
+    if (std::fabs(clamped) < 0.005f) clamped = 0.0f;
+    if (t == nullptr || t->pan == clamped) return nullptr;
+    return std::make_unique<SetField<float>>(trackId, &Track::pan, t->pan, clamped,
+                                             "Pan " + t->name + " " + PanLabel(clamped), true);
+}
+
+std::unique_ptr<Edit> MakeSetSource(const Project& project, std::uint32_t trackId, TrackSource source, bool stereo,
+                                    std::uint32_t inputChannel) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr) return nullptr;
+    Track after = *t;
+    after.source = source;
+    after.stereo = source == TrackSource::Input && stereo;
+    after.inputChannel = after.stereo ? 0 : std::min<std::uint32_t>(inputChannel, 1);
+    if (source != TrackSource::Input) {
+        after.armed = false;      // nothing to record from a tone
+        after.monitoring = false;
+    }
+    if (after.source == t->source && after.stereo == t->stereo && after.inputChannel == t->inputChannel &&
+        after.armed == t->armed && after.monitoring == t->monitoring) {
+        return nullptr;
+    }
+    return std::make_unique<SetSource>(trackId, *t, std::move(after));
+}
+
+std::unique_ptr<Edit> MakeSetArmed(const Project& project, std::uint32_t trackId, bool armed) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || t->armed == armed || (armed && t->source != TrackSource::Input)) return nullptr;
+    return std::make_unique<SetField<bool>>(trackId, &Track::armed, t->armed, armed,
+                                            (armed ? "Arm " : "Disarm ") + t->name, false);
+}
+
+std::unique_ptr<Edit> MakeSetMonitoring(const Project& project, std::uint32_t trackId, bool monitoring) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || t->monitoring == monitoring || (monitoring && t->source != TrackSource::Input)) return nullptr;
+    return std::make_unique<SetField<bool>>(trackId, &Track::monitoring, t->monitoring, monitoring,
+                                            (monitoring ? "Monitor " : "Stop monitoring ") + t->name, false);
+}
+
+std::unique_ptr<Edit> MakeSetTake(const Project& project, std::uint32_t trackId, std::optional<std::string> take) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || t->take == take) return nullptr;
+    return std::make_unique<SetField<std::optional<std::string>>>(trackId, &Track::take, t->take, take,
+                                                                  take ? "Record " + t->name : "Clear take on " + t->name,
+                                                                  false);
 }
 
 // --- UndoStack ---------------------------------------------------------------

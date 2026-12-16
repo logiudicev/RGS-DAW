@@ -11,6 +11,9 @@ constexpr std::uint32_t kKeySpace = 0x20u;
 constexpr std::uint32_t kKeyDelete = 0x7fu;
 constexpr std::uint32_t kKeyUp = 0x40000052u;
 constexpr std::uint32_t kKeyDown = 0x40000051u;
+constexpr std::uint32_t kKeyLeft = 0x40000050u;
+constexpr std::uint32_t kKeyRight = 0x4000004fu;
+constexpr float kPanStep = 0.05f;
 constexpr std::uint32_t Letter(char c) { return static_cast<std::uint32_t>(c); }
 
 // Test tones for new tracks: an A minor arpeggio, so several tracks sound
@@ -101,6 +104,55 @@ void Controller::RegisterAll() {
     commands_.Add({"track.gain_reset", "Reset track gain to 0 dB", {{Letter('0'), kModNone}}, false, hasTrack, [this] {
         if (const Track* t = Selected()) undo_.Do(MakeSetGain(undo_.Document(), t->id, 0.0f));
     }});
+
+    // Inputs, pan and recording.
+    auto setSource = [this](TrackSource source, bool stereo, std::uint32_t channel) {
+        if (const Track* t = Selected()) undo_.Do(MakeSetSource(undo_.Document(), t->id, source, stereo, channel));
+    };
+    auto isInput = [this] { const Track* t = Selected(); return t != nullptr && t->source == TrackSource::Input; };
+    commands_.Add({"track.input_mono_1", "Track input: mono, input 1", {{Letter('1'), kModAlt}}, false, hasTrack,
+                   [setSource] { setSource(TrackSource::Input, false, 0); }});
+    commands_.Add({"track.input_mono_2", "Track input: mono, input 2", {{Letter('2'), kModAlt}}, false, hasTrack,
+                   [setSource] { setSource(TrackSource::Input, false, 1); }});
+    commands_.Add({"track.input_stereo", "Track input: stereo, inputs 1+2", {{Letter('3'), kModAlt}}, false, hasTrack,
+                   [setSource] { setSource(TrackSource::Input, true, 0); }});
+    commands_.Add({"track.input_tone", "Track input: test tone", {{Letter('0'), kModAlt}}, false, hasTrack,
+                   [setSource] { setSource(TrackSource::TestTone, false, 0); }});
+    commands_.Add({"track.input_cycle", "Next track input (tone, mono 1, mono 2, stereo)", {{Letter('s'), kModNone}},
+                   false, hasTrack, [this, setSource] {
+        const Track* t = Selected();
+        if (t == nullptr) return;
+        if (t->source == TrackSource::TestTone) setSource(TrackSource::Input, false, 0);
+        else if (!t->stereo && t->inputChannel == 0) setSource(TrackSource::Input, false, 1);
+        else if (!t->stereo) setSource(TrackSource::Input, true, 0);
+        else setSource(TrackSource::TestTone, false, 0);
+    }});
+    auto nudgePan = [this](float delta) {
+        if (const Track* t = Selected()) {
+            undo_.Do(MakeSetPan(undo_.Document(), t->id, t->pan + delta), /*allowMerge=*/true);
+        }
+    };
+    commands_.Add({"track.pan_left", "Pan track left", {{kKeyLeft, kModShift}}, false, hasTrack,
+                   [nudgePan] { nudgePan(-kPanStep); }});
+    commands_.Add({"track.pan_right", "Pan track right", {{kKeyRight, kModShift}}, false, hasTrack,
+                   [nudgePan] { nudgePan(+kPanStep); }});
+    commands_.Add({"track.pan_centre", "Pan track to centre", {{Letter('c'), kModNone}}, false, hasTrack, [this] {
+        if (const Track* t = Selected()) undo_.Do(MakeSetPan(undo_.Document(), t->id, 0.0f));
+    }});
+    commands_.Add({"track.arm", "Arm track for recording", {{Letter('a'), kModNone}}, false, isInput, [this] {
+        if (const Track* t = Selected()) undo_.Do(MakeSetArmed(undo_.Document(), t->id, !t->armed));
+    }});
+    commands_.Add({"track.monitor", "Input monitoring on or off", {{Letter('i'), kModNone}}, false, isInput, [this] {
+        if (const Track* t = Selected()) undo_.Do(MakeSetMonitoring(undo_.Document(), t->id, !t->monitoring));
+    }});
+    commands_.Add({"track.clear_take", "Clear the recorded take", {{kKeyDelete, kModShift}}, false,
+                   [this] { const Track* t = Selected(); return t != nullptr && t->take.has_value(); }, [this] {
+        if (const Track* t = Selected()) undo_.Do(MakeSetTake(undo_.Document(), t->id, std::nullopt));
+    }});
+    commands_.Add({"transport.record", "Record armed tracks / stop", {{Letter('r'), kModCtrl}}, false,
+                   [this] { return services_.CanRecord(); }, [this] { services_.ToggleRecord(); }});
+    commands_.Add({"audio.choose_input", "Choose audio input device", {{Letter('i'), kModCtrl | kModShift}}, false,
+                   [this] { return services_.HasAudioInput(); }, [this] { services_.ChooseInputDevice(); }});
 
     commands_.Add({"plugin.choose", "Add plugin to track", {{Letter('p'), kModNone}}, false,
                    [this, hasTrack] { return hasTrack() && services_.CanChoosePlugin(); },

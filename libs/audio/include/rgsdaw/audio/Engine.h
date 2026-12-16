@@ -2,14 +2,20 @@
 // The audio engine: renders the current RenderGraph into the device's output.
 //
 // Threads:
-//   UI thread    - SetGraph, CollectGarbage, Play/Stop, ReadMeter
+//   UI thread    - SetGraph, CollectGarbage, transport, meters
 //   audio thread - Process (called by the device for every block)
 // The two sides share only lock-free queues and atomics.
+//
+// Live input is always routed: input meters update and monitored tracks are
+// heard even while the transport is stopped. Tones and takes play only while
+// the transport runs. Recording writes armed tracks' input into their
+// RecordStream rings.
 
 #include "rgsdaw/audio/RenderGraph.h"
 #include "rgsdaw/core/Realtime.h"
 #include "rgsdaw/core/SpscQueue.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -34,20 +40,34 @@ public:
     void SetGraph(std::unique_ptr<RenderGraph> graph);
     // Frees graphs the audio thread has finished with; retries a pending graph.
     void CollectGarbage();
-    void Play() noexcept { playing_.store(true, std::memory_order_release); }
-    void Stop() noexcept { playing_.store(false, std::memory_order_release); }
+    // Play from the start. Record also writes armed tracks' input.
+    void Play() noexcept;
+    void Record() noexcept;
+    void Stop() noexcept;
     bool IsPlaying() const noexcept { return playing_.load(std::memory_order_acquire); }
-    // Peaks since the previous call (resets them).
+    bool IsRecording() const noexcept { return recording_.load(std::memory_order_acquire); }
+    std::uint64_t PositionFrames() const noexcept { return position_.load(std::memory_order_relaxed); }
+    // Output peaks since the previous call (resets them).
     MeterReading ReadMeter() noexcept;
+    // Peak of one device input since the previous read of that input (resets it).
+    float ReadInputPeak(std::uint32_t channel) noexcept;
+    std::uint32_t InputChannelsSeen() const noexcept { return inputsSeen_.load(std::memory_order_relaxed); }
     std::uint64_t BlocksProcessed() const noexcept { return blocks_.load(std::memory_order_relaxed); }
 
     // --- audio thread --------------------------------------------------------
+    // inputs: inputCount device input channels (may be 0 / null).
     // Writes `frames` samples to each of the two output channels.
-    void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING;
+    void Process(const float* const* inputs, std::uint32_t inputCount, float* left, float* right,
+                 std::uint32_t frames) noexcept RGSDAW_NONBLOCKING;
+    void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING {
+        Process(nullptr, 0, left, right, frames);
+    }
 
 private:
     void SwapInNewGraph() noexcept RGSDAW_NONBLOCKING;
-    void RenderChunk(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING;
+    void RenderChunk(const float* const* inputs, std::uint32_t inputCount, std::uint32_t offset, float* left,
+                     float* right, std::uint32_t frames, std::uint64_t position, bool playing,
+                     bool recording) noexcept RGSDAW_NONBLOCKING;
     static void StoreMax(std::atomic<float>& target, float value) noexcept RGSDAW_NONBLOCKING;
 
     static constexpr std::size_t kQueueSize = 64;
@@ -57,8 +77,13 @@ private:
 
     RenderGraph* current_ = nullptr; // owned by the audio thread while active
     std::atomic<bool> playing_{false};
+    std::atomic<bool> recording_{false};
+    std::atomic<bool> rewind_{false};
+    std::atomic<std::uint64_t> position_{0};
     std::atomic<float> peakLeft_{0.0f};
     std::atomic<float> peakRight_{0.0f};
+    std::array<std::atomic<float>, kMaxInputChannels> inputPeaks_{};
+    std::atomic<std::uint32_t> inputsSeen_{0};
     std::atomic<std::uint64_t> blocks_{0};
 };
 

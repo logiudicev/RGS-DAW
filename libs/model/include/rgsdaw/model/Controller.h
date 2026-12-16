@@ -29,6 +29,11 @@ public:
     virtual void OpenPluginEditor(std::uint32_t trackId) { (void)trackId; }
     virtual void ReloadPlugin(std::uint32_t trackId) { (void)trackId; }
     virtual bool PluginNeedsReload(std::uint32_t trackId) const { (void)trackId; return false; }
+    // Recording. ToggleRecord starts recording armed tracks, or stops.
+    virtual void ToggleRecord() {}
+    virtual bool CanRecord() const { return false; }
+    virtual void ChooseInputDevice() {}
+    virtual bool HasAudioInput() const { return false; }
 };
 
 class Controller {

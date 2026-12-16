@@ -8,7 +8,19 @@ namespace rgsdaw::audio {
 
 namespace {
 constexpr double kTwoPi = 6.283185307179586;
+constexpr float kQuarterPi = 0.7853981633974483f;
 } // namespace
+
+PanGains MonoPanGains(float pan) noexcept {
+    const float p = std::clamp(pan, -1.0f, 1.0f);
+    const float angle = (p + 1.0f) * kQuarterPi; // 0 .. pi/2
+    return {std::cos(angle), std::sin(angle)};
+}
+
+PanGains StereoBalanceGains(float pan) noexcept {
+    const float p = std::clamp(pan, -1.0f, 1.0f);
+    return {p > 0.0f ? 1.0f - p : 1.0f, p < 0.0f ? 1.0f + p : 1.0f};
+}
 
 Engine::Engine() = default;
 
@@ -32,7 +44,7 @@ void Engine::SetGraph(std::unique_ptr<RenderGraph> graph) {
 void Engine::CollectGarbage() {
     RenderGraph* old = nullptr;
     while (retired_.TryPop(old)) {
-        delete old; // inserts' shared_ptrs are released here, on the UI thread
+        delete old; // inserts, takes and record streams are released here, on the UI thread
     }
     if (pending_) {
         RenderGraph* raw = pending_.get();
@@ -42,9 +54,30 @@ void Engine::CollectGarbage() {
     }
 }
 
+void Engine::Play() noexcept {
+    recording_.store(false, std::memory_order_release);
+    rewind_.store(true, std::memory_order_release);
+    playing_.store(true, std::memory_order_release);
+}
+
+void Engine::Record() noexcept {
+    rewind_.store(true, std::memory_order_release);
+    recording_.store(true, std::memory_order_release);
+    playing_.store(true, std::memory_order_release);
+}
+
+void Engine::Stop() noexcept {
+    playing_.store(false, std::memory_order_release);
+    recording_.store(false, std::memory_order_release);
+}
+
 MeterReading Engine::ReadMeter() noexcept {
     return {peakLeft_.exchange(0.0f, std::memory_order_acq_rel),
             peakRight_.exchange(0.0f, std::memory_order_acq_rel)};
+}
+
+float Engine::ReadInputPeak(std::uint32_t channel) noexcept {
+    return channel < kMaxInputChannels ? inputPeaks_[channel].exchange(0.0f, std::memory_order_acq_rel) : 0.0f;
 }
 
 void Engine::StoreMax(std::atomic<float>& target, float value) noexcept {
@@ -62,13 +95,14 @@ void Engine::SwapInNewGraph() noexcept {
             break;
         }
         if (current_ != nullptr) {
-            // Carry oscillator phase and applied gain over by track id, so a
-            // graph swap never clicks.
+            // Carry oscillator phase and applied gain/pan over by track id, so
+            // a graph swap never clicks.
             for (TrackNode& track : next->tracks) {
                 for (const TrackNode& old : current_->tracks) {
                     if (old.id == track.id) {
                         track.phase = old.phase;
                         track.appliedGain = old.appliedGain;
+                        track.appliedPan = old.appliedPan;
                         break;
                     }
                 }
@@ -80,60 +114,153 @@ void Engine::SwapInNewGraph() noexcept {
     }
 }
 
-void Engine::RenderChunk(float* left, float* right, std::uint32_t frames) noexcept {
+void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, std::uint32_t offset, float* left,
+                         float* right, std::uint32_t frames, std::uint64_t position, bool playing,
+                         bool recording) noexcept {
     RenderGraph& graph = *current_;
     float* scratchL = graph.scratchLeft.data();
     float* scratchR = graph.scratchRight.data();
+    auto inputChannel = [&](std::uint32_t channel) -> const float* {
+        return channel < inputCount && inputs[channel] != nullptr ? inputs[channel] + offset : nullptr;
+    };
 
     for (TrackNode& track : graph.tracks) {
-        // Source: sine tone.
-        const double step = kTwoPi * static_cast<double>(track.toneHz) / graph.sampleRate;
-        double phase = track.phase;
-        for (std::uint32_t i = 0; i < frames; ++i) {
-            const float sample = track.toneLevel * static_cast<float>(std::sin(phase));
-            scratchL[i] = sample;
-            scratchR[i] = sample;
-            phase += step;
-            if (phase >= kTwoPi) {
-                phase -= kTwoPi;
+        bool audible = false;
+        bool mono = true;
+
+        if (track.source == SourceKind::TestTone) {
+            if (playing) {
+                const double step = kTwoPi * static_cast<double>(track.toneHz) / graph.sampleRate;
+                double phase = track.phase;
+                for (std::uint32_t i = 0; i < frames; ++i) {
+                    scratchL[i] = track.toneLevel * static_cast<float>(std::sin(phase));
+                    phase += step;
+                    if (phase >= kTwoPi) phase -= kTwoPi;
+                }
+                track.phase = phase;
+                std::memcpy(scratchR, scratchL, frames * sizeof(float));
+                audible = true;
+            }
+        } else {
+            // Live input: pick the track's channel(s). A channel the device
+            // doesn't have reads as silence.
+            const float* inL = inputChannel(track.inputLeft);
+            const float* inR = track.stereo ? inputChannel(track.inputRight) : inL;
+            mono = !track.stereo;
+
+            if (recording && track.armed && track.record) {
+                RecordStream& rec = *track.record;
+                std::size_t written = 0;
+                if (inL != nullptr) {
+                    written = rec.left.Write(inL, frames);
+                } else {
+                    // Missing channel: record silence so the take stays in time.
+                    std::memset(scratchL, 0, frames * sizeof(float));
+                    written = rec.left.Write(scratchL, frames);
+                }
+                if (rec.channels > 1) {
+                    if (inR != nullptr) {
+                        rec.right.Write(inR, frames);
+                    } else {
+                        std::memset(scratchL, 0, frames * sizeof(float));
+                        rec.right.Write(scratchL, frames);
+                    }
+                }
+                if (written < frames) {
+                    rec.droppedFrames.fetch_add(frames - written, std::memory_order_relaxed);
+                }
+            }
+
+            if (track.monitor) {
+                // Monitoring: the live input, whether or not we're playing.
+                if (inL != nullptr) std::memcpy(scratchL, inL, frames * sizeof(float));
+                else std::memset(scratchL, 0, frames * sizeof(float));
+                if (inR != nullptr) std::memcpy(scratchR, inR, frames * sizeof(float));
+                else std::memset(scratchR, 0, frames * sizeof(float));
+                audible = true;
+            } else if (playing && !track.armed && track.take) {
+                // Playback of the recorded take, in time with the transport.
+                const Clip& clip = *track.take;
+                mono = clip.IsMono();
+                const std::size_t total = clip.Frames();
+                for (std::uint32_t i = 0; i < frames; ++i) {
+                    const std::uint64_t at = position + i;
+                    const bool inside = at < total;
+                    scratchL[i] = inside ? clip.left[at] : 0.0f;
+                    scratchR[i] = inside ? (mono ? clip.left[at] : clip.right[at]) : 0.0f;
+                }
+                audible = true;
             }
         }
-        track.phase = phase;
+
+        if (!audible) {
+            continue;
+        }
 
         if (track.insert) {
             track.insert->Process(scratchL, scratchR, frames);
         }
 
-        // Fader and mute, ramped across the chunk so changes never click.
+        // Fader, mute and pan, ramped across the chunk so changes never click.
+        // Mono sources use constant-power pan: centred, both speakers get the
+        // same signal at -3 dB. Stereo sources use balance.
         const float target = track.muted ? 0.0f : track.gain;
-        const float start = track.appliedGain < 0.0f ? target : track.appliedGain;
-        const float delta = (target - start) / static_cast<float>(frames);
-        float gain = start;
+        const PanGains pan = mono ? MonoPanGains(track.pan) : StereoBalanceGains(track.pan);
+        const PanGains targetLR{target * pan.left, target * pan.right};
+        const PanGains startLR = track.appliedPan.left < 0.0f ? targetLR : track.appliedPan;
+        const float stepL = (targetLR.left - startLR.left) / static_cast<float>(frames);
+        const float stepR = (targetLR.right - startLR.right) / static_cast<float>(frames);
+        float gl = startLR.left;
+        float gr = startLR.right;
         for (std::uint32_t i = 0; i < frames; ++i) {
-            gain += delta;
-            left[i] += scratchL[i] * gain;
-            right[i] += scratchR[i] * gain;
+            gl += stepL;
+            gr += stepR;
+            left[i] += scratchL[i] * gl;
+            right[i] += scratchR[i] * gr;
         }
         track.appliedGain = target;
+        track.appliedPan = targetLR;
     }
 }
 
-void Engine::Process(float* left, float* right, std::uint32_t frames) noexcept {
+void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float* left, float* right,
+                     std::uint32_t frames) noexcept {
     SwapInNewGraph();
     std::memset(left, 0, frames * sizeof(float));
     std::memset(right, 0, frames * sizeof(float));
     blocks_.fetch_add(1, std::memory_order_relaxed);
 
-    if (current_ == nullptr || !playing_.load(std::memory_order_acquire)) {
-        return;
+    // Input meters run all the time, so levels can be set before recording.
+    const std::uint32_t metered = std::min(inputCount, kMaxInputChannels);
+    inputsSeen_.store(metered, std::memory_order_relaxed);
+    for (std::uint32_t c = 0; c < metered; ++c) {
+        if (inputs[c] == nullptr) continue;
+        float peak = 0.0f;
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            peak = std::max(peak, std::fabs(inputs[c][i]));
+        }
+        StoreMax(inputPeaks_[c], peak);
     }
 
-    // Device blocks longer than the graph's scratch size are split.
-    std::uint32_t done = 0;
-    while (done < frames) {
-        const std::uint32_t chunk = std::min(frames - done, current_->maxBlockFrames);
-        RenderChunk(left + done, right + done, chunk);
-        done += chunk;
+    const bool playing = playing_.load(std::memory_order_acquire);
+    const bool recording = playing && recording_.load(std::memory_order_acquire);
+    if (playing && rewind_.exchange(false, std::memory_order_acq_rel)) {
+        position_.store(0, std::memory_order_relaxed);
+    }
+    std::uint64_t position = position_.load(std::memory_order_relaxed);
+
+    if (current_ != nullptr) {
+        // Device blocks longer than the graph's scratch size are split.
+        std::uint32_t done = 0;
+        while (done < frames) {
+            const std::uint32_t chunk = std::min(frames - done, current_->maxBlockFrames);
+            RenderChunk(inputs, inputCount, done, left + done, right + done, chunk, position + done, playing,
+                        recording);
+            done += chunk;
+        }
+    }
+    if (playing) {
+        position_.store(position + frames, std::memory_order_relaxed);
     }
 
     float peakL = 0.0f;

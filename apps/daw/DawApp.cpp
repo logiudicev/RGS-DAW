@@ -7,8 +7,11 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 
 namespace rgsdaw::app {
@@ -53,6 +56,7 @@ DawApp::~DawApp() {
     if (device_) {
         device_->Stop(); // no audio callbacks after this
     }
+    recorder_.Stop(); // finish any take still being written
 #if RGSDAW_HAVE_PLUGINS
     if (scanThread_.joinable()) {
         scanThread_.join();
@@ -71,7 +75,9 @@ DawApp::~DawApp() {
 // --- AppServices -------------------------------------------------------------
 
 void DawApp::TogglePlay() {
-    if (engine_.IsPlaying()) {
+    if (engine_.IsRecording()) {
+        StopRecording();
+    } else if (engine_.IsPlaying()) {
         engine_.Stop();
     } else {
         engine_.Play();
@@ -95,6 +101,108 @@ void DawApp::OpenPalette() {
 }
 
 void DawApp::Quit() { running_ = false; }
+
+// --- Recording -----------------------------------------------------------------
+
+std::filesystem::path DawApp::TakesFolder() const {
+    if (const char* forced = std::getenv("RGSDAW_TAKES_DIR")) return forced;
+    const char* home = std::getenv("HOME");
+    return std::filesystem::path(home != nullptr ? home : ".") / "Music" / "RGS-DAW" / undo_.Document().name / "takes";
+}
+
+bool DawApp::HasAudioInput() const { return device_ != nullptr; }
+
+bool DawApp::CanRecord() const {
+    if (engine_.IsRecording()) return true; // so Ctrl+R can also stop
+    if (!device_) return false;
+    for (const model::Track& t : undo_.Document().tracks) {
+        if (t.armed && t.source == model::TrackSource::Input) return true;
+    }
+    return false;
+}
+
+void DawApp::ToggleRecord() {
+    if (engine_.IsRecording()) {
+        StopRecording();
+        return;
+    }
+    // One take file per armed track, named after the track and the time.
+    char stamp[32];
+    const std::time_t now = std::time(nullptr);
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
+    std::vector<audio::TakeRequest> takes;
+    for (const model::Track& t : undo_.Document().tracks) {
+        if (!t.armed || t.source != model::TrackSource::Input) continue;
+        std::string name = t.name;
+        for (char& c : name) if (!std::isalnum(static_cast<unsigned char>(c))) c = '-';
+        takes.push_back({t.id, TakesFolder() / (name + "-" + stamp + ".wav"), t.stereo ? 2u : 1u});
+    }
+    std::string error;
+    if (takes.empty() || !recorder_.Start(takes, static_cast<std::uint32_t>(device_->SampleRate()), error)) {
+        pluginNote_ = takes.empty() ? "Arm a track with A first" : "Cannot record: " + error;
+        DamageAll();
+        return;
+    }
+    PushGraph(); // hands the record streams to the audio thread
+    engine_.CollectGarbage();
+    engine_.Record();
+    lastMeterTime_ = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
+    pluginNote_.clear();
+    DamageAll();
+}
+
+void DawApp::StopRecording() {
+    engine_.Stop();
+    const auto finished = recorder_.Stop();
+    std::uint64_t dropped = 0;
+    for (const audio::FinishedTake& take : finished) {
+        dropped += take.droppedFrames;
+        takeClips_.erase(take.file.string()); // reload from disk
+        undo_.Do(model::MakeSetTake(undo_.Document(), take.trackId, take.file.string()));
+    }
+    pluginNote_ = dropped > 0 ? "Recording lost " + std::to_string(dropped) + " samples (disk too slow)"
+                              : (finished.empty() ? "" : "Recorded " + std::to_string(finished.size()) + " take(s)");
+    PushGraph();
+    DamageAll();
+}
+
+std::shared_ptr<const audio::Clip> DawApp::TakeClip(const std::string& file) {
+    if (auto it = takeClips_.find(file); it != takeClips_.end()) return it->second;
+    audio::WavInfo info;
+    std::string error;
+    std::shared_ptr<const audio::Clip> clip = audio::ReadWav(file, info, error);
+    if (!clip) pluginNote_ = error;
+    takeClips_[file] = clip;
+    return clip;
+}
+
+void DawApp::ChooseInputDevice() {
+    if (!device_) return;
+    std::vector<PickerItem> items;
+    const std::string current = device_->SelectedInputDevice();
+    for (const audio::InputDevice& d : device_->ListInputDevices()) {
+        std::string hint = std::to_string(d.channels) + " inputs";
+        if (audio::IsM4Name(d.name) || audio::IsM4Name(d.id)) hint = "MOTU M4, " + hint;
+        if (d.id == current) hint += ", in use";
+        const std::string id = d.id;
+        items.push_back({d.name, hint, [this, id] {
+            std::string error;
+            if (!device_->SelectInputDevice(id, error)) pluginNote_ = error;
+            DamageAll();
+        }});
+    }
+    if (items.empty()) items.push_back({"No input devices found", "", nullptr});
+    picker_.Open("Choose an audio input device", std::move(items));
+    pluginPickerTrack_.reset();
+    SDL_StartTextInput(window_);
+}
+
+bool DawApp::InputMetersActive() const {
+    for (const model::Track& t : undo_.Document().tracks) {
+        if (t.source == model::TrackSource::Input && (t.armed || t.monitoring)) return true;
+    }
+    return false;
+}
 
 void DawApp::WakeUi() {
     // Called from background threads; SDL_PushEvent is thread-safe.
@@ -266,9 +374,9 @@ bool DawApp::Init(std::string& error) {
 }
 
 void DawApp::StartAudio() {
-    device_ = audio::CreateJackDevice("RGS-DAW");
     std::string error;
-    if (!device_->Start(engine_, error)) {
+    device_ = audio::OpenBestDevice(engine_, "RGS-DAW", error);
+    if (!device_) {
         audioStatus_ = "No audio: " + error;
         audioRunning_ = false;
         return;
@@ -299,9 +407,18 @@ void DawApp::PushGraph() {
     for (const model::Track& track : undo_.Document().tracks) {
         audio::TrackNode node;
         node.id = track.id;
+        node.source = track.source == model::TrackSource::Input ? audio::SourceKind::Input : audio::SourceKind::TestTone;
         node.toneHz = track.toneHz;
         node.toneLevel = 0.2f;
+        node.stereo = track.stereo;
+        node.inputLeft = track.stereo ? 0 : track.inputChannel; // stereo = inputs 1+2
+        node.inputRight = 1;
+        node.monitor = track.monitoring;
+        node.armed = track.armed;
+        if (track.take && !track.armed) node.take = TakeClip(*track.take);
+        if (recorder_.IsRecording()) node.record = recorder_.StreamFor(track.id);
         node.gain = DbToLinear(track.gainDb);
+        node.pan = track.pan;
         node.muted = track.muted;
 #if RGSDAW_HAVE_PLUGINS
         if (auto it = pluginSlots_.find(track.id); it != pluginSlots_.end()) {
@@ -418,6 +535,17 @@ void DawApp::UpdateMeter(double now) {
         meterRight_ = newRight;
         damage_.Add(ComputeLayout().meter);
     }
+    // Input meters (same fall-off), redrawn with the track rows.
+    bool inputsChanged = false;
+    for (std::uint32_t c = 0; c < audio::kMaxInputChannels; ++c) {
+        const float level = std::max(engine_.ReadInputPeak(c), inputMeters_[c] * fall);
+        const float shown = level < 0.001f ? 0.0f : level;
+        inputsChanged = inputsChanged || shown != inputMeters_[c];
+        inputMeters_[c] = shown;
+    }
+    if (inputsChanged) {
+        damage_.Add(ComputeLayout().tracks);
+    }
 }
 
 // --- Drawing -----------------------------------------------------------------
@@ -431,7 +559,7 @@ DawApp::Layout DawApp::ComputeLayout() const {
     l.header = {0, 0, w, std::round(theme::kHeaderHeight * s)};
     l.status = {0, h - std::round(theme::kStatusHeight * s), w, std::round(theme::kStatusHeight * s)};
     const float meterW = std::round(140 * s);
-    const float transportW = std::round(110 * s);
+    const float transportW = std::round(130 * s);
     l.meter = {w - pad - transportW - pad - meterW, l.header.y + std::round(12 * s), meterW,
                l.header.h - std::round(24 * s)};
     l.tracks = {pad, l.header.Bottom() + pad, w - 2 * pad, l.status.y - l.header.Bottom() - 2 * pad};
@@ -472,13 +600,15 @@ void DawApp::DrawFrame() {
     drawBar(meterRight_, l.meter.y + barH + barGap);
 
     const bool playing = engine_.IsPlaying();
-    const char* transport = playing ? "PLAYING" : "STOPPED";
+    const bool recordingNow = engine_.IsRecording();
+    const char* transport = recordingNow ? "RECORDING" : (playing ? "PLAYING" : "STOPPED");
     const float transportW = bold_->Measure(transport);
     const float dot = std::round(10 * s);
     const float transportX = l.header.Right() - pad - transportW;
     list_.AddRect({transportX - dot - std::round(8 * s), std::round(l.header.y + (l.header.h - dot) * 0.5f), dot, dot},
-                  playing ? theme::kGood : theme::kTextDim, white);
-    bold_->Draw(list_, {transportX, centredY(l.header, *bold_)}, transport, playing ? theme::kGood : theme::kTextDim);
+                  recordingNow ? theme::kDanger : (playing ? theme::kGood : theme::kTextDim), white);
+    bold_->Draw(list_, {transportX, centredY(l.header, *bold_)}, transport,
+                recordingNow ? theme::kDanger : (playing ? theme::kGood : theme::kTextDim));
 
     // Tracks.
     const auto& tracks = undo_.Document().tracks;
@@ -489,24 +619,62 @@ void DawApp::DrawFrame() {
         const bool selected = controller_.SelectedTrack() == track.id;
         list_.AddRect(row, theme::kPanelRaised, white);
         list_.AddFrame(row, selected ? std::round(2 * s) : line, selected ? theme::kAccent : theme::kBorder, white);
+        // Columns: name | source (+ take) | gain | pan | M A I | input meter | plugin slot.
         float x = row.x + pad;
-        x += bold_->Draw(list_, {x, centredY(row, *bold_)}, track.name, theme::kText) + 2 * pad;
-        char source[64];
-        std::snprintf(source, sizeof(source), "Test tone %.0f Hz", static_cast<double>(track.toneHz));
-        x += regular_->Draw(list_, {x, centredY(row, *regular_)}, source, theme::kTextDim) + 2 * pad;
+        bold_->Draw(list_, {x, centredY(row, *bold_)}, FitText(*bold_, track.name, std::round(80 * s)), theme::kText);
+        x += std::round(80 * s) + pad;
+        const bool isInput = track.source == model::TrackSource::Input;
+        std::string source = track.SourceLabel();
+        if (track.take) source += track.armed ? "  (take hidden while armed)" : "  + take";
+        const float sourceW = std::round(190 * s);
+        regular_->Draw(list_, {x, centredY(row, *regular_)}, FitText(*regular_, source, sourceW),
+                       isInput ? theme::kText : theme::kTextDim);
+        x += sourceW + pad;
         char gain[32];
         std::snprintf(gain, sizeof(gain), "%+.1f dB", static_cast<double>(track.gainDb));
-        const float gainW = regular_->Measure("-60.0 dB");
         regular_->Draw(list_, {x, centredY(row, *regular_)}, gain, theme::kText);
-        x += gainW + 2 * pad;
-        const ui::Rect muteBox{x, row.y + pad, std::round(28 * s), row.h - 2 * pad};
-        list_.AddRect(muteBox, track.muted ? theme::kWarning : theme::kPanel, white);
-        const float mW = bold_->Measure("M");
-        bold_->Draw(list_, {std::round(muteBox.x + (muteBox.w - mW) * 0.5f), centredY(muteBox, *bold_)}, "M",
-                    track.muted ? theme::kBackground : theme::kTextDim);
-        x = muteBox.Right() + 2 * pad;
-        const ui::Rect slot{x, row.y + pad, std::max(std::round(220 * s), row.Right() - pad - x), row.h - 2 * pad};
-        std::string slotText = track.plugin ? track.plugin->name : "No plugin   (P to add)";
+        x += regular_->Measure("-60.0 dB") + pad;
+        const int panPercent = static_cast<int>(std::lround(std::fabs(track.pan) * 100.0f));
+        const std::string pan = panPercent == 0 ? "C" : (track.pan < 0 ? "L" : "R") + std::to_string(panPercent);
+        regular_->Draw(list_, {x, centredY(row, *regular_)}, pan, theme::kText);
+        x += regular_->Measure("R100") + pad;
+
+        // Toggle boxes: M(ute), A(rm), I(nput monitoring).
+        auto toggle = [&](const char* label, bool on, ui::Color onColor, bool enabled) {
+            const ui::Rect box{x, row.y + pad, std::round(26 * s), row.h - 2 * pad};
+            list_.AddRect(box, on ? onColor : theme::kPanel, white);
+            const float w = bold_->Measure(label);
+            bold_->Draw(list_, {std::round(box.x + (box.w - w) * 0.5f), centredY(box, *bold_)}, label,
+                        on ? theme::kBackground : (enabled ? theme::kTextDim : theme::kBorder));
+            x = box.Right() + std::round(4 * s);
+        };
+        toggle("M", track.muted, theme::kWarning, true);
+        toggle("A", track.armed, theme::kDanger, isInput);
+        toggle("I", track.monitoring, theme::kGood, isInput);
+        x += pad;
+
+        // Input meter: the track's input channel(s), while armed or monitoring.
+        const ui::Rect meter{x, row.y + pad, std::round(90 * s), row.h - 2 * pad};
+        list_.AddRect(meter, theme::kBackground, white);
+        if (isInput && (track.armed || track.monitoring)) {
+            const std::uint32_t first = track.stereo ? 0 : track.inputChannel;
+            const std::uint32_t count = track.stereo ? 2 : 1;
+            const float inBarH = std::floor((meter.h - line * static_cast<float>(count - 1)) / static_cast<float>(count));
+            for (std::uint32_t c = 0; c < count; ++c) {
+                const float level = inputMeters_[first + c];
+                const float db = level > 0.0f ? 20.0f * std::log10(level) : -60.0f;
+                const float fraction = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
+                const ui::Color color = db > -0.5f ? theme::kMeterClip : (db > -12.0f ? theme::kMeterHigh : theme::kMeterLow);
+                list_.AddRect({meter.x, meter.y + static_cast<float>(c) * (inBarH + line), std::round(meter.w * fraction), inBarH},
+                              color, white);
+            }
+        } else if (isInput) {
+            regular_->Draw(list_, {meter.x + std::round(4 * s), centredY(meter, *regular_)}, "A or I: level",
+                           theme::kBorder);
+        }
+        x = meter.Right() + pad;
+        const ui::Rect slot{x, row.y + pad, std::max(std::round(120 * s), row.Right() - pad - x), row.h - 2 * pad};
+        std::string slotText = track.plugin ? track.plugin->name : "No plugin (P)";
         ui::Color slotColor = track.plugin ? theme::kText : theme::kTextDim;
         ui::Color slotBack = theme::kPanel;
 #if RGSDAW_HAVE_PLUGINS
@@ -552,8 +720,14 @@ void DawApp::DrawFrame() {
 #endif
     if (!pluginNote_.empty()) undoHint += "   |   " + pluginNote_;
     char status[384];
-    std::snprintf(status, sizeof(status), "Ctrl+K commands   |   %s   |   %s   |   GPU: %s   |   %.0f%%", undoHint.c_str(),
-                  audioStatus_.c_str(), renderer_->DriverName().c_str(), static_cast<double>(s * 100.0f));
+    std::string input = "No input";
+    if (device_) {
+        const std::string selected = device_->SelectedInputDevice();
+        input = "In: " + (selected.empty() ? std::string("none") : selected) + " (" +
+                std::to_string(device_->InputChannels()) + ")";
+    }
+    std::snprintf(status, sizeof(status), "Ctrl+K commands   |   %s   |   %s   |   %s   |   GPU: %s", undoHint.c_str(),
+                  audioStatus_.c_str(), input.c_str(), renderer_->DriverName().c_str());
     regular_->Draw(list_, {pad, centredY(l.status, *regular_)}, status,
                    audioRunning_ ? theme::kTextDim : theme::kWarning);
 
@@ -630,7 +804,9 @@ int DawApp::Run() {
     while (running_) {
         // The meter animates while playing or while it is still falling;
         // otherwise the loop sleeps until an event arrives.
-        const bool animating = engine_.IsPlaying() || meterLeft_ > 0.0f || meterRight_ > 0.0f;
+        const bool inputsShown = std::any_of(inputMeters_.begin(), inputMeters_.end(), [](float v) { return v > 0.0f; });
+        const bool animating = engine_.IsPlaying() || meterLeft_ > 0.0f || meterRight_ > 0.0f || inputsShown ||
+                               InputMetersActive();
         if (damage_.Empty()) {
             SDL_Event event;
             const bool got = animating

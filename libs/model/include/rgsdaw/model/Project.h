@@ -17,14 +17,29 @@ struct PluginRef {
     bool operator==(const PluginRef&) const = default;
 };
 
+enum class TrackSource : std::uint8_t {
+    TestTone, // sine, for testing without hardware
+    Input,    // a device input: mono (one channel) or stereo (inputs 1+2)
+};
+
 struct Track {
     std::uint32_t id = 0;
     std::string name;
-    float toneHz = 220.0f; // M1 source: test tone
+    TrackSource source = TrackSource::TestTone;
+    float toneHz = 220.0f;
+    bool stereo = false;            // Input: stereo uses inputs 1+2
+    std::uint32_t inputChannel = 0; // Input, mono: 0 = input 1, 1 = input 2
     float gainDb = 0.0f;
+    float pan = 0.0f;               // -1 left .. 0 centre .. +1 right
     bool muted = false;
+    bool armed = false;             // records when the transport records
+    bool monitoring = false;        // hear the live input
+    std::optional<std::string> take; // recorded WAV file, played when not armed
     std::optional<PluginRef> plugin;
     bool operator==(const Track&) const = default;
+
+    // "Mono in 1", "Stereo in 1+2", "Test tone 220 Hz"
+    std::string SourceLabel() const;
 };
 
 struct Project {

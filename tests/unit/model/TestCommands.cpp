@@ -26,6 +26,10 @@ struct FakeServices : AppServices {
     void OpenPluginEditor(std::uint32_t) override { ++editorCalls; }
     void ReloadPlugin(std::uint32_t) override { ++reloadCalls; }
     bool PluginNeedsReload(std::uint32_t) const override { return needsReload; }
+    void ToggleRecord() override {}
+    bool CanRecord() const override { return true; }
+    void ChooseInputDevice() override {}
+    bool HasAudioInput() const override { return true; }
 };
 
 constexpr std::uint32_t kSpace = 0x20u;
@@ -44,6 +48,10 @@ struct Fixture {
         controller.SetPluginForSelected(PluginRef{"/p/gain.clap", "com.test.gain", "Test Gain"});
         controller.Select(undo.Document().tracks.front().id);
         controller.SetPluginForSelected(PluginRef{"/p/gain.clap", "com.test.gain", "Test Gain"});
+        // An input track with a take, so arm, monitor and clear-take are enabled too.
+        const std::uint32_t id = undo.Document().tracks.front().id;
+        undo.Do(MakeSetSource(undo.Document(), id, TrackSource::Input, false, 0));
+        undo.Do(MakeSetTake(undo.Document(), id, std::string("/takes/a.wav")));
     }
 };
 

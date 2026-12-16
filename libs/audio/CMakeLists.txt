@@ -1,7 +1,11 @@
 # rgsdaw::audio - render graph, engine and device backends.
 add_library(rgsdaw_audio STATIC
     src/Engine.cpp
-    src/JackDevice.cpp)
+    src/JackDevice.cpp
+    src/WavFile.cpp
+    src/Recorder.cpp
+    src/DeviceSelect.cpp
+    src/AlsaDevice.cpp)
 add_library(rgsdaw::audio ALIAS rgsdaw_audio)
 
 target_include_directories(rgsdaw_audio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

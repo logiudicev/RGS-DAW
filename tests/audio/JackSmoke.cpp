@@ -46,7 +46,8 @@ int main() {
     std::printf("blocks: %llu (expected about %.0f), xruns: %llu, peak: %.3f\n",
                 static_cast<unsigned long long>(blocks), expectedBlocks,
                 static_cast<unsigned long long>(xruns), static_cast<double>(peak));
-    const bool ok = static_cast<double>(blocks) > expectedBlocks * 0.8 && peak > 0.15f;
+    // The tone (level 0.2) is a mono source, centred: each speaker gets 0.2 * 0.7071.
+    const bool ok = static_cast<double>(blocks) > expectedBlocks * 0.8 && peak > 0.135f && peak < 0.147f;
     std::printf("%s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

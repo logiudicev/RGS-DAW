@@ -12,6 +12,8 @@ using namespace rgsdaw::audio;
 namespace {
 
 constexpr double kRate = 48000.0;
+// The test tone is a mono source: centred, each speaker gets it at -3 dB.
+constexpr double kCentre = 0.7071067811865476;
 
 std::unique_ptr<RenderGraph> OneTrack(float hz, float level, float gain, bool muted,
                                       std::uint32_t maxBlock = 512) {
@@ -88,14 +90,14 @@ TEST_CASE("plays a tone at the right pitch and level") {
     engine.Play();
     const auto samples = Render(engine, 94, 512); // ~1 second
     CHECK(RisingZeroCrossings(samples) == doctest::Approx(440.0 * static_cast<double>(samples.size()) / kRate).epsilon(0.01));
-    CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.5).epsilon(0.01));
+    CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.5 * kCentre).epsilon(0.01));
 }
 
 TEST_CASE("fader gain scales the output") {
     Engine engine;
     engine.SetGraph(OneTrack(440, 0.5f, 0.5f, false));
     engine.Play();
-    CHECK(static_cast<double>(Peak(Render(engine, 20, 512))) == doctest::Approx(0.25).epsilon(0.02));
+    CHECK(static_cast<double>(Peak(Render(engine, 20, 512))) == doctest::Approx(0.25 * kCentre).epsilon(0.02));
 }
 
 TEST_CASE("mute ramps to silence without a click") {
@@ -129,7 +131,7 @@ TEST_CASE("device blocks longer than the graph's scratch are split") {
     engine.SetGraph(OneTrack(440, 0.5f, 1.0f, false, 64));
     engine.Play();
     const auto samples = Render(engine, 10, 1000);
-    CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.5).epsilon(0.01));
+    CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.5 * kCentre).epsilon(0.01));
     CHECK(LargestStep(samples) < 0.05f);
 }
 
@@ -152,7 +154,7 @@ TEST_CASE("old graphs are freed on the UI thread, including their inserts") {
         graph->tracks[0].insert = std::make_shared<CountingInsert>(&alive);
         engine.SetGraph(std::move(graph));
         engine.Play();
-        CHECK(static_cast<double>(Peak(Render(engine, 10, 256))) == doctest::Approx(0.25).epsilon(0.02));
+        CHECK(static_cast<double>(Peak(Render(engine, 10, 256))) == doctest::Approx(0.25 * kCentre).epsilon(0.02));
         CHECK(alive == 1);
 
         engine.SetGraph(OneTrack(440, 0.5f, 1.0f, false)); // no insert
@@ -169,7 +171,7 @@ TEST_CASE("meter reports peaks and resets on read") {
     engine.Play();
     Render(engine, 10, 256);
     const MeterReading first = engine.ReadMeter();
-    CHECK(static_cast<double>(first.peakLeft) == doctest::Approx(0.5).epsilon(0.02));
+    CHECK(static_cast<double>(first.peakLeft) == doctest::Approx(0.5 * kCentre).epsilon(0.02));
     CHECK(first.peakRight == first.peakLeft);
     const MeterReading second = engine.ReadMeter();
     CHECK(second.peakLeft == 0.0f);
@@ -185,7 +187,7 @@ TEST_CASE("many graph updates without the UI collecting never lose the latest") 
     engine.CollectGarbage();
     Render(engine, 20, 256);
     const auto samples = Render(engine, 10, 256);
-    CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.125).epsilon(0.02));
+    CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.125 * kCentre).epsilon(0.02));
 }
 
 } // TEST_SUITE
