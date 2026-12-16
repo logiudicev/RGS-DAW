@@ -16,6 +16,7 @@ option(RGSDAW_BUILD_TESTS "Build the RGS-DAW unit tests" ON)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CompilerWarnings)
+include(Sanitizers)
 include(Dependencies)
 
 # Libraries first (dependencies point downward), then apps.

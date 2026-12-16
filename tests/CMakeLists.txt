@@ -3,6 +3,8 @@
 add_executable(rgsdaw_unit_tests
     unit/TestMain.cpp
     unit/core/TestVersion.cpp
+    unit/core/TestSpscQueue.cpp
+    unit/core/TestAudioRingBuffer.cpp
     unit/songfile/TestEnums.cpp
     unit/songfile/TestManifestParser.cpp
     unit/songfile/TestManifestWriter.cpp)
@@ -13,6 +15,9 @@ target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::doctest)
 
 rgsdaw_set_warnings(rgsdaw_unit_tests)
+
+find_package(Threads REQUIRED)
+target_link_libraries(rgsdaw_unit_tests PRIVATE Threads::Threads)
 
 # Registered with CTest so `ctest --preset linux-debug` runs it.
 # CLion also detects doctest programs and shows each case in its test runner.
@@ -42,4 +47,13 @@ if(rgsdaw_json_source)
             "-DGENERATOR=${CMAKE_GENERATOR}"
             "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/standalone/RunStandalone.cmake")
+endif()
+
+# --- RealtimeSanitizer self-check (linux-rtsan preset only) ----------------
+# Must FAIL: it allocates inside a RGSDAW_NONBLOCKING function on purpose.
+if(RGSDAW_RTSAN)
+    add_executable(rtsan_selfcheck rtsan/RtsanSelfCheck.cpp)
+    target_link_libraries(rtsan_selfcheck PRIVATE rgsdaw::core)
+    add_test(NAME rtsan_selfcheck_must_abort COMMAND rtsan_selfcheck)
+    set_tests_properties(rtsan_selfcheck_must_abort PROPERTIES WILL_FAIL TRUE)
 endif()
