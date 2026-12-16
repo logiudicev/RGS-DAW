@@ -104,7 +104,9 @@ int main() {
     std::printf("\nRecording 3 seconds from input 1 - keep talking...\n");
     const fs::path file = fs::temp_directory_path() / "rgsdaw-m4-check.wav";
     Recorder recorder;
-    if (!recorder.Start({{1, file, 1}}, static_cast<std::uint32_t>(rate), error)) {
+    const std::uint32_t latency = device->RoundTripLatencyFrames();
+    std::printf("round-trip latency (compensated): %u frames, %.1f ms\n", latency, 1000.0 * latency / rate);
+    if (!recorder.Start({{1, file, 1}}, static_cast<std::uint32_t>(rate), error, latency)) {
         std::printf("FAIL: %s\n", error.c_str());
         return 1;
     }

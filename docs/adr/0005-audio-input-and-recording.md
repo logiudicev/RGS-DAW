@@ -51,8 +51,12 @@ input monitoring with an on/off toggle.
 
 ## Consequences
 
-- Recording latency compensation is not done yet: a take sits late by the
-  device's input latency (a few milliseconds at 128 frames).
+- Recording latency compensation: each take is moved earlier by the device's
+  round-trip latency (input + output), so it lines up with the playback the
+  performer heard. JACK and PipeWire report it through the port latency API;
+  ALSA uses an estimate (one capture period plus the playback lead), which
+  doesn't include converter and USB delays. A loopback measurement can
+  refine this later.
 - Takes are loaded whole into memory; long takes will need disk streaming
   (the AudioRingBuffer is already in place for it).
 - The real-M4 check (`hardware_m4_record`) needs the hardware and a person

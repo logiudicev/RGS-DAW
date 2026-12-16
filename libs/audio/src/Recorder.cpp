@@ -16,7 +16,8 @@ Recorder::~Recorder() {
     }
 }
 
-bool Recorder::Start(const std::vector<TakeRequest>& takes, std::uint32_t sampleRate, std::string& error) {
+bool Recorder::Start(const std::vector<TakeRequest>& takes, std::uint32_t sampleRate, std::string& error,
+                     std::uint32_t latencyFrames) {
     if (running_.load()) {
         error = "already recording";
         return false;
@@ -28,6 +29,7 @@ bool Recorder::Start(const std::vector<TakeRequest>& takes, std::uint32_t sample
         a.request = take;
         a.stream = std::make_shared<RecordStream>(take.channels, ringFrames);
         a.writer = std::make_unique<WavWriter>();
+        a.skipRemaining = latencyFrames;
         if (!a.writer->Open(take.file, sampleRate, take.channels, error)) {
             active_.clear();
             return false;
@@ -64,7 +66,12 @@ void Recorder::DrainAll() {
             if (n == 0) break;
             s.left.Read(bufferL_.data(), n);
             if (s.channels > 1) s.right.Read(bufferR_.data(), n);
-            a.writer->Append(bufferL_.data(), s.channels > 1 ? bufferR_.data() : nullptr, n);
+            // Latency compensation: drop the first frames of the take.
+            const std::size_t skip = std::min<std::size_t>(a.skipRemaining, n);
+            a.skipRemaining -= static_cast<std::uint32_t>(skip);
+            if (skip < n) {
+                a.writer->Append(bufferL_.data() + skip, s.channels > 1 ? bufferR_.data() + skip : nullptr, n - skip);
+            }
         }
     }
 }

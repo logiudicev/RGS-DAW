@@ -314,6 +314,31 @@ TEST_CASE("the recorder writes takes to WAV files that read back exactly") {
     fs::remove_all(dir);
 }
 
+TEST_CASE("latency compensation drops the round-trip latency from the start of each take") {
+    const fs::path dir = fs::temp_directory_path() / "rgsdaw-latency-test";
+    fs::remove_all(dir);
+    Recorder recorder;
+    std::string error;
+    constexpr std::uint32_t kLatency = 1000;
+    REQUIRE(recorder.Start({{1, dir / "take.wav", 1}}, 48000, error, kLatency));
+    std::vector<float> samples(9000);
+    for (std::size_t i = 0; i < samples.size(); ++i) samples[i] = static_cast<float>(i) / 9000.0f;
+    // Written in small pieces, as the audio thread would, so the skip spans several writes.
+    for (std::size_t at = 0; at < samples.size(); at += 128) {
+        recorder.StreamFor(1)->left.Write(samples.data() + at, std::min<std::size_t>(128, samples.size() - at));
+    }
+    const auto finished = recorder.Stop();
+    REQUIRE(finished.size() == 1);
+    CHECK(finished[0].frames == samples.size() - kLatency);
+    WavInfo info;
+    auto clip = ReadWav(dir / "take.wav", info, error);
+    REQUIRE(clip);
+    REQUIRE(clip->Frames() == samples.size() - kLatency);
+    CHECK(clip->left.front() == samples[kLatency]); // the take starts 1000 frames earlier
+    CHECK(clip->left.back() == samples.back());
+    fs::remove_all(dir);
+}
+
 TEST_CASE("16-bit integer WAV files are read too") {
     const fs::path file = fs::temp_directory_path() / "rgsdaw-16bit.wav";
     const std::uint8_t header[] = {'R', 'I', 'F', 'F', 40, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,

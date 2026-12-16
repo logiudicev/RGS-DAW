@@ -283,7 +283,8 @@ void DawApp::ToggleRecord() {
         takes.push_back({t.id, TakesFolder() / (name + "-" + stamp + ".wav"), t.stereo ? 2u : 1u});
     }
     std::string error;
-    if (takes.empty() || !recorder_.Start(takes, static_cast<std::uint32_t>(device_->SampleRate()), error)) {
+    const std::uint32_t latency = device_->RoundTripLatencyFrames();
+    if (takes.empty() || !recorder_.Start(takes, static_cast<std::uint32_t>(device_->SampleRate()), error, latency)) {
         pluginNote_ = takes.empty() ? "Arm a track with A first" : "Cannot record: " + error;
         DamageAll();
         return;
@@ -292,7 +293,10 @@ void DawApp::ToggleRecord() {
     engine_.CollectGarbage();
     engine_.Record();
     lastMeterTime_ = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
-    pluginNote_.clear();
+    char note[96];
+    std::snprintf(note, sizeof(note), "Recording (latency compensation %u frames, %.1f ms)", latency,
+                  1000.0 * latency / device_->SampleRate());
+    pluginNote_ = note;
     DamageAll();
 }
 

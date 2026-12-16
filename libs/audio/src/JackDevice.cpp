@@ -31,6 +31,12 @@ using jack_nframes_t = std::uint32_t;
 using JackProcessCallback = int (*)(jack_nframes_t, void*);
 using JackXRunCallback = int (*)(void*);
 using JackShutdownCallback = void (*)(void*);
+struct jack_latency_range_t {
+    jack_nframes_t min;
+    jack_nframes_t max;
+};
+constexpr int kJackCaptureLatency = 0;
+constexpr int kJackPlaybackLatency = 1;
 constexpr int kJackNullOption = 0x00;
 constexpr int kJackNoStartServer = 0x01;
 constexpr unsigned long kJackPortIsInput = 0x1;
@@ -55,6 +61,7 @@ struct JackApi {
     const char** (*get_ports)(jack_client_t*, const char*, const char*, unsigned long) = nullptr;
     int (*connect)(jack_client_t*, const char*, const char*) = nullptr;
     int (*port_disconnect)(jack_client_t*, jack_port_t*) = nullptr;
+    void (*port_get_latency_range)(jack_port_t*, int, jack_latency_range_t*) = nullptr;
     void (*free)(void*) = nullptr;
 
     template <typename Fn>
@@ -81,6 +88,7 @@ struct JackApi {
                         Resolve(deactivate, "jack_deactivate") && Resolve(get_sample_rate, "jack_get_sample_rate") &&
                         Resolve(get_buffer_size, "jack_get_buffer_size") && Resolve(get_ports, "jack_get_ports") &&
                         Resolve(connect, "jack_connect") && Resolve(port_disconnect, "jack_port_disconnect") &&
+                        Resolve(port_get_latency_range, "jack_port_get_latency_range") &&
                         Resolve(free, "jack_free");
         if (!ok) {
             error = "libjack is missing expected functions";
@@ -230,6 +238,17 @@ public:
     }
     std::uint32_t InputChannels() const override { return inputCount_.load(std::memory_order_acquire); }
 
+    // JACK reports the latency of the hardware connected to our ports:
+    // capture latency on our input, playback latency on our output.
+    std::uint32_t RoundTripLatencyFrames() const override {
+        if (client_ == nullptr) return 0;
+        jack_latency_range_t capture{0, 0};
+        jack_latency_range_t playback{0, 0};
+        api_.port_get_latency_range(inputs_[0], kJackCaptureLatency, &capture);
+        api_.port_get_latency_range(left_, kJackPlaybackLatency, &playback);
+        return capture.max + playback.max;
+    }
+
 private:
     static int OnProcess(jack_nframes_t frames, void* self) {
         auto* device = static_cast<JackDevice*>(self);
@@ -314,6 +333,7 @@ public:
     }
     std::string SelectedInputDevice() const override { return {}; }
     std::uint32_t InputChannels() const override { return 0; }
+    std::uint32_t RoundTripLatencyFrames() const override { return 0; }
 };
 } // namespace
 

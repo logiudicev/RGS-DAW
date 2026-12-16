@@ -138,6 +138,11 @@ public:
     }
     std::uint32_t InputChannels() const override { return running_.load() ? kChannels : 0; }
 
+    // One capture period to read a block, plus the playback buffer we keep
+    // filled (two periods of lead). An estimate: ALSA doesn't report the
+    // converter and USB delays of the hardware.
+    std::uint32_t RoundTripLatencyFrames() const override { return running_.load() ? period_ * 3 : 0; }
+
 private:
     bool Open(const std::string& device, std::string& error) {
         auto fail = [&](const char* what, int err) {
@@ -252,6 +257,7 @@ public:
     }
     std::string SelectedInputDevice() const override { return {}; }
     std::uint32_t InputChannels() const override { return 0; }
+    std::uint32_t RoundTripLatencyFrames() const override { return 0; }
 };
 } // namespace
 std::unique_ptr<AudioDevice> CreateAlsaDevice(std::string) { return std::make_unique<NoAlsa>(); }

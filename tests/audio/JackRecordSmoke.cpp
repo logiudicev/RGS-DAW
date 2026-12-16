@@ -111,8 +111,9 @@ int main() {
         return 77;
     }
     const double rate = device->SampleRate();
-    std::printf("%s, %.0f Hz, %u frames; input device %s with %u channel(s)\n", device->Name().c_str(), rate,
-                device->BlockFrames(), device->SelectedInputDevice().c_str(), device->InputChannels());
+    std::printf("%s, %.0f Hz, %u frames; input device %s with %u channel(s); round-trip latency %u frames\n",
+                device->Name().c_str(), rate, device->BlockFrames(), device->SelectedInputDevice().c_str(),
+                device->InputChannels(), device->RoundTripLatencyFrames());
 
     // Input meter before recording.
     engine.SetGraph(MonoInputGraph(rate, false, nullptr, nullptr));

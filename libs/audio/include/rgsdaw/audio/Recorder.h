@@ -41,7 +41,11 @@ public:
     Recorder& operator=(const Recorder&) = delete;
 
     // Ring size: 4 seconds of audio per channel, so a slow disk has time to catch up.
-    bool Start(const std::vector<TakeRequest>& takes, std::uint32_t sampleRate, std::string& error);
+    // latencyFrames: the device's round-trip latency. That many frames are
+    // dropped from the start of every take, which moves it earlier so it
+    // lines up with the playback the performer heard.
+    bool Start(const std::vector<TakeRequest>& takes, std::uint32_t sampleRate, std::string& error,
+               std::uint32_t latencyFrames = 0);
     bool IsRecording() const noexcept { return running_.load(); }
     // The stream for a track while recording, to put into its TrackNode.
     std::shared_ptr<RecordStream> StreamFor(std::uint32_t trackId) const;
@@ -53,6 +57,7 @@ private:
         TakeRequest request;
         std::shared_ptr<RecordStream> stream;
         std::unique_ptr<WavWriter> writer;
+        std::uint32_t skipRemaining = 0; // latency compensation still to drop
     };
     void DrainAll();
 

@@ -43,6 +43,11 @@ public:
     virtual bool SelectInputDevice(const std::string& id, std::string& error) = 0;
     virtual std::string SelectedInputDevice() const = 0;
     virtual std::uint32_t InputChannels() const = 0;
+
+    // Input latency + output latency, in frames: how late a performance
+    // arrives compared to the playback the performer heard. Recordings are
+    // moved earlier by this much so they line up.
+    virtual std::uint32_t RoundTripLatencyFrames() const = 0;
 };
 
 // True for names that identify a MOTU M4 ("M4", "MOTU M4", "M4 Pro", ALSA
