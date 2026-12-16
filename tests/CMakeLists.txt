@@ -9,13 +9,16 @@ add_executable(rgsdaw_unit_tests
     unit/songfile/TestManifestParser.cpp
     unit/songfile/TestManifestWriter.cpp
     unit/ui/TestGeometryAndText.cpp
-    unit/audio/TestEngine.cpp)
+    unit/audio/TestEngine.cpp
+    unit/model/TestUndoStack.cpp
+    unit/model/TestCommands.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core
     rgsdaw::songfile
     rgsdaw::ui
     rgsdaw::audio
+    rgsdaw::model
     rgsdaw::doctest)
 
 rgsdaw_set_warnings(rgsdaw_unit_tests)

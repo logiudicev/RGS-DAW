@@ -24,6 +24,7 @@ add_subdirectory(libs/core)
 add_subdirectory(libs/songfile)
 add_subdirectory(libs/ui)
 add_subdirectory(libs/audio)
+add_subdirectory(libs/model)
 add_subdirectory(apps/daw)
 add_subdirectory(tools)
 

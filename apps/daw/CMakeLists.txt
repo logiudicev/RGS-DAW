@@ -3,7 +3,7 @@ add_executable(rgs-daw
     main.cpp
     DawApp.cpp)
 
-target_link_libraries(rgs-daw PRIVATE rgsdaw::core rgsdaw::ui rgsdaw::audio)
+target_link_libraries(rgs-daw PRIVATE rgsdaw::core rgsdaw::ui rgsdaw::audio rgsdaw::model)
 rgsdaw_set_warnings(rgs-daw)
 
 # Fonts and other assets sit next to the executable, found via SDL_GetBasePath.

@@ -5,9 +5,17 @@
 // close to zero CPU. A frame is drawn only when something marked damage, and
 // only the damaged area is redrawn. While audio plays, only the meter area is
 // redrawn, about 30 times a second.
+//
+// Every user action goes through the command registry (rgsdaw::model): keys,
+// the command palette and any future menus run the same commands, and every
+// project change is an undoable edit.
+
+#include "Picker.h"
 
 #include "rgsdaw/audio/AudioDevice.h"
 #include "rgsdaw/audio/Engine.h"
+#include "rgsdaw/model/Controller.h"
+#include "rgsdaw/model/UndoStack.h"
 #include "rgsdaw/ui/Geometry.h"
 #include "rgsdaw/ui/Renderer.h"
 #include "rgsdaw/ui/Text.h"
@@ -27,19 +35,10 @@ struct AppOptions {
     bool noAudio = false;             // don't connect to an audio server
 };
 
-// The M1 project: one track playing a test tone.
-struct TrackState {
-    std::uint32_t id = 1;
-    std::string name = "Track 1";
-    float toneHz = 220.0f;
-    float gainDb = -6.0f;
-    bool muted = false;
-};
-
-class DawApp {
+class DawApp : private model::AppServices {
 public:
     explicit DawApp(AppOptions options);
-    ~DawApp();
+    ~DawApp() override;
     DawApp(const DawApp&) = delete;
     DawApp& operator=(const DawApp&) = delete;
 
@@ -47,19 +46,28 @@ public:
     int Run();
 
 private:
+    // model::AppServices
+    void TogglePlay() override;
+    bool IsPlaying() const override;
+    void OpenPalette() override;
+    void Quit() override;
+
     bool Init(std::string& error);
     void StartAudio();
     void HandleEvent(const SDL_Event& event);
     void HandleKey(const SDL_Event& event);
+    void HandlePickerKey(const SDL_Event& event);
     void UpdateScale();
+    void SyncWithDocument();
     void PushGraph();
     void UpdateMeter(double nowSeconds);
     void DamageAll();
     void DrawFrame();
+    void DrawPicker(float s, float pad);
 
-    // Layout, in pixels, recomputed from the window size and scale.
     struct Layout {
-        ui::Rect header, track, meter, status;
+        ui::Rect header, meter, tracks, status;
+        float trackHeight = 0, trackGap = 0;
     };
     Layout ComputeLayout() const;
 
@@ -77,8 +85,12 @@ private:
     std::string audioStatus_ = "Audio off";
     bool audioRunning_ = false;
 
-    TrackState track_;
-    float meterLeft_ = 0.0f;  // displayed level, linear, with fall-off
+    model::UndoStack undo_;
+    model::Controller controller_{undo_, *this};
+    std::uint64_t syncedVersion_ = ~0ull;
+    Picker picker_;
+
+    float meterLeft_ = 0.0f;  // displayed master level, linear, with fall-off
     float meterRight_ = 0.0f;
     double lastMeterTime_ = 0.0;
 
