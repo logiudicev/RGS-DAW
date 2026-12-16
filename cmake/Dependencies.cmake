@@ -26,6 +26,9 @@ if(RGSDAW_BUILD_TESTS)
     # SYSTEM keeps doctest's header out of our strict warnings.
     target_include_directories(rgsdaw_doctest SYSTEM INTERFACE
         "${doctest_SOURCE_DIR}")
+    # Include the real <ostream> etc. instead of doctest's forward declarations,
+    # which break with MSVC 14.5x standard headers.
+    target_compile_definitions(rgsdaw_doctest INTERFACE DOCTEST_CONFIG_USE_STD_HEADERS)
 endif()
 
 # --- SDL3: window, input, HiDPI, GPU API ----------------------------------
