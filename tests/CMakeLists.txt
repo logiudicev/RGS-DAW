@@ -8,12 +8,14 @@ add_executable(rgsdaw_unit_tests
     unit/songfile/TestEnums.cpp
     unit/songfile/TestManifestParser.cpp
     unit/songfile/TestManifestWriter.cpp
-    unit/ui/TestGeometryAndText.cpp)
+    unit/ui/TestGeometryAndText.cpp
+    unit/audio/TestEngine.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core
     rgsdaw::songfile
     rgsdaw::ui
+    rgsdaw::audio
     rgsdaw::doctest)
 
 rgsdaw_set_warnings(rgsdaw_unit_tests)
@@ -74,12 +76,24 @@ set_tests_properties(gpu_render_offscreen PROPERTIES SKIP_RETURN_CODE 77 LABELS 
 
 # --- Performance budgets (docs/PERFORMANCE-BUDGETS.md) ----------------------
 # Skipped (exit 77) without a display. Budgets: first frame under 1000 ms,
-# idle CPU under 1%.
+# idle CPU under 1% both without audio and with JACK running (if a JACK
+# server is up, the app connects and its audio thread is included).
 if(TARGET rgsdaw-bench)
     add_test(NAME bench_startup_under_1s
         COMMAND rgsdaw-bench startup $<TARGET_FILE:rgs-daw> 10 1000)
-    add_test(NAME bench_idle_under_1_percent
-        COMMAND rgsdaw-bench idle $<TARGET_FILE:rgs-daw> 10 1.0)
-    set_tests_properties(bench_startup_under_1s bench_idle_under_1_percent PROPERTIES
+    add_test(NAME bench_idle_under_1_percent_no_audio
+        COMMAND rgsdaw-bench idle $<TARGET_FILE:rgs-daw> 10 1.0 --no-audio)
+    add_test(NAME bench_idle_under_1_percent_with_audio
+        COMMAND rgsdaw-bench idle $<TARGET_FILE:rgs-daw> 20 1.0)
+    set_tests_properties(bench_startup_under_1s bench_idle_under_1_percent_no_audio
+        bench_idle_under_1_percent_with_audio PROPERTIES
         SKIP_RETURN_CODE 77 LABELS bench RUN_SERIAL TRUE)
 endif()
+
+# --- JACK: real-server smoke test --------------------------------------------
+# Skipped (exit 77) when no JACK server is running. CI runs `jackd -d dummy`.
+add_executable(jack_smoke audio/JackSmoke.cpp)
+target_link_libraries(jack_smoke PRIVATE rgsdaw::audio)
+rgsdaw_set_warnings(jack_smoke)
+add_test(NAME jack_smoke COMMAND jack_smoke)
+set_tests_properties(jack_smoke PROPERTIES SKIP_RETURN_CODE 77 LABELS audio)

@@ -5,9 +5,10 @@
 //       worst time from launch to the first presented frame (the app prints
 //       FIRST_FRAME right after presenting). Fails if the worst run is over budget.
 //
-//   rgsdaw-bench idle <rgs-daw path> <seconds> <budget percent>
+//   rgsdaw-bench idle <rgs-daw path> <seconds> <budget percent> [app argument]
 //       Launches rgs-daw, lets it settle for 3 s, then reads its CPU time from
 //       /proc over <seconds> and reports average CPU use. Fails if over budget.
+//       The optional app argument (e.g. --no-audio) is passed to rgs-daw.
 //
 // Exit codes: 0 within budget, 1 over budget or failed, 77 no display (skip).
 
@@ -113,9 +114,9 @@ int Startup(const char* app, int runs, double budgetMs) {
     return worst <= budgetMs ? 0 : 1;
 }
 
-int Idle(const char* app, double seconds, double budgetPercent) {
+int Idle(const char* app, double seconds, double budgetPercent, const char* appArg) {
     int out = -1;
-    const pid_t pid = Launch(app, nullptr, out);
+    const pid_t pid = Launch(app, appArg, out);
     if (pid < 0) {
         std::printf("FAIL: cannot launch %s\n", app);
         return 1;
@@ -136,7 +137,7 @@ int Idle(const char* app, double seconds, double budgetPercent) {
     }
     const double cpuSeconds = static_cast<double>(after - before) / static_cast<double>(sysconf(_SC_CLK_TCK));
     const double percent = 100.0 * cpuSeconds / wall;
-    std::printf("idle CPU over %.1f s: %.2f%% (budget %.2f%%) %s\n", wall, percent, budgetPercent,
+    std::printf("idle CPU%s over %.1f s: %.2f%% (budget %.2f%%) %s\n", appArg ? " (no audio)" : "", wall, percent, budgetPercent,
                 percent <= budgetPercent ? "OK" : "OVER BUDGET");
     return percent <= budgetPercent ? 0 : 1;
 }
@@ -144,10 +145,10 @@ int Idle(const char* app, double seconds, double budgetPercent) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 5) {
+    if (argc != 5 && argc != 6) {
         std::fprintf(stderr,
                      "usage: rgsdaw-bench startup <rgs-daw> <runs> <budget ms>\n"
-                     "       rgsdaw-bench idle <rgs-daw> <seconds> <budget percent>\n");
+                     "       rgsdaw-bench idle <rgs-daw> <seconds> <budget percent> [app argument]\n");
         return 1;
     }
     if (!HaveDisplay()) {
@@ -159,7 +160,7 @@ int main(int argc, char** argv) {
         return Startup(argv[2], std::atoi(argv[3]), std::atof(argv[4]));
     }
     if (mode == "idle") {
-        return Idle(argv[2], std::atof(argv[3]), std::atof(argv[4]));
+        return Idle(argv[2], std::atof(argv[3]), std::atof(argv[4]), argc == 6 ? argv[5] : nullptr);
     }
     std::fprintf(stderr, "unknown mode %s\n", mode.c_str());
     return 1;

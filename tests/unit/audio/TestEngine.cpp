@@ -1,0 +1,191 @@
+#include "rgsdaw/audio/Engine.h"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <vector>
+
+using namespace rgsdaw::audio;
+
+namespace {
+
+constexpr double kRate = 48000.0;
+
+std::unique_ptr<RenderGraph> OneTrack(float hz, float level, float gain, bool muted,
+                                      std::uint32_t maxBlock = 512) {
+    auto graph = std::make_unique<RenderGraph>();
+    graph->sampleRate = kRate;
+    graph->maxBlockFrames = maxBlock;
+    TrackNode track;
+    track.id = 1;
+    track.toneHz = hz;
+    track.toneLevel = level;
+    track.gain = gain;
+    track.muted = muted;
+    graph->tracks.push_back(track);
+    graph->Prepare();
+    return graph;
+}
+
+// Renders `blocks` blocks of `frames` and returns the left channel.
+std::vector<float> Render(Engine& engine, int blocks, std::uint32_t frames) {
+    std::vector<float> all;
+    std::vector<float> left(frames);
+    std::vector<float> right(frames);
+    for (int b = 0; b < blocks; ++b) {
+        engine.Process(left.data(), right.data(), frames);
+        all.insert(all.end(), left.begin(), left.end());
+        CHECK(left == right); // the tone is centred
+    }
+    return all;
+}
+
+float Peak(const std::vector<float>& samples, std::size_t from = 0) {
+    float peak = 0.0f;
+    for (std::size_t i = from; i < samples.size(); ++i) {
+        peak = std::max(peak, std::fabs(samples[i]));
+    }
+    return peak;
+}
+
+int RisingZeroCrossings(const std::vector<float>& s) {
+    int count = 0;
+    for (std::size_t i = 1; i < s.size(); ++i) {
+        if (s[i - 1] < 0.0f && s[i] >= 0.0f) ++count;
+    }
+    return count;
+}
+
+// Largest jump between neighbouring samples: a click shows up as a big jump.
+float LargestStep(const std::vector<float>& s) {
+    float largest = 0.0f;
+    for (std::size_t i = 1; i < s.size(); ++i) {
+        largest = std::max(largest, std::fabs(s[i] - s[i - 1]));
+    }
+    return largest;
+}
+
+} // namespace
+
+TEST_SUITE("audio/Engine") {
+
+TEST_CASE("silent before any graph and while stopped") {
+    Engine engine;
+    engine.Play();
+    CHECK(Peak(Render(engine, 4, 256)) == 0.0f);
+
+    engine.Stop();
+    engine.SetGraph(OneTrack(440, 0.5f, 1.0f, false));
+    CHECK(Peak(Render(engine, 4, 256)) == 0.0f);
+    CHECK(engine.BlocksProcessed() == 8);
+}
+
+TEST_CASE("plays a tone at the right pitch and level") {
+    Engine engine;
+    engine.SetGraph(OneTrack(440, 0.5f, 1.0f, false));
+    engine.Play();
+    const auto samples = Render(engine, 94, 512); // ~1 second
+    CHECK(RisingZeroCrossings(samples) == doctest::Approx(440.0 * static_cast<double>(samples.size()) / kRate).epsilon(0.01));
+    CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.5).epsilon(0.01));
+}
+
+TEST_CASE("fader gain scales the output") {
+    Engine engine;
+    engine.SetGraph(OneTrack(440, 0.5f, 0.5f, false));
+    engine.Play();
+    CHECK(static_cast<double>(Peak(Render(engine, 20, 512))) == doctest::Approx(0.25).epsilon(0.02));
+}
+
+TEST_CASE("mute ramps to silence without a click") {
+    Engine engine;
+    engine.SetGraph(OneTrack(220, 0.5f, 1.0f, false));
+    engine.Play();
+    auto before = Render(engine, 10, 256);
+    engine.SetGraph(OneTrack(220, 0.5f, 1.0f, true));
+    auto after = Render(engine, 10, 256);
+    CHECK(Peak(after, 256) == 0.0f); // silent from the second block on
+    before.insert(before.end(), after.begin(), after.end());
+    // A 220 Hz sine at 0.5 never steps more than ~0.015 per sample.
+    CHECK(LargestStep(before) < 0.02f);
+}
+
+TEST_CASE("swapping graphs keeps the tone continuous") {
+    Engine engine;
+    engine.SetGraph(OneTrack(220, 0.5f, 1.0f, false));
+    engine.Play();
+    std::vector<float> all = Render(engine, 5, 300);
+    for (int i = 0; i < 20; ++i) {
+        engine.SetGraph(OneTrack(220, 0.5f, i % 2 ? 1.0f : 0.8f, false));
+        const auto more = Render(engine, 1, 300);
+        all.insert(all.end(), more.begin(), more.end());
+    }
+    CHECK(LargestStep(all) < 0.02f);
+}
+
+TEST_CASE("device blocks longer than the graph's scratch are split") {
+    Engine engine;
+    engine.SetGraph(OneTrack(440, 0.5f, 1.0f, false, 64));
+    engine.Play();
+    const auto samples = Render(engine, 10, 1000);
+    CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.5).epsilon(0.01));
+    CHECK(LargestStep(samples) < 0.05f);
+}
+
+TEST_CASE("old graphs are freed on the UI thread, including their inserts") {
+    struct CountingInsert : InsertProcessor {
+        int* alive;
+        explicit CountingInsert(int* a) : alive(a) { ++*alive; }
+        ~CountingInsert() override { --*alive; }
+        void Process(float* l, float* r, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override {
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                l[i] *= 0.5f;
+                r[i] *= 0.5f;
+            }
+        }
+    };
+    int alive = 0;
+    {
+        Engine engine;
+        auto graph = OneTrack(440, 0.5f, 1.0f, false);
+        graph->tracks[0].insert = std::make_shared<CountingInsert>(&alive);
+        engine.SetGraph(std::move(graph));
+        engine.Play();
+        CHECK(static_cast<double>(Peak(Render(engine, 10, 256))) == doctest::Approx(0.25).epsilon(0.02));
+        CHECK(alive == 1);
+
+        engine.SetGraph(OneTrack(440, 0.5f, 1.0f, false)); // no insert
+        Render(engine, 1, 256);                            // audio thread retires the old graph
+        CHECK(alive == 1);                                 // not freed on the audio thread
+        engine.CollectGarbage();                           // UI thread frees it
+        CHECK(alive == 0);
+    }
+}
+
+TEST_CASE("meter reports peaks and resets on read") {
+    Engine engine;
+    engine.SetGraph(OneTrack(440, 0.5f, 1.0f, false));
+    engine.Play();
+    Render(engine, 10, 256);
+    const MeterReading first = engine.ReadMeter();
+    CHECK(static_cast<double>(first.peakLeft) == doctest::Approx(0.5).epsilon(0.02));
+    CHECK(first.peakRight == first.peakLeft);
+    const MeterReading second = engine.ReadMeter();
+    CHECK(second.peakLeft == 0.0f);
+}
+
+TEST_CASE("many graph updates without the UI collecting never lose the latest") {
+    Engine engine;
+    engine.Play();
+    for (int i = 0; i < 200; ++i) {
+        engine.SetGraph(OneTrack(440, 0.5f, i == 199 ? 0.25f : 1.0f, false));
+        Render(engine, 1, 64);
+    }
+    engine.CollectGarbage();
+    Render(engine, 20, 256);
+    const auto samples = Render(engine, 10, 256);
+    CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.125).epsilon(0.02));
+}
+
+} // TEST_SUITE

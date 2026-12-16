@@ -52,6 +52,11 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
 
+      - name: Start a JACK server (dummy driver) for the audio tests
+        run: |
+          jackd -d dummy -r 48000 -p 128 > jackd.log 2>&1 &
+          sleep 2
+
       - name: Test
         run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --preset ${{ matrix.preset }}
 
