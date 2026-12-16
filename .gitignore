@@ -1,0 +1,13 @@
+# Build output (every preset builds under build/<preset>)
+/build/
+/cmake-build-*/
+
+# IDEs
+/.idea/
+/.vs/
+/.vscode/
+/out/
+
+# OS clutter
+.DS_Store
+Thumbs.db
