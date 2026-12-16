@@ -22,6 +22,7 @@ include(Dependencies)
 add_subdirectory(libs/core)
 add_subdirectory(libs/songfile)
 add_subdirectory(apps/daw)
+add_subdirectory(tools)
 
 if(RGSDAW_BUILD_TESTS)
     enable_testing()

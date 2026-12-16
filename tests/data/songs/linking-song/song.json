@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "linking-song",
+  "title": "Linking Song",
+  "sampleRate": 48000,
+  "sections": [
+    {
+      "id": "borrowed-verse",
+      "kind": "verse",
+      "link": {
+        "song": "good-song",
+        "section": "verse"
+      }
+    },
+    {
+      "id": "broken-link",
+      "kind": "solo",
+      "link": {
+        "song": "good-song",
+        "section": "no-such-section"
+      }
+    }
+  ]
+}

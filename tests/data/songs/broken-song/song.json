@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "Broken Song",
+  "title": "Broken",
+  "sampleRate": 48000,
+  "sections": [
+    {
+      "id": "a",
+      "kind": "verse",
+      "tempoBpm": 1680,
+      "timeSignature": { "beatsPerBar": 4, "beatUnit": 4 },
+      "bars": 4,
+      "stems": [ { "id": "drums", "bus": "drums", "file": "stems/a/missing.ogg" } ]
+    }
+  ]
+}

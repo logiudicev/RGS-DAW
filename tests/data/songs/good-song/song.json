@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "id": "good-song",
+  "title": "Good Song",
+  "sampleRate": 48000,
+  "sections": [
+    {
+      "id": "verse",
+      "kind": "verse",
+      "tempoBpm": 168.0,
+      "timeSignature": {
+        "beatsPerBar": 4,
+        "beatUnit": 4
+      },
+      "key": {
+        "tonic": "E",
+        "mode": "minor"
+      },
+      "bars": 8,
+      "tailSeconds": 2.5,
+      "stems": [
+        {
+          "id": "drums",
+          "bus": "drums",
+          "file": "stems/verse/drums.ogg"
+        },
+        {
+          "id": "vocals",
+          "bus": "vocals",
+          "file": "stems/verse/vocals.ogg"
+        }
+      ],
+      "vocalPhrases": [
+        {
+          "startBar": 0,
+          "bars": 4
+        }
+      ]
+    }
+  ]
+}
