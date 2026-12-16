@@ -78,5 +78,7 @@ target_compile_definitions(rgsdaw_harfbuzz PRIVATE HAVE_FREETYPE=1)
 target_include_directories(rgsdaw_harfbuzz SYSTEM PUBLIC "${harfbuzz_SOURCE_DIR}/src")
 target_link_libraries(rgsdaw_harfbuzz PUBLIC freetype)
 set_target_properties(rgsdaw_harfbuzz PROPERTIES CXX_STANDARD 17 POSITION_INDEPENDENT_CODE ON)
+# The amalgamation has more sections than MSVC's default object format allows.
+target_compile_options(rgsdaw_harfbuzz PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 
 unset(CMAKE_POLICY_VERSION_MINIMUM)

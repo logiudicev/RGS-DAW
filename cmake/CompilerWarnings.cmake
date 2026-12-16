@@ -4,7 +4,10 @@
 function(rgsdaw_set_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE
-            /W4 /WX /permissive- /utf-8)
+            /W4 /WX /permissive- /utf-8
+            # C4324: structure padded due to alignas. Intentional: the
+            # lock-free queues pad to keep threads on separate cache lines.
+            /wd4324)
     else()
         target_compile_options(${target} PRIVATE
             -Wall -Wextra -Wpedantic -Werror
