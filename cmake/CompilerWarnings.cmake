@@ -8,6 +8,9 @@ function(rgsdaw_set_warnings target)
             # C4324: structure padded due to alignas. Intentional: the
             # lock-free queues pad to keep threads on separate cache lines.
             /wd4324)
+        # MSVC marks standard C functions (getenv, fopen) as deprecated in
+        # favour of its own _s versions. We use the standard ones.
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(${target} PRIVATE
             -Wall -Wextra -Wpedantic -Werror
