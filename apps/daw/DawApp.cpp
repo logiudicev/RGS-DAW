@@ -212,6 +212,7 @@ void DawApp::SyncPlugins() {
 
 #else
 
+std::vector<PickerItem> DawApp::PluginPickerItems(std::uint32_t) { return {}; }
 void DawApp::StartPluginScan() {}
 bool DawApp::CanChoosePlugin() const { return false; }
 void DawApp::ChoosePlugin(std::uint32_t) {}
