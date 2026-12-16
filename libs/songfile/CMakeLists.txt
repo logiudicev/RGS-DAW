@@ -24,7 +24,9 @@ endif()
 
 add_library(rgsdaw_songfile STATIC
     src/Enums.cpp
-    src/ManifestParser.cpp)
+    src/ManifestParser.cpp
+    src/ManifestWriter.cpp
+    src/SongFolder.cpp)
 add_library(rgsdaw::songfile ALIAS rgsdaw_songfile)
 
 target_include_directories(rgsdaw_songfile PUBLIC
