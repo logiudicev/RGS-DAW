@@ -93,10 +93,12 @@ struct Clip {
     bool operator==(const Clip&) const = default;
 };
 
+inline constexpr std::uint8_t kNoLaneColor = 255;
+
 // A playlist lane's header. Lanes without an entry use the defaults.
 struct PlaylistLane {
     std::string name;            // empty: "Track N"
-    std::uint8_t color = 0;      // index into the channel palette
+    std::uint8_t color = kNoLaneColor; // index into the channel palette, or none (neutral)
     bool muted = false;
     bool solo = false;
     float height = 0.0f;         // logical px; 0 = the skin's lane height

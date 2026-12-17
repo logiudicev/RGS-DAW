@@ -82,6 +82,7 @@ public:
     bool Leave();
 
     WidgetId Hovered() const noexcept { return hovered_; }
+    Point Position() const noexcept { return position_; } // where the mouse last was
     WidgetId Pressed() const noexcept { return pressed_; }
     bool Dragging() const noexcept { return dragging_; }
     // Pressed only while the mouse is still over the pressed widget, or while
@@ -94,6 +95,7 @@ private:
     bool dragging_ = false;
     Point pressAt_;
     Point lastDrag_;
+    Point position_;
     WidgetId lastClickId_ = kNoWidget;
     std::uint64_t lastClickMs_ = 0;
     bool pendingDouble_ = false;

@@ -74,6 +74,14 @@ TEST_CASE("delete, paste and duplicate several clips") {
     CHECK(d.UndoName() == "Duplicate 2 clips");
     CHECK(d.Document().FindClip(4)->startBeat == 8.0);
     CHECK(d.Document().FindClip(5)->startBeat == 12.0);
+    // With a grid, the copies land on it: clips 2 and 3 span beats 2-10 (8 beats); clip 3
+    // shortened to end at 9.5 makes the span 7.5, rounded up to 8 on a 4-beat grid.
+    Project offGrid = Song();
+    offGrid.FindClip(3)->lengthBeats = 7.5;
+    UndoStack g(offGrid);
+    g.Do(MakeDuplicateClips(g.Document(), {2, 3}, 4.0));
+    CHECK(g.Document().FindClip(4)->startBeat == 12.0); // clip 2 (4) + 8
+    CHECK(g.Document().FindClip(5)->startBeat == 10.0); // clip 3 (2) + 8
     // Pasting a clip whose pattern is gone skips it.
     Project noLead = Song();
     noLead.patterns.pop_back();

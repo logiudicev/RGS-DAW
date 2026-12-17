@@ -11,6 +11,7 @@
 // project change is an undoable edit.
 
 #include "MainLayout.h"
+#include "PlaylistGeometry.h"
 #include "Picker.h"
 #include "Skin.h"
 #include "SongSchedule.h"
@@ -93,6 +94,15 @@ private:
     void ZoomOut() override;
     void ZoomReset() override;
     void SetZoom(float zoom);
+    model::CommandScope FocusScope() const override;
+    void SetPlaylistTool(int tool) override;
+    void PlaylistSelectAll() override;
+    void PlaylistCopy() override;
+    void PlaylistCut() override;
+    void PlaylistPaste() override;
+    void PlaylistDuplicate() override;
+    void PlaylistDelete() override;
+    bool PlaylistHasSelection() const override;
     void SelectAllNotes() override;
     void ClearNoteSelection() override;
     void NextSkin() override;
@@ -259,7 +269,7 @@ private:
     MainLayout layout_;
     bool songMode_ = false;
     // Browser
-    std::array<bool, 3> browserOpen_{true, true, true}; // projects, takes, plugins
+    std::array<bool, 4> browserOpen_{true, true, true, true}; // projects, patterns, takes, plugins
     float browserScroll_ = 0.0f;
     std::vector<std::filesystem::path> projectList_;
     bool projectListStale_ = true;
@@ -272,7 +282,53 @@ private:
     double plScrollBeats_ = 0.0;
     float plScrollY_ = 0.0f;
     float plPixelsPerBeat_ = 24.0f; // logical
-    std::optional<std::uint32_t> selectedClip_;
+    // Playlist state.
+    PlaylistTool plTool_ = PlaylistTool::Draw;
+    Snap plSnap_ = Snap::Beat;
+    std::vector<std::uint32_t> plSelection_;        // selected clip ids
+    std::vector<model::Clip> plClipboard_;
+    bool PlSelected(std::uint32_t id) const;
+    void PlSelectOnly(std::uint32_t id);
+    void PlToggleSelected(std::uint32_t id);
+    // Box drags (select or zoom), in pixels.
+    enum class PlBox { None, Select, Zoom } plBox_ = PlBox::None;
+    ui::Point plBoxA_{}, plBoxB_{};
+    // A pattern or take being dragged onto the grid from elsewhere.
+    struct PlDrop {
+        bool active = false;
+        model::ClipKind kind = model::ClipKind::Pattern;
+        std::uint32_t patternId = 0;
+        std::uint32_t trackId = 0;
+        ui::Point at{};
+    } plDrop_;
+    void PlStartDrop(model::ClipKind kind, std::uint32_t patternId, std::uint32_t trackId);
+    void PlDropMoved(const ui::PointerEvent& e);
+    void PlFinishDrop();
+    // Last frame's grid mapping, for drops and sweeps that land between frames.
+    ui::Rect plGridRect_{};
+    float plPpb_ = 1.0f;
+    std::vector<std::pair<std::uint32_t, ui::Rect>> plClipRects_;
+    std::uint32_t PlLaneAtY(float y) const;
+    double PlBeatAtX(float x) const;
+    std::uint32_t PlClipAt(ui::Point at) const; // 0 = none
+    // Drags in progress.
+    double plDragAppliedBeats_ = 0.0;
+    int plDragAppliedLanes_ = 0;
+    double plDragAnchorBeat_ = 0.0;
+    double plPaintNextBeat_ = 0.0;
+    std::uint32_t plPaintLane_ = 0;
+    std::vector<std::uint32_t> plSwept_;             // clips a Delete/Mute sweep already touched
+    float plLaneDragStart_ = 0.0f;
+    double plRulerDragStart_ = 0.0;
+    std::optional<PanelId> focusPanel_;              // the panel clicked last: its keys apply
+    void DrawPlaylistToolbar(ui::Painter& p, const ui::Rect& r);
+    void DrawToolIcon(ui::Painter& p, PlaylistTool tool, const ui::Rect& r, ui::Color c);
+    // Adds a clip; with a mergeKey, edits with the same key are one undo step (a paint stroke).
+    void PlaceClipAt(model::ClipKind kind, std::uint32_t patternId, std::uint32_t trackId, std::uint32_t lane, double beat, bool select,
+                     const std::string& mergeKey = {});
+    // Each drag gets its own merge key, so two drags are two undo steps.
+    std::uint32_t plGesture_ = 0;
+    std::string PlKey(const char* what) const { return std::string(what) + "/" + std::to_string(plGesture_); }
     float playheadX_ = -1.0f; // where the playhead was last drawn (pixels), -1 = not drawn
     double dragClipBeat_ = 0.0;
     std::uint32_t dragClipLane_ = 0;

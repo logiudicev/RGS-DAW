@@ -1,10 +1,20 @@
-// Playlist: a bar ruler, a grid, the playhead, and pattern and audio clips.
+// Playlist (FL Studio style): a toolbar with tools, snap and the current
+// pattern; lane headers; a ruler with the song position, loop region and song
+// markers; and the clips.
 //
-// Mouse (FL Studio style): click empty space to place the selected pattern,
-// drag a clip to move it, drag its right edge to resize it, right-click to
-// delete it, double-click to open its pattern. The wheel scrolls lanes;
-// Shift+wheel scrolls time; Ctrl+wheel zooms around the mouse. Alt while
-// dragging turns off snapping.
+// Tools (keys apply while the Playlist has focus):
+//   Draw (P)   click empty space to place the current pattern; drag clips to
+//              move them, drag a right edge to resize, right-click to delete
+//   Paint (B)  drag across empty space to paint repeats of the pattern
+//   Delete (D) click or sweep over clips to delete them
+//   Mute (T)   click or sweep over clips to mute or unmute them
+//   Slice (C)  click a clip to cut it at the snapped position
+//   Select (E) drag a box to select; click to select
+//   Zoom (Z)   drag a box to zoom to it; click zooms in, right-click out
+// In every tool: Ctrl+drag on empty space selects with a box, Ctrl+click adds
+// or removes a clip, and dragging a selected clip moves the whole selection.
+// Alt while dragging turns snapping off. The wheel scrolls lanes,
+// Shift+wheel scrolls time, Ctrl+wheel zooms around the mouse.
 
 #include "DawApp.h"
 #include "DrawUtil.h"
@@ -14,40 +24,422 @@
 #include "rgsdaw/model/Edits.h"
 #include "rgsdaw/model/Timing.h"
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <cmath>
 
 namespace rgsdaw::app {
 
+namespace {
+
+constexpr float kPlaylistToolbarHeight = 36.0f; // logical
+
+const char* ToolHint(PlaylistTool t) {
+    switch (t) {
+    case PlaylistTool::Draw: return "Click to place the pattern - drag to move - right-click to delete";
+    case PlaylistTool::Paint: return "Drag across a lane to paint the pattern";
+    case PlaylistTool::Delete: return "Click or sweep over clips to delete them";
+    case PlaylistTool::Mute: return "Click or sweep over clips to mute them";
+    case PlaylistTool::Slice: return "Click a clip to cut it at the snap line";
+    case PlaylistTool::Select: return "Drag a box to select - drag a selected clip to move";
+    case PlaylistTool::Zoom: return "Drag a range to zoom in - right-click to zoom out";
+    }
+    return "";
+}
+
+} // namespace
+
+// --- Selection and editing ----------------------------------------------------------
+
+bool DawApp::PlSelected(std::uint32_t id) const {
+    return std::find(plSelection_.begin(), plSelection_.end(), id) != plSelection_.end();
+}
+
+void DawApp::PlSelectOnly(std::uint32_t id) { plSelection_.assign(1, id); }
+
+void DawApp::PlToggleSelected(std::uint32_t id) {
+    const auto it = std::find(plSelection_.begin(), plSelection_.end(), id);
+    if (it != plSelection_.end()) plSelection_.erase(it);
+    else plSelection_.push_back(id);
+}
+
+model::CommandScope DawApp::FocusScope() const {
+    const bool playlistOpen = layoutInput_.panels[static_cast<std::size_t>(PanelId::Playlist)];
+    return focusPanel_ == PanelId::Playlist && playlistOpen ? model::CommandScope::Playlist : model::CommandScope::Global;
+}
+
+void DawApp::SetPlaylistTool(int tool) {
+    plTool_ = kAllTools[static_cast<std::size_t>(std::clamp(tool, 0, 6))];
+    pluginNote_ = std::string("Playlist: ") + ToolName(plTool_) + " tool";
+    DamageAll();
+}
+
+bool DawApp::PlaylistHasSelection() const {
+    const auto& clips = undo_.Document().clips;
+    return std::any_of(clips.begin(), clips.end(), [this](const model::Clip& c) { return PlSelected(c.id); });
+}
+
+void DawApp::PlaylistSelectAll() {
+    plSelection_.clear();
+    for (const model::Clip& c : undo_.Document().clips) plSelection_.push_back(c.id);
+    DamageAll();
+}
+
+void DawApp::PlaylistCopy() {
+    plClipboard_.clear();
+    for (const model::Clip& c : undo_.Document().clips) {
+        if (PlSelected(c.id)) plClipboard_.push_back(c);
+    }
+    pluginNote_ = "Copied " + std::to_string(plClipboard_.size()) + (plClipboard_.size() == 1 ? " clip" : " clips");
+    DamageAll();
+}
+
+void DawApp::PlaylistCut() {
+    PlaylistCopy();
+    PlaylistDelete();
+}
+
+void DawApp::PlaylistPaste() {
+    if (plClipboard_.empty()) {
+        pluginNote_ = "Nothing to paste: copy clips with Ctrl+C";
+        DamageAll();
+        return;
+    }
+    const model::Project& doc = undo_.Document();
+    const std::uint32_t first = doc.nextClipId;
+    const double at = SnapBeat(songPositionBeat_, plSnap_, doc.timeSignature.beatsPerBar, true);
+    undo_.Do(model::MakePasteClips(doc, plClipboard_, at));
+    plSelection_.clear();
+    for (std::uint32_t id = first; id < undo_.Document().nextClipId; ++id) plSelection_.push_back(id);
+    SyncWithDocument();
+}
+
+void DawApp::PlaylistDuplicate() {
+    const std::uint32_t first = undo_.Document().nextClipId;
+    // FL Studio places the copies on the next bar (with snapping off: the next step).
+    const double grid = SnapBeats(plSnap_ == Snap::None ? Snap::Step : Snap::Bar, undo_.Document().timeSignature.beatsPerBar);
+    undo_.Do(model::MakeDuplicateClips(undo_.Document(), plSelection_, grid));
+    if (undo_.Document().nextClipId != first) {
+        plSelection_.clear();
+        for (std::uint32_t id = first; id < undo_.Document().nextClipId; ++id) plSelection_.push_back(id);
+    }
+    SyncWithDocument();
+}
+
+void DawApp::PlaylistDelete() {
+    undo_.Do(model::MakeRemoveClips(undo_.Document(), plSelection_));
+    plSelection_.clear();
+    SyncWithDocument();
+}
+
+void DawApp::PlaceClipAt(model::ClipKind kind, std::uint32_t patternId, std::uint32_t trackId, std::uint32_t lane, double beat,
+                         bool select, const std::string& mergeKey) {
+    const model::Project& doc = undo_.Document();
+    model::Clip clip;
+    clip.kind = kind;
+    clip.lane = std::min(lane, model::kMaxPlaylistLanes - 1);
+    clip.startBeat = std::max(0.0, beat);
+    if (kind == model::ClipKind::Pattern) {
+        const model::Pattern* pat = doc.FindPattern(patternId);
+        if (pat == nullptr) return;
+        clip.patternId = patternId;
+        clip.lengthBeats = doc.PatternBeats(*pat);
+    } else {
+        const model::Track* t = doc.FindTrack(trackId);
+        if (t == nullptr || !t->take) return;
+        const auto take = TakeClip(*t->take);
+        if (!take || take->Frames() == 0) return;
+        clip.trackId = trackId;
+        clip.lengthBeats = FrameToBeat(doc, take->Frames(), device_ ? device_->SampleRate() : 48000.0);
+    }
+    const std::uint32_t id = doc.nextClipId;
+    auto edit = model::MakeAddClip(doc, clip);
+    if (!edit) return;
+    if (mergeKey.empty()) {
+        undo_.Do(std::move(edit));
+    } else {
+        model::Project after = doc;
+        edit->Apply(after);
+        const std::string what = kind == model::ClipKind::Pattern ? doc.FindPattern(patternId)->name : "take";
+        undo_.Do(model::MakeSnapshotEdit(doc, std::move(after), "Paint " + what, mergeKey), true);
+    }
+    if (select && undo_.Document().FindClip(id) != nullptr) PlSelectOnly(id);
+}
+
+// --- Drag and drop onto the grid -------------------------------------------------------
+
+void DawApp::PlStartDrop(model::ClipKind kind, std::uint32_t patternId, std::uint32_t trackId) {
+    plDrop_ = {true, kind, patternId, trackId, {}};
+}
+
+void DawApp::PlDropMoved(const ui::PointerEvent& e) {
+    plDrop_.at = e.position;
+    DamageAll();
+}
+
+void DawApp::PlFinishDrop() {
+    if (!plDrop_.active) return;
+    const PlDrop drop = plDrop_;
+    plDrop_.active = false;
+    if (!plGridRect_.Contains(drop.at)) {
+        DamageAll();
+        return;
+    }
+    const model::Project& doc = undo_.Document();
+    const double beat = SnapBeat(PlBeatAtX(drop.at.x), plSnap_, doc.timeSignature.beatsPerBar, true);
+    PlaceClipAt(drop.kind, drop.patternId, drop.trackId, PlLaneAtY(drop.at.y), beat, true);
+    focusPanel_ = PanelId::Playlist;
+    SyncWithDocument();
+    DamageAll();
+}
+
+std::uint32_t DawApp::PlLaneAtY(float y) const {
+    const model::Project& doc = undo_.Document();
+    const LaneLayout lanes(doc, static_cast<std::uint32_t>(doc.lanes.size()), theme::Sk().playlistLaneHeight, scale_);
+    return lanes.LaneAt(y - plGridRect_.y + plScrollY_);
+}
+
+double DawApp::PlBeatAtX(float x) const {
+    return std::max(0.0, plScrollBeats_ + static_cast<double>((x - plGridRect_.x) / std::max(plPpb_, 0.01f)));
+}
+
+std::uint32_t DawApp::PlClipAt(ui::Point at) const {
+    for (auto it = plClipRects_.rbegin(); it != plClipRects_.rend(); ++it) {
+        if (it->second.Contains(at)) return it->first;
+    }
+    return 0;
+}
+
+// --- Toolbar ---------------------------------------------------------------------------
+
+void DawApp::DrawToolIcon(ui::Painter& p, PlaylistTool tool, const ui::Rect& r, ui::Color c) {
+    const float s = scale_;
+    const float w = std::max(1.5f, 1.6f * s);
+    const float x0 = r.x, y0 = r.y, x1 = r.Right(), y1 = r.Bottom();
+    const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+    switch (tool) {
+    case PlaylistTool::Draw: // pencil
+        p.Line({x0 + r.w * 0.22f, y1 - r.h * 0.22f}, {x1 - r.w * 0.2f, y0 + r.h * 0.2f}, w * 1.8f, c);
+        p.Line({x0 + r.w * 0.12f, y1 - r.h * 0.12f}, {x0 + r.w * 0.24f, y1 - r.h * 0.3f}, w, c);
+        break;
+    case PlaylistTool::Paint: // brush
+        p.Line({cx + r.w * 0.05f, cy - r.h * 0.05f}, {x1 - r.w * 0.15f, y0 + r.h * 0.15f}, w * 1.3f, c);
+        p.Circle({x0 + r.w * 0.33f, y1 - r.h * 0.33f}, r.w * 0.17f, c);
+        break;
+    case PlaylistTool::Delete: { // bin
+        p.Line({x0 + r.w * 0.18f, y0 + r.h * 0.28f}, {x1 - r.w * 0.18f, y0 + r.h * 0.28f}, w, c);
+        p.Line({cx - r.w * 0.1f, y0 + r.h * 0.15f}, {cx + r.w * 0.1f, y0 + r.h * 0.15f}, w, c);
+        const ui::Rect body{x0 + r.w * 0.28f, y0 + r.h * 0.36f, r.w * 0.44f, r.h * 0.5f};
+        p.StrokeRound(body, 2 * s, w, c);
+        p.Line({cx, body.y + 3 * s}, {cx, body.Bottom() - 3 * s}, w * 0.8f, c);
+        break;
+    }
+    case PlaylistTool::Mute: // speaker with a slash
+        p.FillRound({x0 + r.w * 0.16f, cy - r.h * 0.12f, r.w * 0.16f, r.h * 0.24f}, s, c);
+        p.Line({x0 + r.w * 0.32f, cy - r.h * 0.1f}, {x0 + r.w * 0.5f, cy - r.h * 0.28f}, w, c);
+        p.Line({x0 + r.w * 0.32f, cy + r.h * 0.1f}, {x0 + r.w * 0.5f, cy + r.h * 0.28f}, w, c);
+        p.Line({x0 + r.w * 0.5f, cy - r.h * 0.28f}, {x0 + r.w * 0.5f, cy + r.h * 0.28f}, w, c);
+        p.Line({x0 + r.w * 0.62f, cy - r.h * 0.16f}, {x1 - r.w * 0.12f, cy + r.h * 0.16f}, w, c);
+        p.Line({x0 + r.w * 0.62f, cy + r.h * 0.16f}, {x1 - r.w * 0.12f, cy - r.h * 0.16f}, w, c);
+        break;
+    case PlaylistTool::Slice: // knife through a bar
+        p.StrokeRound({x0 + r.w * 0.12f, cy - r.h * 0.12f, r.w * 0.76f, r.h * 0.24f}, 2 * s, w * 0.8f, c);
+        p.Line({cx, y0 + r.h * 0.1f}, {cx, y1 - r.h * 0.1f}, w * 1.4f, c);
+        break;
+    case PlaylistTool::Select: { // dashed box
+        const ui::Rect b{x0 + r.w * 0.16f, y0 + r.h * 0.2f, r.w * 0.68f, r.h * 0.6f};
+        const float d = r.w * 0.14f;
+        for (float x = b.x; x < b.Right(); x += 2 * d) {
+            const float e = std::min(x + d, b.Right());
+            p.Line({x, b.y}, {e, b.y}, w * 0.8f, c);
+            p.Line({x, b.Bottom()}, {e, b.Bottom()}, w * 0.8f, c);
+        }
+        for (float y = b.y; y < b.Bottom(); y += 2 * d) {
+            const float e = std::min(y + d, b.Bottom());
+            p.Line({b.x, y}, {b.x, e}, w * 0.8f, c);
+            p.Line({b.Right(), y}, {b.Right(), e}, w * 0.8f, c);
+        }
+        break;
+    }
+    case PlaylistTool::Zoom: // magnifier
+        p.Arc({cx - r.w * 0.08f, cy - r.h * 0.08f}, r.w * 0.26f, w, 0.0f, 7.0f, c);
+        p.Line({cx + r.w * 0.12f, cy + r.h * 0.12f}, {x1 - r.w * 0.14f, y1 - r.h * 0.14f}, w * 1.5f, c);
+        break;
+    }
+}
+
+void DawApp::DrawPlaylistToolbar(ui::Painter& p, const ui::Rect& r) {
+    const float s = scale_;
+    const model::Project& doc = undo_.Document();
+    p.Fill(r, theme::Sk().rowAlt);
+    const float pad = std::round(6 * s);
+    const float bh = r.h - 2 * pad;
+    float x = r.x + std::round(8 * s);
+    const float radius = std::round(5 * s);
+    auto stateColor = [&](ui::ControlState cs, ui::Color normal) {
+        return cs == ui::ControlState::Pressed ? theme::Sk().facePressed : (cs == ui::ControlState::Hover ? theme::Sk().faceHover : normal);
+    };
+
+    // Tools.
+    for (std::size_t i = 0; i < std::size(kAllTools); ++i) {
+        const PlaylistTool tool = kAllTools[i];
+        const ui::Rect b{x, r.y + pad, bh + std::round(4 * s), bh};
+        const ui::WidgetId id = ui::MakeWidgetId(kWPlaylistTool, static_cast<std::uint32_t>(i));
+        Interact(id, b, [this, i](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) SetPlaylistTool(static_cast<int>(i));
+        });
+        const ui::ControlState cs = pointer_.StateOf(id);
+        const bool on = plTool_ == tool;
+        if (on) p.FillRound(b, radius, cs == ui::ControlState::Pressed ? Darken(theme::Sk().accent, 0.15f) : theme::Sk().accent);
+        else if (cs != ui::ControlState::Normal) p.FillRound(b, radius, stateColor(cs, theme::Sk().face));
+        const float icon = std::round(bh * 0.72f);
+        DrawToolIcon(p, tool, {std::round(b.x + (b.w - icon) * 0.5f), std::round(b.y + (b.h - icon) * 0.5f), icon, icon},
+                     on ? theme::Sk().textOnColor : (cs == ui::ControlState::Normal ? theme::Sk().textDim : theme::Sk().text));
+        if (cs == ui::ControlState::Hover) DrawTooltip(p, b, std::string(ToolName(tool)) + " (" + ToolKey(tool) + ")");
+        x = b.Right() + std::round(3 * s);
+    }
+    x += std::round(10 * s);
+
+    // A labelled button: a well with text that changes shade on hover and press.
+    auto button = [&](std::uint32_t idx, float w, const std::string& label, bool on, auto&& onEvent, const std::string& tip) {
+        const ui::Rect b{x, r.y + pad, w, bh};
+        const ui::WidgetId id = ui::MakeWidgetId(kWPlaylistTool, 100 + idx);
+        Interact(id, b, onEvent);
+        const ui::ControlState cs = pointer_.StateOf(id);
+        p.FillRound(b, radius, on ? (cs == ui::ControlState::Pressed ? Darken(theme::Sk().accent, 0.15f) : theme::Sk().accent)
+                                  : stateColor(cs, theme::Sk().well));
+        smallBold_->Draw(list_, {std::round(b.x + (b.w - smallBold_->Measure(label)) * 0.5f), CentredY(b, *smallBold_)}, label,
+                         on ? theme::Sk().textOnColor : theme::Sk().text);
+        if (cs == ui::ControlState::Hover && !tip.empty()) DrawTooltip(p, b, tip);
+        x = b.Right() + std::round(4 * s);
+        return b;
+    };
+
+    // Snap menu.
+    const std::string snapLabel = std::string("Snap: ") + SnapName(plSnap_);
+    button(0, smallBold_->Measure("Snap: 1/2 beat") + std::round(20 * s), snapLabel, false,
+           [this](const ui::PointerEvent& e) {
+               if (e.kind != ui::PointerEventKind::Click) return;
+               std::vector<PickerItem> items;
+               for (Snap sn : kAllSnaps) {
+                   items.push_back({std::string("Snap to ") + SnapName(sn), sn == plSnap_ ? "current" : "", [this, sn] {
+                                        plSnap_ = sn;
+                                        DamageAll();
+                                    }});
+               }
+               picker_.Open("Snap clips to", std::move(items));
+               SDL_StartTextInput(window_);
+               DamageAll();
+           },
+           "Where clips snap when placed, moved or cut (Alt while dragging: off)");
+    x += std::round(8 * s);
+
+    // Current pattern: arrows, and a name box you can drag onto the grid.
+    const model::Pattern* pat = doc.FindPattern(controller_.SelectedPattern());
+    button(1, bh, "<", false, [this](const ui::PointerEvent& e) {
+        if (e.kind == ui::PointerEventKind::Click) RunControl("toolbar.pattern_previous");
+    }, "Previous pattern (PageUp)");
+    {
+        const float w = std::clamp(std::round(r.w * 0.16f), std::round(110 * s), std::round(200 * s));
+        const ui::Rect b{x, r.y + pad, w, bh};
+        const ui::WidgetId id = ui::MakeWidgetId(kWPlaylistTool, 120);
+        Interact(id, b, [this](const ui::PointerEvent& e) {
+            switch (e.kind) {
+            case ui::PointerEventKind::Click: {
+                std::vector<PickerItem> items;
+                for (const model::Pattern& pt : undo_.Document().patterns) {
+                    const std::uint32_t pid = pt.id;
+                    items.push_back({pt.name, pid == controller_.SelectedPattern() ? "current" : "",
+                                     [this, pid] { controller_.SelectPattern(pid); }});
+                }
+                picker_.Open("Choose a pattern", std::move(items));
+                SDL_StartTextInput(window_);
+                DamageAll();
+                break;
+            }
+            case ui::PointerEventKind::DragStart: PlStartDrop(model::ClipKind::Pattern, controller_.SelectedPattern(), 0); break;
+            case ui::PointerEventKind::Drag: PlDropMoved(e); break;
+            case ui::PointerEventKind::DragEnd: PlFinishDrop(); break;
+            default: break;
+            }
+        });
+        const ui::ControlState cs = pointer_.StateOf(id);
+        p.FillRound(b, radius, stateColor(cs, theme::Sk().well));
+        const ui::Color pc = pat ? theme::PaletteColor(pat->color) : theme::Sk().face;
+        p.FillRound({b.x + std::round(6 * s), b.y + std::round(6 * s), std::round(4 * s), b.h - std::round(12 * s)}, s, pc);
+        const std::string name = pat ? pat->name : "No pattern";
+        regular_->Draw(list_, {b.x + std::round(16 * s), CentredY(b, *regular_)}, FitText(*regular_, name, b.w - 24 * s), theme::Sk().text);
+        if (cs == ui::ControlState::Hover) DrawTooltip(p, b, "Click to choose - drag onto a lane to place it");
+        x = b.Right() + std::round(4 * s);
+    }
+    button(2, bh, ">", false, [this](const ui::PointerEvent& e) {
+        if (e.kind == ui::PointerEventKind::Click) RunControl("toolbar.pattern_next");
+    }, "Next pattern (PageDown)");
+    button(3, bh, "+", false, [this](const ui::PointerEvent& e) {
+        if (e.kind == ui::PointerEventKind::Click) RunControl("toolbar.pattern_new");
+    }, "New pattern (F4)");
+    x += std::round(8 * s);
+
+    // Loop on/off.
+    button(4, smallBold_->Measure("LOOP") + std::round(22 * s), "LOOP", doc.markers.loop,
+           [this](const ui::PointerEvent& e) {
+               if (e.kind != ui::PointerEventKind::Click) return;
+               model::SongMarkers m = undo_.Document().markers;
+               m.loop = !m.loop;
+               undo_.Do(model::MakeSetMarkers(undo_.Document(), m));
+               SyncWithDocument();
+           },
+           "Loop the region on the ruler (drag in the ruler to set it)");
+
+    // What the tool does, on the right when there's room.
+    const std::string hint = std::string(ToolName(plTool_)) + ": " + ToolHint(plTool_);
+    const float room = r.Right() - x - std::round(12 * s);
+    if (room > 120 * s) {
+        const std::string fitted = FitText(*small_, hint, room);
+        small_->Draw(list_, {r.Right() - small_->Measure(fitted) - std::round(12 * s), CentredY(r, *small_)}, fitted, theme::Sk().textDim);
+    }
+}
+
+// --- The Playlist ----------------------------------------------------------------------
 
 void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
     const float s = scale_;
     const model::Project& doc = undo_.Document();
-    const float headerW = std::min(std::round(theme::Sk().playlistHeaderWidth * s), std::round(body.w * 0.3f));
-    const float rulerH = std::round(theme::Sk().rulerHeight * s);
-    const float laneH = std::round(theme::Sk().playlistLaneHeight * s);
-    const ui::Rect ruler{body.x + headerW, body.y, body.w - headerW, rulerH};
-    const ui::Rect grid{body.x + headerW, body.y + rulerH, body.w - headerW, body.h - rulerH};
-    const ui::Rect heads{body.x, body.y + rulerH, headerW, body.h - rulerH};
-    const float ppb = std::max(2.0f, plPixelsPerBeat_ * s);
-    const double perBar = std::max<std::uint32_t>(1, doc.timeSignature.beatsPerBar);
-    plScrollBeats_ = std::max(0.0, plScrollBeats_);
+    const std::uint32_t bpb = std::max<std::uint32_t>(1, doc.timeSignature.beatsPerBar);
+    const double perBar = bpb;
 
+    const float toolbarH = std::min(std::round(kPlaylistToolbarHeight * s), std::round(body.h * 0.4f));
+    DrawPlaylistToolbar(p, {body.x, body.y, body.w, toolbarH});
+    const ui::Rect area{body.x, body.y + toolbarH, body.w, body.h - toolbarH};
+
+    const float headerW = std::min(std::round(theme::Sk().playlistHeaderWidth * s), std::round(area.w * 0.35f));
+    const float rulerH = std::round((theme::Sk().rulerHeight + 14.0f) * s);
+    const ui::Rect ruler{area.x + headerW, area.y, area.w - headerW, rulerH};
+    const ui::Rect grid{area.x + headerW, area.y + rulerH, area.w - headerW, area.h - rulerH};
+    const ui::Rect heads{area.x, area.y + rulerH, headerW, area.h - rulerH};
+    const float ppb = std::max(2.0f, plPixelsPerBeat_ * s);
+    const float line = std::max(1.0f, std::round(s));
+    plScrollBeats_ = std::max(0.0, plScrollBeats_);
+    plGridRect_ = grid;
+    plPpb_ = ppb;
+
+    // Lanes: enough to fill the view and a few past the last clip.
     std::uint32_t lastLane = 0;
     for (const model::Clip& c : doc.clips) lastLane = std::max(lastLane, c.lane);
-    const std::uint32_t lanes = std::min<std::uint32_t>(model::kMaxPlaylistLanes,
-                                                        std::max<std::uint32_t>(lastLane + 4, static_cast<std::uint32_t>(grid.h / laneH) + 1));
-    const float content = static_cast<float>(lanes) * laneH;
+    const LaneLayout lanesAll(doc, static_cast<std::uint32_t>(doc.lanes.size()), theme::Sk().playlistLaneHeight, s);
+    std::uint32_t lanes = std::max<std::uint32_t>(lastLane + 4, static_cast<std::uint32_t>(doc.lanes.size()) + 1);
+    while (lanes < model::kMaxPlaylistLanes && lanesAll.Top(lanes) < grid.h) ++lanes;
+    const float content = lanesAll.Top(lanes);
     plScrollY_ = ui::ClampScroll(plScrollY_, content, grid.h);
 
     auto beatToX = [&](double beat) { return grid.x + static_cast<float>((beat - plScrollBeats_) * static_cast<double>(ppb)); };
     auto xToBeat = [&](float x) { return plScrollBeats_ + static_cast<double>((x - grid.x) / ppb); };
-    auto laneTop = [&](std::uint32_t lane) { return std::round(grid.y - plScrollY_ + static_cast<float>(lane) * laneH); };
+    auto laneTop = [&](std::uint32_t lane) { return std::round(grid.y - plScrollY_ + lanesAll.Top(lane)); };
+    auto laneH = [&](std::uint32_t lane) { return lanesAll.Height(lane); };
 
-    // Wheel handling shared by the grid, clips and lane headers.
     auto wheel = [this, grid, ppb](const ui::PointerEvent& e) {
         if (e.mods & model::kModCtrl) {
-            // Zoom around the mouse: keep the beat under it in place.
             const double beatAtMouse = plScrollBeats_ + static_cast<double>((e.position.x - grid.x) / ppb);
             plPixelsPerBeat_ = std::clamp(plPixelsPerBeat_ * (e.wheel > 0 ? 1.25f : 0.8f), 3.0f, 400.0f);
             const float newPpb = plPixelsPerBeat_ * scale_;
@@ -57,40 +449,117 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         } else {
             plScrollY_ -= e.wheel * std::round(theme::Sk().playlistLaneHeight * scale_);
         }
+        DamageAll();
+    };
+    // Zoom the time axis so beats [b0, b1] fill the grid, or by a factor around a beat.
+    auto zoomTo = [this, grid](double b0, double b1) {
+        if (b1 - b0 < 0.25) return;
+        plPixelsPerBeat_ = std::clamp(static_cast<float>(static_cast<double>(grid.w / scale_) / (b1 - b0)), 3.0f, 400.0f);
+        plScrollBeats_ = std::max(0.0, b0);
+        DamageAll();
+    };
+    auto zoomBy = [this, grid](double beat, float factor) {
+        const float atX = grid.x + static_cast<float>((beat - plScrollBeats_)) * plPixelsPerBeat_ * scale_;
+        plPixelsPerBeat_ = std::clamp(plPixelsPerBeat_ * factor, 3.0f, 400.0f);
+        plScrollBeats_ = std::max(0.0, beat - static_cast<double>((atX - grid.x) / (plPixelsPerBeat_ * scale_)));
+        DamageAll();
     };
 
     // Backgrounds.
     p.Fill(heads, theme::Sk().panelHeader);
     p.Fill(ruler, theme::Sk().ruler);
-    p.Fill({body.x, body.y, headerW, rulerH}, theme::Sk().ruler);
+    p.Fill({area.x, area.y, headerW, rulerH}, theme::Sk().ruler);
 
-    // Empty grid: click places the selected pattern.
+    // --- Grid (empty space): what a press does depends on the tool.
     const ui::WidgetId gridId = ui::MakeWidgetId(kWPlaylistGrid);
-    // Handlers run later, after this frame's locals are gone: capture values only.
-    Interact(gridId, grid, [this, wheel, grid, ppb, laneH, perBar](const ui::PointerEvent& e) {
-        auto beatAt = [this, grid, ppb](float x) { return plScrollBeats_ + static_cast<double>((x - grid.x) / ppb); };
-        if (e.kind == ui::PointerEventKind::Wheel) wheel(e);
-        if (e.kind != ui::PointerEventKind::Click) return;
+    Interact(gridId, grid, [this, wheel, zoomTo, zoomBy](const ui::PointerEvent& e) {
         const model::Project& d = undo_.Document();
-        const model::Pattern* pat = d.FindPattern(controller_.SelectedPattern());
-        if (pat == nullptr) return;
-        const double beat = std::max(0.0, std::floor(beatAt(e.position.x)));
-        const float rel = e.position.y - grid.y + plScrollY_;
-        const auto lane = static_cast<std::uint32_t>(std::max(0.0f, std::floor(rel / laneH)));
-        model::Clip clip;
-        clip.kind = model::ClipKind::Pattern;
-        clip.patternId = pat->id;
-        clip.lane = lane;
-        // Snap the start to the bar when the pattern is whole bars long.
-        const double len = d.PatternBeats(*pat);
-        clip.startBeat = std::fmod(len, perBar) == 0.0 ? std::floor(beat / perBar) * perBar : beat;
-        clip.lengthBeats = len;
-        const std::uint32_t newId = d.nextClipId;
-        undo_.Do(model::MakeAddClip(d, clip));
-        selectedClip_ = newId;
+        const std::uint32_t bp = std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar);
+        const Snap snap = (e.mods & model::kModAlt) ? Snap::None : plSnap_;
+        const bool ctrl = (e.mods & model::kModCtrl) != 0;
+        auto sweep = [this](ui::Point at) {
+            const std::uint32_t id = PlClipAt(at);
+            if (id == 0 || std::find(plSwept_.begin(), plSwept_.end(), id) != plSwept_.end()) return;
+            plSwept_.push_back(id);
+            const model::Clip* c = undo_.Document().FindClip(id);
+            if (c == nullptr) return;
+            if (plTool_ == PlaylistTool::Delete) undo_.Do(model::MakeRemoveClips(undo_.Document(), {id}));
+            else undo_.Do(model::MakeSetClipsMuted(undo_.Document(), {id}, !c->muted));
+            SyncWithDocument();
+        };
+        switch (e.kind) {
+        case ui::PointerEventKind::Wheel: wheel(e); break;
+        case ui::PointerEventKind::Click:
+            if (ctrl) break;
+            if (plTool_ == PlaylistTool::Draw || plTool_ == PlaylistTool::Paint) {
+                PlaceClipAt(model::ClipKind::Pattern, controller_.SelectedPattern(), 0, PlLaneAtY(e.position.y),
+                            SnapBeat(PlBeatAtX(e.position.x), snap, bp, true), true);
+                SyncWithDocument();
+            } else if (plTool_ == PlaylistTool::Zoom) {
+                zoomBy(PlBeatAtX(e.position.x), 2.0f);
+            } else if (plTool_ == PlaylistTool::Select) {
+                plSelection_.clear();
+            }
+            break;
+        case ui::PointerEventKind::RightClick:
+            if (plTool_ == PlaylistTool::Zoom) zoomBy(PlBeatAtX(e.position.x), 0.5f);
+            break;
+        case ui::PointerEventKind::DragStart:
+            ++plGesture_;
+            plSwept_.clear();
+            if (ctrl || plTool_ == PlaylistTool::Select || plTool_ == PlaylistTool::Zoom) {
+                plBox_ = plTool_ == PlaylistTool::Zoom && !ctrl ? PlBox::Zoom : PlBox::Select;
+                plBoxA_ = e.start;
+                plBoxB_ = e.position;
+            } else if (plTool_ == PlaylistTool::Paint || plTool_ == PlaylistTool::Draw) {
+                // Paint: the pattern repeats behind the mouse, one length at a time.
+                const model::Pattern* pat = d.FindPattern(controller_.SelectedPattern());
+                if (pat == nullptr) break;
+                plPaintLane_ = PlLaneAtY(e.start.y);
+                const double b = SnapBeat(PlBeatAtX(e.start.x), snap, bp, true);
+                PlaceClipAt(model::ClipKind::Pattern, pat->id, 0, plPaintLane_, b, true, plTool_ == PlaylistTool::Paint ? PlKey("paint") : std::string());
+                plPaintNextBeat_ = b + d.PatternBeats(*pat);
+                SyncWithDocument();
+            } else if (plTool_ == PlaylistTool::Delete || plTool_ == PlaylistTool::Mute) {
+                sweep(e.position);
+            }
+            break;
+        case ui::PointerEventKind::Drag:
+            if (plBox_ != PlBox::None) {
+                plBoxB_ = e.position;
+                DamageAll();
+            } else if (plTool_ == PlaylistTool::Paint || plTool_ == PlaylistTool::Draw) {
+                const model::Pattern* pat = d.FindPattern(controller_.SelectedPattern());
+                if (pat == nullptr || plTool_ != PlaylistTool::Paint) break;
+                const double len = d.PatternBeats(*pat);
+                while (PlBeatAtX(e.position.x) >= plPaintNextBeat_ && len > 0.0) {
+                    PlaceClipAt(model::ClipKind::Pattern, pat->id, 0, plPaintLane_, plPaintNextBeat_, false, PlKey("paint"));
+                    plPaintNextBeat_ += len;
+                }
+                SyncWithDocument();
+            } else if (plTool_ == PlaylistTool::Delete || plTool_ == PlaylistTool::Mute) {
+                sweep(e.position);
+            }
+            break;
+        case ui::PointerEventKind::DragEnd:
+            if (plBox_ == PlBox::Select) {
+                const double b0 = PlBeatAtX(std::min(plBoxA_.x, plBoxB_.x)), b1 = PlBeatAtX(std::max(plBoxA_.x, plBoxB_.x));
+                const std::uint32_t l0 = PlLaneAtY(std::min(plBoxA_.y, plBoxB_.y)), l1 = PlLaneAtY(std::max(plBoxA_.y, plBoxB_.y));
+                if (!ctrl) plSelection_.clear();
+                for (std::uint32_t id : ClipsInBox(d, b0, b1, l0, l1)) {
+                    if (!PlSelected(id)) plSelection_.push_back(id);
+                }
+            } else if (plBox_ == PlBox::Zoom) {
+                zoomTo(PlBeatAtX(std::min(plBoxA_.x, plBoxB_.x)), PlBeatAtX(std::max(plBoxA_.x, plBoxB_.x)));
+            }
+            plBox_ = PlBox::None;
+            DamageAll();
+            break;
+        default: break;
+        }
     });
 
-    // Lane rows and bar shading.
+    // Bar shading, the skin's picture, lane lines, beat and bar lines.
     SetClip(grid);
     const double firstBeat = std::floor(plScrollBeats_);
     const double lastBeat = xToBeat(grid.Right()) + 1.0;
@@ -99,19 +568,25 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
             p.Fill({beatToX(bar), grid.y, static_cast<float>(perBar) * ppb, grid.h}, theme::Sk().barShade);
         }
     }
-    // The skin's background picture goes over the bar shading, under the grid and clips.
     DrawPanelImage(p, "playlist", grid, 0.0f, "panels");
+    if (doc.markers.loop) {
+        const float lx0 = beatToX(doc.markers.loopStartBeat), lx1 = beatToX(doc.markers.loopEndBeat);
+        p.Fill({lx0, grid.y, lx1 - lx0, grid.h}, theme::WithAlpha(theme::Sk().accent, 14));
+    }
     for (std::uint32_t lane = 0; lane < lanes; ++lane) {
         const float top = laneTop(lane);
-        if (top > grid.Bottom() || top + laneH < grid.y) continue;
-        p.Fill({grid.x, top + laneH - std::max(1.0f, std::round(s)), grid.w, std::max(1.0f, std::round(s))}, theme::Sk().gap);
+        if (top > grid.Bottom()) break;
+        if (top + laneH(lane) < grid.y) continue;
+        if (doc.Lane(lane).muted) p.Fill({grid.x, top, grid.w, laneH(lane)}, theme::WithAlpha(theme::Sk().gap, 120));
+        p.Fill({grid.x, top + laneH(lane) - line, grid.w, line}, theme::Sk().gap);
     }
-    // Vertical lines: beats (faint, when they're far enough apart), bars.
-    const float line = std::max(1.0f, std::round(s));
     if (ppb >= 10 * s) {
-        for (double b = firstBeat; b < lastBeat; b += 1.0) {
+        const double sub = SnapBeats(plSnap_, bpb);
+        const double stepLines = (sub > 0.0 && sub < 1.0 && ppb * static_cast<float>(sub) >= 8 * s) ? sub : 1.0;
+        for (double b = std::floor(firstBeat / stepLines) * stepLines; b < lastBeat; b += stepLines) {
             if (std::fmod(b, perBar) == 0.0) continue;
-            p.Fill({std::round(beatToX(b)), grid.y, line, grid.h}, theme::Sk().gridBeat);
+            const bool onBeat = std::fmod(b, 1.0) == 0.0;
+            p.Fill({std::round(beatToX(b)), grid.y, line, grid.h}, onBeat ? theme::Sk().gridBeat : theme::Sk().gridStep);
         }
     }
     for (double bar = std::floor(firstBeat / perBar) * perBar; bar < lastBeat; bar += perBar) {
@@ -119,11 +594,117 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
     }
     ClearClip();
 
-    // Ruler: bar numbers, spaced so they never crowd.
+    // --- Ruler: bar numbers below; the loop region and song markers above.
+    // Click: move the song position. Drag: set the loop region. Right-click: loop on/off.
+    const float markH = std::round(ruler.h * 0.47f);
+    const ui::Rect markRow{ruler.x, ruler.y, ruler.w, markH};
+    Interact(ui::MakeWidgetId(kWPlaylistRuler), ruler, [this, wheel](const ui::PointerEvent& e) {
+        const model::Project& d = undo_.Document();
+        const std::uint32_t bp = std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar);
+        const Snap snap = (e.mods & model::kModAlt) ? Snap::None : plSnap_;
+        switch (e.kind) {
+        case ui::PointerEventKind::Wheel: wheel(e); break;
+        case ui::PointerEventKind::Click:
+            songPositionBeat_ = SnapBeat(PlBeatAtX(e.position.x), snap, bp, true);
+            engine_.Seek(BeatFrame(songPositionBeat_));
+            if (!songMode_ && engine_.IsPlaying()) engine_.Seek(0);
+            DamageAll();
+            break;
+        case ui::PointerEventKind::RightClick: {
+            model::SongMarkers m = d.markers;
+            m.loop = !m.loop;
+            undo_.Do(model::MakeSetMarkers(d, m));
+            SyncWithDocument();
+            break;
+        }
+        case ui::PointerEventKind::DragStart:
+            ++plGesture_;
+            plRulerDragStart_ = SnapBeat(PlBeatAtX(e.start.x), snap, bp);
+            break;
+        case ui::PointerEventKind::Drag: {
+            const double b = SnapBeat(PlBeatAtX(e.position.x), snap, bp);
+            if (std::fabs(b - plRulerDragStart_) < 1e-9) break;
+            model::SongMarkers m = d.markers;
+            m.loop = true;
+            m.loopStartBeat = std::min(b, plRulerDragStart_);
+            m.loopEndBeat = std::max(b, plRulerDragStart_);
+            undo_.Do(model::MakeSetMarkers(d, m, PlKey("loop-make")), true);
+            SyncWithDocument();
+            break;
+        }
+        default: break;
+        }
+    });
     SetClip(ruler);
+    // Loop region (only while looping).
+    if (doc.markers.loop) {
+        const float lx0 = std::round(beatToX(doc.markers.loopStartBeat)), lx1 = std::round(beatToX(doc.markers.loopEndBeat));
+        const ui::Color fill = doc.markers.loop ? theme::Sk().accentSoft : theme::WithAlpha(theme::Sk().textFaint, 40);
+        const ui::Color edge = doc.markers.loop ? theme::Sk().accent : theme::Sk().textFaint;
+        const ui::Rect band{lx0, markRow.y + std::round(3 * s), std::max(2.0f, lx1 - lx0), markH - std::round(5 * s)};
+        p.FillRound(band, 3 * s, fill);
+        // Edge handles: drag to move either end.
+        for (int end = 0; end < 2; ++end) {
+            const float hx = end == 0 ? band.x : band.Right();
+            const ui::Rect handle{hx - std::round(4 * s), band.y, std::round(8 * s), band.h};
+            const ui::WidgetId hid = ui::MakeWidgetId(kWPlaylistMarker, static_cast<std::uint32_t>(end));
+            Interact(hid, handle, [this, end](const ui::PointerEvent& e) {
+                if (e.kind == ui::PointerEventKind::DragStart) ++plGesture_;
+                if (e.kind != ui::PointerEventKind::Drag) return;
+                const model::Project& d = undo_.Document();
+                const Snap snap = (e.mods & model::kModAlt) ? Snap::None : plSnap_;
+                const double b = SnapBeat(PlBeatAtX(e.position.x), snap, d.timeSignature.beatsPerBar);
+                model::SongMarkers m = d.markers;
+                if (end == 0) m.loopStartBeat = std::min(b, m.loopEndBeat - 0.25);
+                else m.loopEndBeat = std::max(b, m.loopStartBeat + 0.25);
+                undo_.Do(model::MakeSetMarkers(d, m, PlKey("loop-edge")), true);
+                SyncWithDocument();
+            });
+            const bool hot = pointer_.StateOf(hid) != ui::ControlState::Normal;
+            p.FillRound({hx - std::round((hot ? 2.0f : 1.0f) * s), band.y, std::round((hot ? 4.0f : 2.0f) * s), band.h}, s, edge);
+        }
+    }
+    // Song start and end markers: drag to move; double-click the end to follow the clips again.
+    auto marker = [&](std::uint32_t which, double beat, ui::Color c, const char* label, bool automatic) {
+        const float mx = std::round(beatToX(beat));
+        const float mw = smallBold_->Measure(label) + std::round(8 * s);
+        const ui::Rect flag{which == 0 ? mx : mx - mw, markRow.y + std::round(2 * s), mw, markH - std::round(3 * s)};
+        const ui::WidgetId mid = ui::MakeWidgetId(kWPlaylistMarker, 10 + which);
+        Interact(mid, flag, [this, which](const ui::PointerEvent& e) {
+            const model::Project& d = undo_.Document();
+            model::SongMarkers m = d.markers;
+            if (e.kind == ui::PointerEventKind::DoubleClick && which == 1) {
+                m.endBeat.reset();
+                undo_.Do(model::MakeSetMarkers(d, m));
+                SyncWithDocument();
+                return;
+            }
+            if (e.kind == ui::PointerEventKind::DragStart) ++plGesture_;
+            if (e.kind != ui::PointerEventKind::Drag) return;
+            const Snap snap = (e.mods & model::kModAlt) ? Snap::None : plSnap_;
+            const double b = SnapBeat(PlBeatAtX(e.position.x), snap, d.timeSignature.beatsPerBar);
+            if (which == 0) m.startBeat = std::max(0.0, std::min(b, d.SongEndBeat() - 0.25));
+            else m.endBeat = std::max(b, m.startBeat + 0.25);
+            undo_.Do(model::MakeSetMarkers(d, m, PlKey(which == 0 ? "song-start" : "song-end")), true);
+            if (which == 0) songPositionBeat_ = std::max(songPositionBeat_, 0.0);
+            SyncWithDocument();
+        });
+        const ui::ControlState cs = pointer_.StateOf(mid);
+        const ui::Color fill = automatic ? theme::WithAlpha(c, cs == ui::ControlState::Normal ? 90 : 160) : (cs == ui::ControlState::Normal ? c : Brighten(c, 0.15f));
+        p.FillRound(flag, 2 * s, fill);
+        p.Fill({mx - (which == 0 ? 0.0f : line), flag.y, line * 1.5f, ruler.Bottom() - flag.y}, fill);
+        smallBold_->Draw(list_, {flag.x + std::round(4 * s), CentredY(flag, *smallBold_)}, label, theme::Sk().textOnColor);
+        if (cs == ui::ControlState::Hover) {
+            DrawTooltip(p, flag, which == 0 ? "Song start: drag to move" : (automatic ? "Song end (after the last clip): drag to set" : "Song end: drag to move, double-click to follow the clips"));
+        }
+    };
+    marker(0, doc.markers.startBeat, theme::Sk().good, "S", false);
+    if (doc.SongEndBeat() > 0.0) marker(1, doc.SongEndBeat(), theme::Sk().danger, "E", !doc.markers.endBeat.has_value());
+    // Bar numbers, spaced so they never crowd.
     const float barPx = static_cast<float>(perBar) * ppb;
     int every = 1;
     while (barPx * static_cast<float>(every) < smallBold_->Measure("000") + 12 * s) every *= 2;
+    const float numY = markRow.Bottom() + std::round((ruler.h - markH - smallBold_->LineHeight()) * 0.5f);
     for (double bar = std::floor(firstBeat / perBar) * perBar; bar < lastBeat; bar += perBar) {
         const auto n = static_cast<long long>(bar / perBar) + 1;
         const float x = std::round(beatToX(bar));
@@ -131,36 +712,134 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
             p.Fill({x, ruler.Bottom() - 4 * s, line, 4 * s}, theme::Sk().gridBeat);
             continue;
         }
-        p.Fill({x, ruler.y + ruler.h * 0.45f, line, ruler.h * 0.55f}, theme::Sk().gridBar);
-        smallBold_->Draw(list_, {x + std::round(7 * s), CentredY(ruler, *smallBold_) - std::round(2 * s)}, std::to_string(n), theme::Sk().textDim);
+        p.Fill({x, markRow.Bottom(), line, ruler.Bottom() - markRow.Bottom()}, theme::Sk().gridBar);
+        smallBold_->Draw(list_, {x + std::round(7 * s), numY}, std::to_string(n), theme::Sk().textDim);
     }
     ClearClip();
 
-    // Lane headers.
+    // --- Lane headers: colour, name, mute and solo; drag the bottom edge to resize.
     SetClip(heads);
     for (std::uint32_t lane = 0; lane < lanes; ++lane) {
         const float top = laneTop(lane);
-        if (top > heads.Bottom() || top + laneH < heads.y) continue;
-        const ui::Rect h{heads.x, top, heads.w, laneH};
+        if (top > heads.Bottom()) break;
+        const float lh = laneH(lane);
+        if (top + lh < heads.y) continue;
+        const ui::Rect h{heads.x, top, heads.w, lh};
+        const model::PlaylistLane info = doc.Lane(lane);
         const ui::WidgetId lid = ui::MakeWidgetId(kWPlaylistLane, lane);
-        Interact(lid, h, [wheel](const ui::PointerEvent& e) {
+        Interact(lid, h, [this, lane, wheel](const ui::PointerEvent& e) {
             if (e.kind == ui::PointerEventKind::Wheel) wheel(e);
+            if (e.kind == ui::PointerEventKind::Click) {
+                // Select the lane's clips (Ctrl adds them).
+                if ((e.mods & model::kModCtrl) == 0) plSelection_.clear();
+                for (const model::Clip& c : undo_.Document().clips) {
+                    if (c.lane == lane && !PlSelected(c.id)) plSelection_.push_back(c.id);
+                }
+                DamageAll();
+            }
+            if (e.kind == ui::PointerEventKind::DoubleClick) {
+                picker_.OpenText("Lane name", undo_.Document().LaneName(lane), [this, lane](const std::string& typed) {
+                    model::PlaylistLane l = undo_.Document().Lane(lane);
+                    l.name = typed == "Track " + std::to_string(lane + 1) ? std::string() : typed;
+                    undo_.Do(model::MakeSetLane(undo_.Document(), lane, l));
+                    DamageAll();
+                });
+                SDL_StartTextInput(window_);
+                DamageAll();
+            }
         });
-        if (lane % 2 == 1) p.Fill(h, theme::Sk().rowAlt);
+        const ui::ControlState hs = pointer_.StateOf(lid);
+        ui::Color bg = lane % 2 == 1 ? theme::Sk().rowAlt : theme::Sk().panelHeader;
+        if (hs != ui::ControlState::Normal) bg = theme::Sk().rowHover;
+        p.Fill(h, bg);
         p.Fill({h.x, h.Bottom() - line, h.w, line}, theme::Sk().gap);
-        small_->Draw(list_, {h.x + std::round(10 * s), CentredY(h, *small_)}, "Track " + std::to_string(lane + 1), theme::Sk().textDim);
+        // Colour strip: click to choose the lane colour.
+        const ui::Rect strip{h.x, h.y, std::round(14 * s), h.h - line};
+        const ui::WidgetId cid = ui::MakeWidgetId(kWPlaylistLaneColor, lane);
+        Interact(cid, strip, [this, lane](const ui::PointerEvent& e) {
+            if (e.kind != ui::PointerEventKind::Click) return;
+            std::vector<PickerItem> items;
+            const char* names[] = {"Orange", "Blue", "Green", "Purple", "Yellow", "Teal", "Pink", "Amber"};
+            items.push_back({"No colour", undo_.Document().Lane(lane).color == model::kNoLaneColor ? "current" : "", [this, lane] {
+                                 model::PlaylistLane l = undo_.Document().Lane(lane);
+                                 l.color = model::kNoLaneColor;
+                                 undo_.Do(model::MakeSetLane(undo_.Document(), lane, l));
+                             }});
+            for (std::uint8_t i = 0; i < 8; ++i) {
+                items.push_back({std::string("Colour: ") + names[i], i == undo_.Document().Lane(lane).color ? "current" : "", [this, lane, i] {
+                                     model::PlaylistLane l = undo_.Document().Lane(lane);
+                                     l.color = i;
+                                     undo_.Do(model::MakeSetLane(undo_.Document(), lane, l));
+                                 }});
+            }
+            picker_.Open(undo_.Document().LaneName(lane) + " colour", std::move(items));
+            SDL_StartTextInput(window_);
+            DamageAll();
+        });
+        const ui::Color laneColor = info.color == model::kNoLaneColor ? theme::Sk().face : theme::PaletteColor(info.color);
+        const bool stripHot = pointer_.StateOf(cid) != ui::ControlState::Normal;
+        p.FillRound({h.x + std::round(4 * s), h.y + std::round(4 * s), std::round((stripHot ? 6.0f : 4.0f) * s), h.h - std::round(8 * s)}, s,
+                    info.muted ? theme::WithAlpha(laneColor, 90) : laneColor);
+        // Mute and solo.
+        const float bw = std::round(20 * s), bht = std::min(std::round(18 * s), h.h - std::round(8 * s));
+        float bx = h.Right() - std::round(8 * s) - bw;
+        for (int k = 1; k >= 0; --k) { // solo on the right, mute left of it
+            const bool isMute = k == 0;
+            const bool on = isMute ? info.muted : info.solo;
+            const ui::Rect b{bx, std::round(h.y + (std::min(h.h, std::round(theme::Sk().playlistLaneHeight * s)) - bht) * 0.5f), bw, bht};
+            const ui::WidgetId bid = ui::MakeWidgetId(isMute ? kWPlaylistLaneMute : kWPlaylistLaneSolo, lane);
+            Interact(bid, b, [this, lane, isMute](const ui::PointerEvent& e) {
+                if (e.kind != ui::PointerEventKind::Click) return;
+                model::PlaylistLane l = undo_.Document().Lane(lane);
+                if (isMute) l.muted = !l.muted;
+                else l.solo = !l.solo;
+                undo_.Do(model::MakeSetLane(undo_.Document(), lane, l));
+                SyncWithDocument();
+            });
+            ui::DrawToggle(p, *smallBold_, b, isMute ? "M" : "S", on, isMute ? theme::Sk().warning : theme::Sk().good, pointer_.StateOf(bid), true, Style());
+            if (pointer_.StateOf(bid) == ui::ControlState::Hover) DrawTooltip(p, b, isMute ? "Mute this lane" : "Solo this lane");
+            bx -= bw + std::round(3 * s);
+        }
+        const float nameX = h.x + std::round(16 * s);
+        const ui::Rect nameRow{h.x, h.y, h.w, std::min(h.h, std::round(theme::Sk().playlistLaneHeight * s))};
+        small_->Draw(list_, {nameX, CentredY(nameRow, *small_)}, FitText(*small_, doc.LaneName(lane), bx - nameX - 4 * s),
+                     info.muted ? theme::Sk().textFaint : (info.name.empty() ? theme::Sk().textDim : theme::Sk().text));
+        // Bottom edge: drag to resize, double-click for the default height.
+        const ui::Rect edge{h.x, h.Bottom() - std::round(4 * s), h.w, std::round(7 * s)};
+        const ui::WidgetId eid = ui::MakeWidgetId(kWPlaylistLaneEdge, lane);
+        Interact(eid, edge, [this, lane, lh](const ui::PointerEvent& e) {
+            model::PlaylistLane l = undo_.Document().Lane(lane);
+            if (e.kind == ui::PointerEventKind::DoubleClick) {
+                l.height = 0.0f;
+                undo_.Do(model::MakeSetLane(undo_.Document(), lane, l));
+            }
+            if (e.kind == ui::PointerEventKind::DragStart) {
+                ++plGesture_;
+                plLaneDragStart_ = lh / scale_;
+            }
+            if (e.kind == ui::PointerEventKind::Drag) {
+                l.height = std::clamp(std::round(plLaneDragStart_ + e.dy / scale_), model::kMinLaneHeight, model::kMaxLaneHeight);
+                undo_.Do(model::MakeSetLane(undo_.Document(), lane, l, PlKey("lane-height")), true);
+            }
+            DamageAll();
+        });
+        if (pointer_.StateOf(eid) != ui::ControlState::Normal) p.Fill({h.x, h.Bottom() - std::round(2 * s), h.w, std::round(2 * s)}, theme::Sk().accent);
     }
     ClearClip();
 
-    // Clips.
+    // --- Clips.
     SetClip(grid);
+    plClipRects_.clear();
     const double rate = device_ ? device_->SampleRate() : 48000.0;
+    const float clipRadius = theme::Sk().clipRadius * theme::Sk().radiusScale * s;
     for (const model::Clip& clip : doc.clips) {
         const float x0 = beatToX(clip.startBeat);
         const float x1 = beatToX(clip.startBeat + clip.lengthBeats);
         const float top = laneTop(clip.lane);
-        if (x1 < grid.x || x0 > grid.Right() || top > grid.Bottom() || top + laneH < grid.y) continue;
-        const ui::Rect r{std::round(x0) + line, top + std::round(2 * s), std::max(4 * s, std::round(x1 - x0) - line), laneH - std::round(4 * s)};
+        const float lh = laneH(clip.lane);
+        if (x1 < grid.x || x0 > grid.Right() || top > grid.Bottom() || top + lh < grid.y) continue;
+        const ui::Rect r{std::round(x0) + line, top + std::round(2 * s), std::max(4 * s, std::round(x1 - x0) - line), lh - std::round(4 * s)};
+        plClipRects_.push_back({clip.id, r});
         std::string name;
         ui::Color color = theme::Sk().face;
         const model::Pattern* pat = nullptr;
@@ -178,16 +857,45 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                 color = theme::PaletteColor(owner->color);
             }
         }
-        const bool selected = selectedClip_ == clip.id;
+        const bool audible = doc.ClipAudible(clip);
         const std::uint32_t cid = clip.id;
         const ui::WidgetId wid = ui::MakeWidgetId(kWPlaylistClip, cid);
-        Interact(wid, r, [this, cid, wheel, ppb, laneH](const ui::PointerEvent& e) {
+        Interact(wid, r, [this, cid, wheel, zoomBy](const ui::PointerEvent& e) {
             const model::Project& d = undo_.Document();
             const model::Clip* c = d.FindClip(cid);
             if (c == nullptr) return;
-            const double perBar2 = std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar);
+            const std::uint32_t bp = std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar);
+            const Snap snap = (e.mods & model::kModAlt) ? Snap::None : plSnap_;
+            const bool ctrl = (e.mods & model::kModCtrl) != 0;
+            const bool sweeping = plTool_ == PlaylistTool::Delete || plTool_ == PlaylistTool::Mute;
+            auto sweepAt = [this](ui::Point at) {
+                const std::uint32_t id = PlClipAt(at);
+                if (id == 0 || std::find(plSwept_.begin(), plSwept_.end(), id) != plSwept_.end()) return;
+                plSwept_.push_back(id);
+                const model::Clip* hit = undo_.Document().FindClip(id);
+                if (hit == nullptr) return;
+                if (plTool_ == PlaylistTool::Delete) undo_.Do(model::MakeRemoveClips(undo_.Document(), {id}));
+                else undo_.Do(model::MakeSetClipsMuted(undo_.Document(), {id}, !hit->muted));
+                std::erase(plSelection_, id);
+                SyncWithDocument();
+            };
             switch (e.kind) {
-            case ui::PointerEventKind::Click: selectedClip_ = cid; break;
+            case ui::PointerEventKind::Wheel: wheel(e); break;
+            case ui::PointerEventKind::Click:
+                if (sweeping && !ctrl) {
+                    plSwept_.clear();
+                    sweepAt(e.position);
+                } else if (plTool_ == PlaylistTool::Slice && !ctrl) {
+                    undo_.Do(model::MakeSliceClip(d, cid, SnapBeat(PlBeatAtX(e.position.x), snap, bp)));
+                    SyncWithDocument();
+                } else if (plTool_ == PlaylistTool::Zoom && !ctrl) {
+                    zoomBy(PlBeatAtX(e.position.x), 2.0f);
+                } else if (ctrl) {
+                    PlToggleSelected(cid);
+                } else {
+                    PlSelectOnly(cid);
+                }
+                break;
             case ui::PointerEventKind::DoubleClick:
                 if (c->kind == model::ClipKind::Pattern) {
                     controller_.SelectPattern(c->patternId);
@@ -197,82 +905,109 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                 }
                 break;
             case ui::PointerEventKind::RightClick:
-                undo_.Do(model::MakeRemoveClip(d, cid));
-                if (selectedClip_ == cid) selectedClip_.reset();
+                if (plTool_ == PlaylistTool::Mute) {
+                    undo_.Do(model::MakeSetClipsMuted(d, {cid}, !c->muted));
+                } else if (plTool_ == PlaylistTool::Zoom) {
+                    zoomBy(PlBeatAtX(e.position.x), 0.5f);
+                } else {
+                    undo_.Do(model::MakeRemoveClips(d, {cid}));
+                    std::erase(plSelection_, cid);
+                }
+                SyncWithDocument();
                 break;
             case ui::PointerEventKind::DragStart:
-                selectedClip_ = cid;
-                dragClipBeat_ = c->startBeat;
+                if (sweeping) {
+                    plSwept_.clear();
+                    sweepAt(e.start);
+                    break;
+                }
+                if (plTool_ == PlaylistTool::Slice || plTool_ == PlaylistTool::Zoom) break;
+                if (!PlSelected(cid)) PlSelectOnly(cid);
+                ++plGesture_;
+                plDragAnchorBeat_ = c->startBeat;
+                plDragAppliedBeats_ = 0.0;
+                plDragAppliedLanes_ = 0;
                 dragClipLane_ = c->lane;
                 break;
             case ui::PointerEventKind::Drag: {
-                double beat = dragClipBeat_ + static_cast<double>(e.dx / ppb);
-                const bool snap = (e.mods & model::kModAlt) == 0;
-                // Snap to the bar if the clip started on one, else to the beat.
-                if (snap) beat = std::fmod(dragClipBeat_, perBar2) == 0.0 ? std::round(beat / perBar2) * perBar2 : std::round(beat);
-                const long long lane = std::max(0LL, static_cast<long long>(dragClipLane_) + std::llround(e.dy / laneH));
-                undo_.Do(model::MakeMoveClip(d, cid, static_cast<std::uint32_t>(std::min<long long>(lane, model::kMaxPlaylistLanes - 1)),
-                                             std::max(0.0, beat)),
-                         true);
+                if (sweeping) {
+                    sweepAt(e.position);
+                    break;
+                }
+                if (plTool_ == PlaylistTool::Slice || plTool_ == PlaylistTool::Zoom) break;
+                // Move the selection by whole snap steps, keeping the grabbed clip on the grid.
+                const double wantStart = SnapBeat(plDragAnchorBeat_ + static_cast<double>(e.dx / plPpb_), snap, bp);
+                const double wantBeats = wantStart - plDragAnchorBeat_;
+                const int wantLanes = static_cast<int>(PlLaneAtY(e.position.y)) - static_cast<int>(PlLaneAtY(e.start.y));
+                undo_.Do(model::MakeMoveClips(d, plSelection_, wantLanes - plDragAppliedLanes_, wantBeats - plDragAppliedBeats_, PlKey("move")), true);
+                if (const model::Clip* moved = undo_.Document().FindClip(cid)) {
+                    plDragAppliedBeats_ = moved->startBeat - plDragAnchorBeat_;
+                    plDragAppliedLanes_ = static_cast<int>(moved->lane) - static_cast<int>(dragClipLane_);
+                }
+                SyncWithDocument();
                 break;
             }
-            case ui::PointerEventKind::Wheel: wheel(e); break;
             default: break;
             }
         });
         const ui::ControlState cs = pointer_.StateOf(wid);
-        // Body: a dark version of the colour; a solid title strip with the name.
+        const bool selected = PlSelected(cid);
         const float titleH = std::min(r.h, std::round(15 * s));
-        const ui::Color bodyC = ClipBodyColor(theme::Sk(), color, cs == ui::ControlState::Hover);
-        p.FillRound(r, (theme::Sk().clipRadius * theme::Sk().radiusScale) * s, bodyC);
-        p.FillRound({r.x, r.y, r.w, titleH + (theme::Sk().clipRadius * theme::Sk().radiusScale) * s}, (theme::Sk().clipRadius * theme::Sk().radiusScale) * s, color);
-        p.Fill({r.x, r.y + titleH, r.w, (theme::Sk().clipRadius * theme::Sk().radiusScale) * s}, bodyC);
+        ui::Color titleC = color;
+        ui::Color bodyC = ClipBodyColor(theme::Sk(), color, cs == ui::ControlState::Hover);
+        if (!audible) { // muted (or its lane is): faded
+            titleC = MixColor(theme::Sk().panelBody, color, 0.35f);
+            bodyC = MixColor(theme::Sk().panelBody, color, 0.12f);
+        }
+        p.FillRound(r, clipRadius, bodyC);
+        p.FillRound({r.x, r.y, r.w, titleH + clipRadius}, clipRadius, titleC);
+        p.Fill({r.x, r.y + titleH, r.w, clipRadius}, bodyC);
         if (r.w > 24 * s) {
+            const std::string label = clip.muted ? name + " (muted)" : name;
             smallBold_->Draw(list_, {r.x + std::round(5 * s), std::round(r.y + (titleH - smallBold_->LineHeight()) * 0.5f)},
-                             FitText(*smallBold_, name, r.w - 10 * s), theme::Sk().clipLabelText);
+                             FitText(*smallBold_, label, r.w - 10 * s), audible ? theme::Sk().clipLabelText : theme::Sk().textDim);
         }
         const ui::Rect inner{r.x + 2 * s, r.y + titleH + 2 * s, r.w - 4 * s, r.h - titleH - 4 * s};
-        const ui::Color ink = theme::Sk().clipContent;
+        const ui::Color ink = audible ? theme::Sk().clipContent : theme::WithAlpha(theme::Sk().clipContent, 70);
         if (pat != nullptr && inner.h > 4 * s) {
-            // Pattern preview: each channel's steps (and notes) repeated across the clip.
+            // Pattern preview: each channel's steps and notes, repeated across the clip from its offset.
             const double patBeats = std::max(0.25, doc.PatternBeats(*pat));
             const std::size_t rowsN = std::max<std::size_t>(1, pat->channels.size());
             const float rh = std::max(1.0f, std::floor(inner.h / static_cast<float>(rowsN)));
+            const double firstRep = -std::fmod(clip.offsetBeats, patBeats);
             for (std::size_t ci = 0; ci < pat->channels.size(); ++ci) {
                 const model::PatternChannel& pc = pat->channels[ci];
                 const model::Track* t = doc.FindTrack(pc.trackId);
                 const ui::Color dotC = t ? theme::PaletteColor(t->color) : ink;
                 const float ry = inner.y + static_cast<float>(ci) * rh;
-                for (double rep = 0; rep < clip.lengthBeats; rep += patBeats) {
+                int lo = 127, hi = 0;
+                for (const model::Note& n : pc.notes) {
+                    lo = std::min(lo, n.key);
+                    hi = std::max(hi, n.key);
+                }
+                const float span = static_cast<float>(std::max(hi - lo, 1));
+                const float noteH = std::max(1.0f, std::min(std::round(3 * s), rh / (span + 1.0f) * 1.5f));
+                for (double rep = firstRep; rep < clip.lengthBeats; rep += patBeats) {
                     for (std::size_t si = 0; si < pc.steps.size(); ++si) {
                         if (!pc.steps[si]) continue;
                         const double b = rep + static_cast<double>(si) / model::kStepsPerBeat;
+                        if (b < 0.0) continue;
                         if (b >= clip.lengthBeats) break;
-                        const float sx = beatToX(clip.startBeat + b);
-                        p.Fill({std::round(sx), ry, std::max(1.0f, std::round(ppb / 4.0f - s)), std::max(1.0f, rh - line)},
-                               theme::WithAlpha(dotC, 220));
+                        p.Fill({std::round(beatToX(clip.startBeat + b)), ry, std::max(1.0f, std::round(ppb / 4.0f - s)), std::max(1.0f, rh - line)},
+                               audible ? theme::WithAlpha(dotC, 220) : theme::WithAlpha(dotC, 60));
                     }
-                    // Notes by pitch, scaled to the channel's own range, so the melody reads.
-                    int lo = 127;
-                    int hi = 0;
-                    for (const model::Note& n : pc.notes) {
-                        lo = std::min(lo, n.key);
-                        hi = std::max(hi, n.key);
-                    }
-                    const float span = static_cast<float>(std::max(hi - lo, 1));
-                    const float noteH = std::max(1.0f, std::min(std::round(3 * s), rh / (span + 1.0f) * 1.5f));
                     for (const model::Note& n : pc.notes) {
                         const double b = rep + n.start / model::kStepsPerBeat;
-                        if (b >= clip.lengthBeats) continue;
+                        if (b < 0.0 || b >= clip.lengthBeats) continue;
                         const float nx = beatToX(clip.startBeat + b);
-                        const float nw = static_cast<float>(n.length / model::kStepsPerBeat) * ppb;
+                        const float nw = std::min(static_cast<float>(n.length / model::kStepsPerBeat) * ppb, beatToX(clip.startBeat + clip.lengthBeats) - nx);
                         const float ny = ry + (rh - noteH) * (1.0f - static_cast<float>(n.key - lo) / span);
                         p.Fill({std::round(nx), std::round(ny), std::max(1.0f, nw - line), noteH}, ink);
                     }
                 }
             }
         } else if (owner != nullptr && owner->take && inner.h > 4 * s) {
-            // Waveform of the take, positioned in time at this tempo.
+            // The take's waveform from the clip's offset, at this tempo.
             const auto& peaks = WaveformFor(*owner->take);
             const auto takeClip = TakeClip(*owner->take);
             if (!peaks.empty() && takeClip) {
@@ -281,63 +1016,107 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                 const float half = inner.h * 0.48f;
                 const float x0c = std::max(inner.x, grid.x);
                 const float x1c = std::min(inner.Right(), grid.Right());
-                for (float px = x0c; px < x1c; px += std::max(1.0f, std::round(s))) {
-                    const double b = xToBeat(px) - clip.startBeat;
+                const float stepPx = std::max(1.0f, std::round(s));
+                for (float px = x0c; px < x1c; px += stepPx) {
+                    const double b = xToBeat(px) - clip.startBeat + clip.offsetBeats;
                     if (b < 0 || b >= takeBeats) continue;
-                    const double b2 = xToBeat(px + std::max(1.0f, std::round(s))) - clip.startBeat;
+                    const double b2 = xToBeat(px + stepPx) - clip.startBeat + clip.offsetBeats;
                     const auto i0 = static_cast<std::size_t>(b / takeBeats * static_cast<double>(peaks.size()));
                     const auto i1 = std::max(i0 + 1, static_cast<std::size_t>(b2 / takeBeats * static_cast<double>(peaks.size())));
-                    float lo = 0.0f;
-                    float hi = 0.0f;
+                    float lo = 0.0f, hi = 0.0f;
                     for (std::size_t i = i0; i < i1 && i < peaks.size(); ++i) {
                         lo = std::min(lo, peaks[i].first);
                         hi = std::max(hi, peaks[i].second);
                     }
                     const float wTop = mid - std::min(1.0f, hi) * half;
                     const float bot = mid - std::max(-1.0f, lo) * half;
-                    p.Fill({std::round(px), std::round(wTop), std::max(1.0f, std::round(s)), std::max(1.0f, std::round(bot - wTop))}, ink);
+                    p.Fill({std::round(px), std::round(wTop), stepPx, std::max(1.0f, std::round(bot - wTop))}, ink);
                 }
             }
         }
-        if (selected) p.StrokeRound(r, (theme::Sk().clipRadius * theme::Sk().radiusScale) * s, std::round(1.5f * s), theme::Sk().accent);
-
-        // Right edge: drag to resize.
-        const ui::Rect edge{r.Right() - std::round(6 * s), r.y, std::round(8 * s), r.h};
-        const ui::WidgetId eid = ui::MakeWidgetId(kWPlaylistClipEdge, cid);
-        Interact(eid, edge, [this, cid, ppb](const ui::PointerEvent& e) {
-            const model::Project& d = undo_.Document();
-            const model::Clip* c = d.FindClip(cid);
-            if (c == nullptr) return;
-            if (e.kind == ui::PointerEventKind::DragStart) {
-                selectedClip_ = cid;
-                dragClipBeat_ = c->lengthBeats;
-            }
-            if (e.kind == ui::PointerEventKind::Drag) {
-                double len = dragClipBeat_ + static_cast<double>(e.dx / ppb);
-                if ((e.mods & model::kModAlt) == 0) len = std::round(len);
-                undo_.Do(model::MakeResizeClip(d, cid, std::max((e.mods & model::kModAlt) ? 0.25 : 1.0, len)), true);
-            }
-            if (e.kind == ui::PointerEventKind::RightClick) {
-                undo_.Do(model::MakeRemoveClip(d, cid));
-                if (selectedClip_ == cid) selectedClip_.reset();
-            }
-        });
-        if (pointer_.StateOf(eid) != ui::ControlState::Normal) {
-            p.Fill({r.Right() - std::round(3 * s), r.y + titleH, std::round(2 * s), r.h - titleH}, theme::Sk().text);
+        if (selected) p.StrokeRound(r.Inset(-std::round(1 * s)), clipRadius + s, std::max(1.5f, std::round(1.5f * s)), theme::Sk().accent);
+        // Slice tool: show where the cut would go.
+        if (plTool_ == PlaylistTool::Slice && cs == ui::ControlState::Hover) {
+            const double cut = SnapBeat(PlBeatAtX(pointer_.Position().x), plSnap_, bpb);
+            const float cx = std::round(beatToX(cut));
+            if (cx > r.x && cx < r.Right()) p.Fill({cx, r.y, std::max(1.0f, std::round(1.5f * s)), r.h}, theme::Sk().text);
         }
+
+        // Right edge: drag to resize (Draw, Paint, Select).
+        if (plTool_ == PlaylistTool::Draw || plTool_ == PlaylistTool::Paint || plTool_ == PlaylistTool::Select) {
+            const ui::Rect edge{r.Right() - std::round(6 * s), r.y, std::round(8 * s), r.h};
+            const ui::WidgetId eid = ui::MakeWidgetId(kWPlaylistClipEdge, cid);
+            Interact(eid, edge, [this, cid](const ui::PointerEvent& e) {
+                const model::Project& d = undo_.Document();
+                const model::Clip* c = d.FindClip(cid);
+                if (c == nullptr) return;
+                const Snap snap = (e.mods & model::kModAlt) ? Snap::None : plSnap_;
+                const std::uint32_t bp = std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar);
+                if (e.kind == ui::PointerEventKind::DragStart) {
+                    PlSelectOnly(cid);
+                    dragClipBeat_ = c->startBeat + c->lengthBeats;
+                }
+                if (e.kind == ui::PointerEventKind::Drag) {
+                    const double minLen = std::max(0.25, SnapBeats(snap, bp));
+                    const double end = SnapBeat(dragClipBeat_ + static_cast<double>(e.dx / plPpb_), snap, bp);
+                    undo_.Do(model::MakeResizeClip(d, cid, std::max(minLen, end - c->startBeat)), true);
+                    SyncWithDocument();
+                }
+                if (e.kind == ui::PointerEventKind::RightClick) {
+                    undo_.Do(model::MakeRemoveClips(d, {cid}));
+                    std::erase(plSelection_, cid);
+                    SyncWithDocument();
+                }
+            });
+            if (pointer_.StateOf(eid) != ui::ControlState::Normal) {
+                p.Fill({r.Right() - std::round(3 * s), r.y + titleH, std::round(2 * s), r.h - titleH}, theme::Sk().text);
+            }
+        }
+    }
+    // A pattern or take being dragged in: where it would land.
+    if (plDrop_.active && grid.Contains(plDrop_.at)) {
+        const double b = SnapBeat(PlBeatAtX(plDrop_.at.x), plSnap_, bpb, true);
+        const std::uint32_t lane = PlLaneAtY(plDrop_.at.y);
+        double len = 4.0;
+        std::string name;
+        ui::Color c = theme::Sk().accent;
+        if (plDrop_.kind == model::ClipKind::Pattern) {
+            if (const model::Pattern* pt = doc.FindPattern(plDrop_.patternId)) {
+                len = doc.PatternBeats(*pt);
+                name = pt->name;
+                c = theme::PaletteColor(pt->color);
+            }
+        } else if (const model::Track* t = doc.FindTrack(plDrop_.trackId); t && t->take) {
+            if (const auto take = TakeClip(*t->take)) len = FrameToBeat(doc, take->Frames(), rate);
+            name = t->name + " take";
+            c = theme::PaletteColor(t->color);
+        }
+        const float gx0 = beatToX(b), gx1 = beatToX(b + len);
+        const ui::Rect ghost{std::round(gx0) + line, laneTop(lane) + std::round(2 * s), std::max(4 * s, gx1 - gx0 - line), laneH(lane) - std::round(4 * s)};
+        p.FillRound(ghost, clipRadius, theme::WithAlpha(c, 110));
+        p.StrokeRound(ghost, clipRadius, std::max(1.0f, std::round(1.5f * s)), c);
+        smallBold_->Draw(list_, {ghost.x + std::round(5 * s), ghost.y + std::round(2 * s)}, FitText(*smallBold_, name, ghost.w - 8 * s), theme::Sk().text);
+    }
+    // The selection or zoom box.
+    if (plBox_ != PlBox::None) {
+        const ui::Rect box{std::min(plBoxA_.x, plBoxB_.x), std::min(plBoxA_.y, plBoxB_.y), std::fabs(plBoxB_.x - plBoxA_.x), std::fabs(plBoxB_.y - plBoxA_.y)};
+        const ui::Color c = plBox_ == PlBox::Zoom ? theme::Sk().text : theme::Sk().accent;
+        p.Fill(box, theme::WithAlpha(c, 28));
+        p.StrokeRound(box, 2 * s, line, c);
     }
     ClearClip();
 
-    // Playhead.
+    // Playhead (the song position while stopped in song mode).
     const double head = PlayheadBeats();
     const float hx = std::round(beatToX(head));
     playheadX_ = hx;
     if (hx >= grid.x && hx <= grid.Right()) {
-        SetClip({grid.x, body.y, grid.w, body.h});
-        p.Fill({hx, ruler.y, std::max(1.0f, std::round(1.5f * s)), body.h}, theme::Sk().playhead);
+        SetClip({grid.x, ruler.y, grid.w, area.Bottom() - ruler.y});
+        p.Fill({hx, ruler.y + markH, std::max(1.0f, std::round(1.5f * s)), area.Bottom() - ruler.y - markH}, theme::Sk().playhead);
         const float a = std::round(5 * s);
-        p.Line({hx - a, ruler.y + 2 * s}, {hx + 1, ruler.y + a + 2 * s}, std::max(1.5f, 2 * s), theme::Sk().playhead);
-        p.Line({hx + a + 1, ruler.y + 2 * s}, {hx + 1, ruler.y + a + 2 * s}, std::max(1.5f, 2 * s), theme::Sk().playhead);
+        const float ty = ruler.y + markH;
+        p.Line({hx - a, ty}, {hx + 1, ty + a}, std::max(1.5f, 2 * s), theme::Sk().playhead);
+        p.Line({hx + a + 1, ty}, {hx + 1, ty + a}, std::max(1.5f, 2 * s), theme::Sk().playhead);
         ClearClip();
     }
 
@@ -352,8 +1131,8 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         ui::DrawScrollbar(p, bar, content, grid.h, plScrollY_, pointer_.StateOf(sid), Style());
     }
 
-    if (doc.clips.empty() && grid.w > 200 * s) {
-        const char* hint = "Click to place the selected pattern  -  drag to move  -  right-click to delete";
+    if (doc.clips.empty() && grid.w > 260 * s && !plDrop_.active) {
+        const char* hint = "Click to place the pattern, or drag one in from the Channel Rack or Browser";
         const float hw = small_->Measure(hint);
         small_->Draw(list_, {std::round(grid.x + (grid.w - hw) * 0.5f), std::round(grid.y + grid.h * 0.5f)}, hint, theme::Sk().textFaint);
     }

@@ -92,6 +92,11 @@ void DawApp::TogglePlay() {
         engine_.Seek(songMode_ ? BeatFrame(songPositionBeat_) : 0);
     } else {
         SyncWithDocument(); // the schedule matches the mode and pattern before playing
+        // With the loop on, playback starts inside it (at its start if the song position is outside).
+        const model::SongMarkers& m = undo_.Document().markers;
+        if (songMode_ && m.loop && (songPositionBeat_ < m.loopStartBeat || songPositionBeat_ >= m.loopEndBeat)) {
+            songPositionBeat_ = m.loopStartBeat;
+        }
         engine_.Play(songMode_ ? BeatFrame(songPositionBeat_) : 0);
         lastMeterTime_ = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
     }
@@ -230,7 +235,7 @@ void DawApp::LoadFrom(const std::filesystem::path& folder) {
     projectNamed_ = true;
     takeClips_.clear();
     waveforms_.clear();
-    selectedClip_.reset();
+    plSelection_.clear();
     controller_.Select(std::nullopt);
     controller_.FixSelection();
     // A new history can have the same version number as the old one, so
@@ -287,7 +292,7 @@ void DawApp::NewProject() {
     savedProject_ = undo_.Document();
     takeClips_.clear();
     waveforms_.clear();
-    selectedClip_.reset();
+    plSelection_.clear();
     StartUntitledProject();
     controller_.FixSelection();
     syncedVersion_ = ~0ull; // same reason as LoadFrom
@@ -887,8 +892,17 @@ void DawApp::HandleMouse(const SDL_Event& event) {
     switch (event.type) {
     case SDL_EVENT_MOUSE_MOTION:
         changed = pointer_.Move(ToPixels(event.motion.x, event.motion.y), hits_, events, mods);
+        // The Slice tool's cut line follows the mouse over the grid.
+        if (plTool_ == PlaylistTool::Slice && plGridRect_.Contains(pointer_.Position())) damage_.Add(plGridRect_);
         break;
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+        // The panel clicked last has keyboard focus (its scoped keys apply).
+        const ui::Point at = ToPixels(event.button.x, event.button.y);
+        focusPanel_.reset();
+        for (const PanelRect& panel : CurrentLayout().panels) {
+            if (panel.frame.Contains(at)) focusPanel_ = panel.id;
+        }
+    }
         if (event.button.button == SDL_BUTTON_RIGHT) {
             pointer_.RightClick(ToPixels(event.button.x, event.button.y), hits_, events, mods);
             break;
@@ -986,14 +1000,14 @@ void DawApp::HandleKey(const SDL_Event& event) {
     const model::KeyChord chord = ToChord(event.key);
     if (event.key.repeat) {
         // Only continuous actions repeat (selection and gain), not toggles.
-        const model::Command* c = controller_.Commands().FindByKey(chord);
+        const model::Command* c = controller_.Commands().FindByKey(chord, FocusScope());
         if (c == nullptr || (c->id.rfind("track.gain_", 0) != 0 && c->id.rfind("track.select_", 0) != 0)) {
             return;
         }
     }
     const auto selectedBefore = controller_.SelectedTrack();
     const bool wasPlaying = engine_.IsPlaying();
-    if (!controller_.Commands().RunKey(chord)) {
+    if (!controller_.Commands().RunKey(chord, FocusScope())) {
         return; // no command for this key: nothing changed, nothing to redraw
     }
     if (picker_.IsOpen() || selectedBefore != controller_.SelectedTrack() || wasPlaying != engine_.IsPlaying()) {
@@ -1184,6 +1198,11 @@ void DawApp::DrawPicker(float s, float pad) {
     const float textY = CentredY(input, *regular_);
     const std::string& query = picker_.Query();
     const float textX = input.x + std::round(14 * s);
+    if (picker_.StartTextSelected() && !query.empty()) {
+        // The starting text is selected: typing replaces it.
+        p.FillRound({textX - std::round(2 * s), input.y + std::round(9 * s), regular_->Measure(query) + std::round(4 * s), input.h - std::round(18 * s)},
+                    3 * s, theme::Sk().selection);
+    }
     const float typed = query.empty() ? 0.0f : regular_->Draw(list_, {textX, textY}, query, theme::Sk().text);
     if (query.empty()) regular_->Draw(list_, {textX, textY}, picker_.Prompt() + "...", theme::Sk().textFaint);
     p.Fill({textX + typed + 1, input.y + std::round(11 * s), std::max(1.0f, std::round(1.5f * s)), input.h - std::round(22 * s)},

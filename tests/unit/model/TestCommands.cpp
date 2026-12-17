@@ -270,3 +270,49 @@ TEST_CASE("plugin commands are enabled only when they apply") {
 }
 
 } // TEST_SUITE
+
+TEST_SUITE("model/CommandScopes") {
+
+TEST_CASE("a key can mean one thing in the Playlist and another everywhere else") {
+    CommandRegistry r;
+    int global = 0, playlist = 0;
+    bool playlistEnabled = true;
+    const KeyChord p{static_cast<std::uint32_t>('p'), kModNone};
+    REQUIRE(r.Add({"plugin.choose", "Add plugin", {p}, false, nullptr, [&] { ++global; }}));
+    Command draw{"playlist.tool_draw", "Draw tool", {p}, false, [&] { return playlistEnabled; }, [&] { ++playlist; }};
+    draw.scope = CommandScope::Playlist;
+    REQUIRE(r.Add(draw));                                     // same key, other scope: allowed
+    Command again = draw;
+    again.id = "playlist.other";
+    CHECK_FALSE(r.Add(again));                                // same key, same scope: refused
+    CHECK(r.RunKey(p));                                       // no focus: global
+    CHECK(global == 1);
+    CHECK(r.RunKey(p, CommandScope::Playlist));               // Playlist focus: the tool
+    CHECK(playlist == 1);
+    CHECK(r.FindByKey(p, CommandScope::Playlist)->id == "playlist.tool_draw");
+    CHECK(r.FindByKey(p)->id == "plugin.choose");
+    playlistEnabled = false;                                  // disabled in the Playlist: falls through
+    CHECK(r.RunKey(p, CommandScope::Playlist));
+    CHECK(global == 2);
+}
+
+TEST_CASE("the controller's Playlist commands use FL Studio's keys in the Playlist scope") {
+    UndoStack undo;
+    FakeServices services;
+    Controller c(undo, services);
+    const std::pair<const char*, char> tools[] = {{"playlist.tool_draw", 'p'}, {"playlist.tool_paint", 'b'}, {"playlist.tool_delete", 'd'},
+                                                  {"playlist.tool_mute", 't'}, {"playlist.tool_slice", 'c'}, {"playlist.tool_select", 'e'},
+                                                  {"playlist.tool_zoom", 'z'}};
+    for (const auto& [id, key] : tools) {
+        CAPTURE(id);
+        const Command* cmd = c.Commands().Find(id);
+        REQUIRE(cmd != nullptr);
+        CHECK(cmd->scope == CommandScope::Playlist);
+        CHECK(c.Commands().FindByKey({static_cast<std::uint32_t>(key), kModNone}, CommandScope::Playlist) == cmd);
+    }
+    CHECK(c.Commands().FindByKey({static_cast<std::uint32_t>('b'), kModCtrl}, CommandScope::Playlist)->id == "playlist.duplicate");
+    CHECK(c.Commands().FindByKey({static_cast<std::uint32_t>('v'), kModCtrl}, CommandScope::Playlist)->id == "playlist.paste");
+    CHECK(c.Commands().FindByKey({static_cast<std::uint32_t>('a'), kModCtrl})->id == "notes.select_all"); // outside the Playlist
+}
+
+} // TEST_SUITE

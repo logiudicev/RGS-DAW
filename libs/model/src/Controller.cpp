@@ -255,6 +255,42 @@ void Controller::RegisterAll() {
                    nullptr, [this] { services_.ZoomOut(); }});
     commands_.Add({"view.zoom_reset", "Reset zoom to 100%", {{Letter('0'), kModCtrl}}, false, nullptr,
                    [this] { services_.ZoomReset(); }});
+    // Playlist tools and editing: FL Studio's keys, while the Playlist has focus.
+    {
+        const char* names[] = {"Draw", "Paint", "Delete", "Mute", "Slice", "Select", "Zoom"};
+        const char keys[] = {'p', 'b', 'd', 't', 'c', 'e', 'z'};
+        const char* ids[] = {"playlist.tool_draw", "playlist.tool_paint", "playlist.tool_delete", "playlist.tool_mute",
+                             "playlist.tool_slice", "playlist.tool_select", "playlist.tool_zoom"};
+        for (int i = 0; i < 7; ++i) {
+            Command c{ids[i], std::string("Playlist: ") + names[i] + " tool", {{Letter(keys[i]), kModNone}}, false, nullptr,
+                      [this, i] { services_.SetPlaylistTool(i); }};
+            c.scope = CommandScope::Playlist;
+            commands_.Add(std::move(c));
+        }
+        auto hasSel = [this] { return services_.PlaylistHasSelection(); };
+        struct P {
+            const char* id;
+            const char* title;
+            KeyChord key;
+            bool needsSelection;
+            void (AppServices::*fn)();
+        };
+        const P edits[] = {
+            {"playlist.select_all", "Playlist: select all clips", {Letter('a'), kModCtrl}, false, &AppServices::PlaylistSelectAll},
+            {"playlist.copy", "Playlist: copy clips", {Letter('c'), kModCtrl}, true, &AppServices::PlaylistCopy},
+            {"playlist.cut", "Playlist: cut clips", {Letter('x'), kModCtrl}, true, &AppServices::PlaylistCut},
+            {"playlist.paste", "Playlist: paste clips at the song position", {Letter('v'), kModCtrl}, false, &AppServices::PlaylistPaste},
+            {"playlist.duplicate", "Playlist: duplicate clips after themselves", {Letter('b'), kModCtrl}, true, &AppServices::PlaylistDuplicate},
+            {"playlist.delete", "Playlist: delete clips", {kKeyDelete, kModNone}, true, &AppServices::PlaylistDelete},
+        };
+        for (const P& e : edits) {
+            auto fn = e.fn;
+            Command c{e.id, e.title, {e.key}, false, e.needsSelection ? std::function<bool()>(hasSel) : nullptr,
+                      [this, fn] { (services_.*fn)(); }};
+            c.scope = CommandScope::Playlist;
+            commands_.Add(std::move(c));
+        }
+    }
     commands_.Add({"notes.select_all", "Select all notes in the Piano Roll", {{Letter('a'), kModCtrl}}, false, nullptr,
                    [this] { services_.SelectAllNotes(); }});
     commands_.Add({"notes.deselect", "Deselect notes", {{0x1Bu /* Escape */, kModNone}}, false, nullptr,

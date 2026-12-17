@@ -31,6 +31,11 @@ struct KeyChord {
 // "Ctrl+Shift+Z" style label for menus and the palette.
 std::string ToLabel(const KeyChord& chord);
 
+// Where a command's keys apply. Playlist commands win while the Playlist has
+// focus (it was clicked last); global commands apply everywhere else, and
+// under a Playlist key that is disabled.
+enum class CommandScope : std::uint8_t { Global, Playlist };
+
 struct Command {
     std::string id;     // stable, dotted: "track.mute"
     std::string title;  // shown in the palette: "Mute or unmute track"
@@ -38,21 +43,23 @@ struct Command {
     bool paletteOnly = false;
     std::function<bool()> enabled; // null means always enabled
     std::function<void()> run;
+    CommandScope scope = CommandScope::Global;
 };
 
 class CommandRegistry {
 public:
-    // Ids must be unique; a duplicate id or key chord is a programming error
-    // and returns false.
+    // Ids must be unique, and a key chord unique within its scope; a
+    // duplicate is a programming error and returns false.
     bool Add(Command command);
 
     const Command* Find(std::string_view id) const;
-    const Command* FindByKey(const KeyChord& chord) const;
+    // The command a chord runs with `focus` active: that scope's, else global.
+    const Command* FindByKey(const KeyChord& chord, CommandScope focus = CommandScope::Global) const;
     const std::vector<Command>& All() const noexcept { return commands_; }
 
     // Runs the command bound to the chord if it is enabled. Returns true if a
     // command handled the key.
-    bool RunKey(const KeyChord& chord) const;
+    bool RunKey(const KeyChord& chord, CommandScope focus = CommandScope::Global) const;
     bool Run(std::string_view id) const;
 
     // Palette search: enabled commands whose title or id contains the query's

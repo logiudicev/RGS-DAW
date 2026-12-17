@@ -453,7 +453,7 @@ std::unique_ptr<Edit> MakePasteClips(const Project& project, const std::vector<C
     return Snapshot(project, std::move(after), "Paste " + ClipCount(added));
 }
 
-std::unique_ptr<Edit> MakeDuplicateClips(const Project& project, const std::vector<std::uint32_t>& ids) {
+std::unique_ptr<Edit> MakeDuplicateClips(const Project& project, const std::vector<std::uint32_t>& ids, double gridBeats) {
     std::vector<Clip> picked;
     double start = 1e300, end = 0.0;
     for (const Clip& c : project.clips) {
@@ -463,11 +463,12 @@ std::unique_ptr<Edit> MakeDuplicateClips(const Project& project, const std::vect
         end = std::max(end, c.startBeat + c.lengthBeats);
     }
     if (picked.empty()) return nullptr;
-    auto edit = MakePasteClips(project, picked, end); // right after the selection, same lanes
+    double span = end - start;
+    if (gridBeats > 0.0 && std::isfinite(gridBeats)) span = std::ceil(span / gridBeats - 1e-9) * gridBeats;
+    auto edit = MakePasteClips(project, picked, start + span); // right after the selection, same lanes
     if (!edit) return nullptr;
     Project after = project;
     edit->Apply(after);
-    (void)start;
     return Snapshot(project, std::move(after), "Duplicate " + ClipCount(picked.size()));
 }
 

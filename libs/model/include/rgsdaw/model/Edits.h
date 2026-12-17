@@ -76,8 +76,9 @@ std::unique_ptr<Edit> MakeMoveClips(const Project& project, const std::vector<st
 std::unique_ptr<Edit> MakeRemoveClips(const Project& project, const std::vector<std::uint32_t>& ids);
 // Pastes copies of `clips` (keeping their lanes and spacing) with the first at `atBeat`.
 std::unique_ptr<Edit> MakePasteClips(const Project& project, const std::vector<Clip>& clips, double atBeat);
-// Copies the clips right after the selection's end, on the same lanes.
-std::unique_ptr<Edit> MakeDuplicateClips(const Project& project, const std::vector<std::uint32_t>& ids);
+// Copies the clips right after the selection, on the same lanes: shifted by the
+// selection's length rounded up to `gridBeats` (0 = exactly), so copies stay on the grid.
+std::unique_ptr<Edit> MakeDuplicateClips(const Project& project, const std::vector<std::uint32_t>& ids, double gridBeats = 0.0);
 // Splits a clip in two at `atBeat` (inside it); the second continues where the first stopped.
 std::unique_ptr<Edit> MakeSliceClip(const Project& project, std::uint32_t clipId, double atBeat);
 std::unique_ptr<Edit> MakeSetClipsMuted(const Project& project, const std::vector<std::uint32_t>& ids, bool muted);

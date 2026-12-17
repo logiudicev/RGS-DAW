@@ -95,6 +95,8 @@ void DawApp::ToggleSongMode() {
 }
 
 double DawApp::PlayheadBeats() const {
+    // Stopped in song mode, the playhead is the song position (where Play starts).
+    if (songMode_ && !engine_.IsPlaying()) return songPositionBeat_;
     const double rate = device_ ? device_->SampleRate() : 48000.0;
     return model::FramesToBeats(engine_.PositionFrames(), undo_.Document().tempo, rate);
 }
@@ -463,6 +465,10 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
         arrow(kWPatternNew, add, "toolbar.pattern_new", 0, "New pattern (F4)");
         const ui::WidgetId nid = ui::MakeWidgetId(kWPatternName);
         Interact(nid, name, [this](const ui::PointerEvent& e) {
+            // Drag the current pattern onto the Playlist; click to choose one.
+            if (e.kind == ui::PointerEventKind::DragStart) PlStartDrop(model::ClipKind::Pattern, controller_.SelectedPattern(), 0);
+            if (e.kind == ui::PointerEventKind::Drag) PlDropMoved(e);
+            if (e.kind == ui::PointerEventKind::DragEnd) PlFinishDrop();
             if (e.kind != ui::PointerEventKind::Click) return;
             std::vector<PickerItem> items;
             for (const model::Pattern& pp : undo_.Document().patterns) {
@@ -565,7 +571,24 @@ void DawApp::DrawPanelChrome(ui::Painter& p, const PanelRect& panel) {
     } else if (panel.id == PanelId::Playlist) {
         info = songMode_ ? "Song" : "Arrangement";
     }
-    small_->Draw(list_, {x, CentredY(panel.header, *small_)}, FitText(*small_, info, panel.header.w * 0.4f), theme::Sk().textDim);
+    const std::string infoText = FitText(*small_, info, panel.header.w * 0.4f);
+    if (panel.id == PanelId::ChannelRack && !infoText.empty()) {
+        // The Channel Rack's pattern: drag it onto the Playlist.
+        const ui::Rect grab{x - std::round(6 * s), panel.header.y + std::round(3 * s), small_->Measure(infoText) + std::round(12 * s),
+                            panel.header.h - std::round(6 * s)};
+        const ui::WidgetId gid = ui::MakeWidgetId(kWBrowserDrag, 1);
+        Interact(gid, grab, [this](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::DragStart) PlStartDrop(model::ClipKind::Pattern, controller_.SelectedPattern(), 0);
+            if (e.kind == ui::PointerEventKind::Drag) PlDropMoved(e);
+            if (e.kind == ui::PointerEventKind::DragEnd) PlFinishDrop();
+        });
+        const ui::ControlState gs = pointer_.StateOf(gid);
+        if (gs != ui::ControlState::Normal) {
+            p.FillRound(grab, 4 * s, gs == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().rowHover);
+            if (gs == ui::ControlState::Hover) DrawTooltip(p, grab, "Drag this pattern onto the Playlist");
+        }
+    }
+    small_->Draw(list_, {x, CentredY(panel.header, *small_)}, infoText, theme::Sk().textDim);
 
     // Close button (toggles the panel, same as its key).
     const float cb = panel.header.h - std::round(8 * s);
@@ -597,14 +620,18 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::Sk().browserRowHeight * scale_);
     });
 
-    // Gather the three sections.
+    // Gather the sections. Patterns and takes can be dragged onto the Playlist.
     struct Item {
         std::string title, hint;
         ui::Color dot;
         std::function<void()> open;
         std::string tip;
+        bool draggable = false;
+        model::ClipKind kind = model::ClipKind::Pattern;
+        std::uint32_t patternId = 0, trackId = 0;
     };
-    std::vector<Item> sections[3];
+    constexpr std::size_t kSections = 4;
+    std::vector<Item> sections[kSections];
     if (projectListStale_) {
         projectList_ = model::ListProjects(model::DefaultProjectsRoot()); // disk: only when something changed
         projectListStale_ = false;
@@ -619,19 +646,32 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
                                },
                                current ? "The open project" : "Open " + name});
     }
+    for (const model::Pattern& pt : undo_.Document().patterns) {
+        const std::uint32_t pid = pt.id;
+        const bool current = pid == controller_.SelectedPattern();
+        Item item{pt.name, current ? "current" : "", theme::PaletteColor(pt.color), [this, pid] { controller_.SelectPattern(pid); },
+                  "Click to edit - drag onto the Playlist to place it"};
+        item.draggable = true;
+        item.patternId = pid;
+        sections[1].push_back(std::move(item));
+    }
     for (const model::Track& t : undo_.Document().tracks) {
         if (!t.take) continue;
         const std::uint32_t id = t.id;
         const std::string file = std::filesystem::path(*t.take).filename().string();
-        sections[1].push_back({file, t.name, theme::PaletteColor(t.color), [this, id] { controller_.Select(id); },
-                               "Take of " + t.name + " - click to select the channel"});
+        Item item{file, t.name, theme::PaletteColor(t.color), [this, id] { controller_.Select(id); },
+                  "Take of " + t.name + " - drag onto the Playlist to place it"};
+        item.draggable = true;
+        item.kind = model::ClipKind::Audio;
+        item.trackId = id;
+        sections[2].push_back(std::move(item));
     }
 #if RGSDAW_HAVE_PLUGINS
     {
         std::lock_guard lock(scanMutex_);
         for (const plugins::PluginInfo& pi : scanResult_.plugins) {
             model::PluginRef ref{pi.path, pi.id, pi.name};
-            sections[2].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
+            sections[3].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
                                    [this, ref] {
                                        if (!controller_.SelectedTrack()) return;
                                        controller_.SetPluginForSelected(ref);
@@ -640,17 +680,17 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         }
     }
 #endif
-    const char* titles[3] = {"Projects", "Takes", "Plugins"};
+    const char* titles[kSections] = {"Projects", "Patterns", "Takes", "Plugins"};
 
     // Content height, then clamp the scroll.
     float content = 0;
-    for (std::size_t i = 0; i < 3; ++i) {
+    for (std::size_t i = 0; i < kSections; ++i) {
         content += rowH;
         if (browserOpen_[i]) content += rowH * static_cast<float>(std::max<std::size_t>(sections[i].size(), 1));
     }
     browserScroll_ = ui::ClampScroll(browserScroll_, content + pad, r.h);
     float y = r.y + std::round(4 * s) - browserScroll_;
-    for (std::size_t i = 0; i < 3; ++i) {
+    for (std::size_t i = 0; i < kSections; ++i) {
         // Section header with a chevron and a count.
         const ui::Rect head{r.x, y, r.w, rowH};
         const ui::WidgetId hid = ui::MakeWidgetId(kWBrowserSection, static_cast<std::uint32_t>(i));
@@ -680,7 +720,8 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         y += rowH;
         if (!browserOpen_[i]) continue;
         if (sections[i].empty()) {
-            const char* empty = i == 0 ? "No saved projects yet" : (i == 1 ? "No takes in this project" : "Scanning or none found");
+            const char* empties[kSections] = {"No saved projects yet", "No patterns", "No takes in this project", "Scanning or none found"};
+            const char* empty = empties[i];
             small_->Draw(list_, {tx, CentredY({r.x, y, r.w, rowH}, *small_)}, empty, theme::Sk().textFaint);
             y += rowH;
             continue;
@@ -692,9 +733,16 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
             if (row.Bottom() < r.y || row.y > r.Bottom()) continue;
             const ui::WidgetId iid = ui::MakeWidgetId(kWBrowserItem, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(k));
             const auto open = it.open;
-            Interact(iid, row, [this, open](const ui::PointerEvent& e) {
+            const bool draggable = it.draggable;
+            const model::ClipKind kind = it.kind;
+            const std::uint32_t pid = it.patternId, tid = it.trackId;
+            Interact(iid, row, [this, open, draggable, kind, pid, tid](const ui::PointerEvent& e) {
                 if (e.kind == ui::PointerEventKind::Click && open) open();
                 if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::Sk().browserRowHeight * scale_);
+                if (!draggable) return;
+                if (e.kind == ui::PointerEventKind::DragStart) PlStartDrop(kind, pid, tid);
+                if (e.kind == ui::PointerEventKind::Drag) PlDropMoved(e);
+                if (e.kind == ui::PointerEventKind::DragEnd) PlFinishDrop();
             });
             const ui::ControlState is = pointer_.StateOf(iid);
             if (is != ui::ControlState::Normal) p.Fill(row, is == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().rowHover);

@@ -44,6 +44,16 @@ public:
     virtual void ZoomIn() {}
     virtual void ZoomOut() {}
     virtual void ZoomReset() {}
+    // Playlist (keys apply while the Playlist has focus).
+    virtual CommandScope FocusScope() const { return CommandScope::Global; }
+    virtual void SetPlaylistTool(int tool) { (void)tool; }
+    virtual void PlaylistSelectAll() {}
+    virtual void PlaylistCopy() {}
+    virtual void PlaylistCut() {}
+    virtual void PlaylistPaste() {}
+    virtual void PlaylistDuplicate() {}
+    virtual void PlaylistDelete() {}
+    virtual bool PlaylistHasSelection() const { return false; }
     // Piano Roll note selection.
     virtual void SelectAllNotes() {}
     virtual void ClearNoteSelection() {}

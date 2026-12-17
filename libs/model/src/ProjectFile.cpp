@@ -366,7 +366,7 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
                 r.Bool(r.Get(j, path, "muted", false), path + "/muted", l.muted);
                 r.Bool(r.Get(j, path, "solo", false), path + "/solo", l.solo);
                 if (const Json* h = r.Get(j, path, "height", false)) {
-                    r.Number(h, path + "/height", 0.0, kMaxLaneHeight, l.height);
+                    r.Number(h, path + "/height", 0.0, static_cast<double>(kMaxLaneHeight), l.height);
                     if (l.height != 0.0f && l.height < kMinLaneHeight) r.Error(path + "/height", "must be 0 or at least 24");
                 }
                 p.lanes.push_back(std::move(l));
@@ -469,7 +469,7 @@ std::string WriteProjectJson(const Project& p) {
     for (const PlaylistLane& l : p.lanes) {
         Json j = Json::object();
         if (!l.name.empty()) j["name"] = l.name;
-        if (l.color != 0) j["color"] = l.color;
+        if (l.color != kNoLaneColor) j["color"] = l.color;
         if (l.muted) j["muted"] = true;
         if (l.solo) j["solo"] = true;
         if (l.height != 0.0f) j["height"] = l.height;

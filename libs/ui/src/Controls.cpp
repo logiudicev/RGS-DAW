@@ -43,6 +43,7 @@ std::optional<Rect> HitMap::RectOf(WidgetId id) const {
 // --- Pointer -----------------------------------------------------------------------
 
 bool Pointer::Move(Point p, const HitMap& hits, std::vector<PointerEvent>& out, std::uint8_t mods) {
+    position_ = p;
     const WidgetId before = hovered_;
     const bool wasDragging = dragging_;
     hovered_ = hits.At(p);
@@ -63,6 +64,7 @@ bool Pointer::Move(Point p, const HitMap& hits, std::vector<PointerEvent>& out, 
 
 bool Pointer::Down(Point p, std::uint64_t timeMs, const HitMap& hits, std::vector<PointerEvent>& out,
                    std::uint8_t mods) {
+    position_ = p;
     (void)out;
     (void)mods;
     hovered_ = hits.At(p);
@@ -79,6 +81,7 @@ bool Pointer::Down(Point p, std::uint64_t timeMs, const HitMap& hits, std::vecto
 }
 
 bool Pointer::Up(Point p, const HitMap& hits, std::vector<PointerEvent>& out, std::uint8_t mods) {
+    position_ = p;
     if (pressed_ == kNoWidget) return false;
     const WidgetId id = pressed_;
     hovered_ = hits.At(p);
@@ -101,11 +104,13 @@ bool Pointer::Up(Point p, const HitMap& hits, std::vector<PointerEvent>& out, st
 }
 
 void Pointer::Wheel(Point p, float steps, const HitMap& hits, std::vector<PointerEvent>& out, std::uint8_t mods) {
+    position_ = p;
     const WidgetId id = hits.At(p);
     if (id != kNoWidget && steps != 0.0f) out.push_back({PointerEventKind::Wheel, id, p, p, 0, 0, 0, 0, steps, mods});
 }
 
 void Pointer::RightClick(Point p, const HitMap& hits, std::vector<PointerEvent>& out, std::uint8_t mods) {
+    position_ = p;
     if (pressed_ != kNoWidget) return;
     const WidgetId id = hits.At(p);
     if (id != kNoWidget) out.push_back({PointerEventKind::RightClick, id, p, p, 0, 0, 0, 0, 0, mods});

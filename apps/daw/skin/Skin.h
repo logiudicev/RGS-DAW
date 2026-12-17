@@ -98,7 +98,7 @@ namespace rgsdaw::app {
     X(rackRowHeight, 30.0f, 22.0f, 48.0f, "Channel Rack row height") \
     X(rackRowGap, 4.0f, 0.0f, 12.0f, "Gap between Channel Rack rows") \
     X(playlistLaneHeight, 44.0f, 24.0f, 96.0f, "Playlist lane height") \
-    X(playlistHeaderWidth, 110.0f, 70.0f, 220.0f, "Playlist lane name width") \
+    X(playlistHeaderWidth, 160.0f, 90.0f, 260.0f, "Playlist lane name width") \
     X(rulerHeight, 22.0f, 16.0f, 40.0f, "Time ruler height") \
     X(pianoKeyWidth, 56.0f, 36.0f, 120.0f, "Piano Roll keyboard width") \
     X(pianoRowHeight, 14.0f, 8.0f, 28.0f, "Piano Roll note row height") \

@@ -50,8 +50,10 @@ bool CommandRegistry::Add(Command command) {
         return false;
     }
     for (const KeyChord& key : command.keys) {
-        if (FindByKey(key) != nullptr) {
-            return false;
+        for (const Command& other : commands_) {
+            if (other.scope == command.scope && std::find(other.keys.begin(), other.keys.end(), key) != other.keys.end()) {
+                return false;
+            }
         }
     }
     commands_.push_back(std::move(command));
@@ -65,15 +67,31 @@ const Command* CommandRegistry::Find(std::string_view id) const {
     return nullptr;
 }
 
-const Command* CommandRegistry::FindByKey(const KeyChord& chord) const {
-    for (const Command& c : commands_) {
-        if (std::find(c.keys.begin(), c.keys.end(), chord) != c.keys.end()) return &c;
+namespace {
+const Command* InScope(const std::vector<Command>& all, const KeyChord& chord, CommandScope scope) {
+    for (const Command& c : all) {
+        if (c.scope == scope && std::find(c.keys.begin(), c.keys.end(), chord) != c.keys.end()) return &c;
     }
     return nullptr;
 }
+} // namespace
 
-bool CommandRegistry::RunKey(const KeyChord& chord) const {
-    const Command* c = FindByKey(chord);
+const Command* CommandRegistry::FindByKey(const KeyChord& chord, CommandScope focus) const {
+    if (focus != CommandScope::Global) {
+        if (const Command* c = InScope(commands_, chord, focus)) return c;
+    }
+    return InScope(commands_, chord, CommandScope::Global);
+}
+
+bool CommandRegistry::RunKey(const KeyChord& chord, CommandScope focus) const {
+    if (focus != CommandScope::Global) {
+        const Command* c = InScope(commands_, chord, focus);
+        if (c != nullptr && (!c->enabled || c->enabled())) {
+            c->run();
+            return true;
+        }
+    }
+    const Command* c = InScope(commands_, chord, CommandScope::Global);
     if (c == nullptr || (c->enabled && !c->enabled())) {
         return false;
     }

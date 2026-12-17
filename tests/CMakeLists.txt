@@ -28,7 +28,8 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestSkin.cpp
     unit/daw/TestSkinImages.cpp
     unit/daw/TestSkinEditorModel.cpp
-    unit/daw/TestSongSchedule.cpp)
+    unit/daw/TestSongSchedule.cpp
+    unit/daw/TestPlaylistGeometry.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core

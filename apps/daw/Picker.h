@@ -21,8 +21,11 @@ struct PickerItem {
 
 class Picker {
 public:
+    // True while the starting text of a text prompt is still selected.
+    bool StartTextSelected() const noexcept { return replaceOnType_; }
     void Open(std::string prompt, std::vector<PickerItem> items) {
         textMode_ = false;
+        replaceOnType_ = false;
         submit_ = nullptr;
         prompt_ = std::move(prompt);
         items_ = std::move(items);
@@ -39,6 +42,7 @@ public:
         submit_ = std::move(submit);
         textMode_ = true;
         open_ = true;
+        replaceOnType_ = !query_.empty(); // the starting text is "selected": typing replaces it
     }
     bool IsTextPrompt() const noexcept { return textMode_; }
     void Close() { open_ = false; }
@@ -50,10 +54,17 @@ public:
     bool IsOpen() const noexcept { return open_; }
 
     void Type(const std::string& text) {
+        if (replaceOnType_) query_.clear();
+        replaceOnType_ = false;
         query_ += text;
         if (!textMode_) Refilter();
     }
     void Backspace() {
+        if (replaceOnType_) {
+            query_.clear(); // deletes the selected starting text
+            replaceOnType_ = false;
+            return;
+        }
         if (query_.empty()) return;
         // Remove one UTF-8 code point.
         std::size_t cut = query_.size() - 1;
@@ -90,6 +101,7 @@ public:
     const PickerItem& Visible(std::size_t i) const { return items_[visible_[i]]; }
 
 private:
+    bool replaceOnType_ = false;
     void Refilter() {
         std::vector<std::pair<int, std::size_t>> scored;
         for (std::size_t i = 0; i < items_.size(); ++i) {
