@@ -27,7 +27,9 @@
 
 // VST3 interfaces are COM-style: lifetime goes through release(), so they
 // have no virtual destructors by design.
+#if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wnon-virtual-dtor"
+#endif
 
 #if !SMTG_OS_LINUX
 // The SDK defines this interface id only in Linux builds (commoniids.cpp);
@@ -64,12 +66,12 @@ public:
         for (const auto& [handler, id] : timers_) loop_.RemoveTimer(id);
     }
 
-    tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
-        if (FUnknownPrivate::iidEqual(iid, IPlugFrame::iid) || FUnknownPrivate::iidEqual(iid, FUnknown::iid)) {
+    tresult PLUGIN_API queryInterface(const TUID wanted, void** obj) override {
+        if (FUnknownPrivate::iidEqual(wanted, IPlugFrame::iid) || FUnknownPrivate::iidEqual(wanted, FUnknown::iid)) {
             *obj = static_cast<IPlugFrame*>(this);
             return kResultOk;
         }
-        if (FUnknownPrivate::iidEqual(iid, Linux::IRunLoop::iid)) {
+        if (FUnknownPrivate::iidEqual(wanted, Linux::IRunLoop::iid)) {
             *obj = static_cast<Linux::IRunLoop*>(this);
             return kResultOk;
         }
