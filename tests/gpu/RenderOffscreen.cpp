@@ -3,11 +3,14 @@
 // scissored partial redraw and text rasterisation all work on this GPU.
 // Exits 77 (CTest "skipped") when the machine has no usable GPU device.
 
+#include "rgsdaw/ui/Painter.h"
 #include "rgsdaw/ui/Renderer.h"
 
 #include <SDL3/SDL.h>
 
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 using namespace rgsdaw::ui;
@@ -98,6 +101,72 @@ int main() {
             for (int x = 0; x < kW; ++x)
                 if (At(px, kW, x, y).r > 128) ++litOutside;
         Expect(litOutside == 0, "nothing drawn outside the text box");
+    }
+
+    // Frame 4: SDF shapes through the real shader.
+    {
+        constexpr int kSW = 128;
+        constexpr int kSH = 112;
+        ShapeSprites sprites(text.Atlas());
+        DisplayList shapes;
+        Painter p(shapes, sprites, white);
+        p.Fill({0, 0, kSW, kSH}, {0, 0, 0, 255});
+        p.FillRound({8, 8, 40, 30}, 8.0f, {255, 255, 255, 255});
+        p.Arc({90, 30}, 15.0f, 4.0f, 0.0f, 3.14159265f, {255, 255, 255, 255}); // bottom half
+        p.FillGradientV({2, 60, 10, 30}, {255, 0, 0, 255}, {0, 0, 255, 255});
+        p.Line({20, 70}, {60, 90}, 3.0f, {255, 255, 255, 255});
+        p.Arc({30, 100}, 10.0f, 10.0f, 0.5f, 4.0f, {255, 255, 255, 255}); // a slanted start edge
+        p.Fill({70, 50, 58, 62}, {100, 100, 100, 255});
+        p.Shadow({84, 66, 30, 20}, 4.0f, 6.0f, {0, 0, 0, 220});
+        Expect(renderer->Render(shapes, text.Atlas(), {0, 0, kSW, kSH}, kSW, kSH), "shape frame renders");
+        auto sp = renderer->ReadCanvas();
+        auto at = [&](int x, int y) { return At(sp, kSW, x, y); };
+        // Optional: RGSDAW_SHAPES_PPM=<file> saves this frame for a look.
+        if (const char* dump = std::getenv("RGSDAW_SHAPES_PPM")) {
+            if (std::FILE* f = std::fopen(dump, "wb")) {
+                std::fprintf(f, "P6 %d %d 255\n", kSW, kSH);
+                for (std::size_t i = 0; i < sp.size(); i += 4) std::fwrite(&sp[i], 1, 3, f);
+                std::fclose(f);
+            }
+        }
+        // Rounded rect: the corner pixel is outside the curve, edges and middle are full,
+        // and a pixel on the curve is partly covered (a smooth edge).
+        Expect(at(8, 8).r < 10, "rounded rect: corner pixel is empty");
+        Expect(at(28, 8).r > 245, "rounded rect: top edge is full");
+        Expect(at(28, 23).r > 245, "rounded rect: middle is full");
+        Expect(at(10, 10).r > 40 && at(10, 10).r < 240, "rounded rect: pixel on the curve is partly covered");
+        Expect(at(48, 23).r < 10, "rounded rect: nothing past the right edge");
+        // Arc: the bottom half of a ring, 4 px thick.
+        Expect(at(90, 43).r > 200, "arc: lit at 6 o'clock (inside the sweep)");
+        Expect(at(90, 17).r < 10, "arc: dark at 12 o'clock (outside the sweep)");
+        Expect(at(90, 30).r < 10, "arc: hollow middle");
+        Expect(at(82, 40).r > 200, "arc: lit at about 5 past 7");
+        // The slanted start of a filled sector: pixels it crosses (well inside the
+        // radius) are partly covered, not cut hard.
+        int soft = 0;
+        for (int y = 100; y < 106; ++y) {
+            for (int x = 30; x < 38; ++x) {
+                const float dx = static_cast<float>(x) + 0.5f - 30.0f;
+                const float dy = static_cast<float>(y) + 0.5f - 100.0f;
+                if (std::sqrt(dx * dx + dy * dy) > 8.0f) continue;
+                const int r = at(x, y).r;
+                if (r > 20 && r < 235) ++soft;
+            }
+        }
+        Expect(soft >= 2, "arc: the start of the sweep has a soft edge");
+        Expect(at(27, 104).r > 230, "arc: inside the sector is full");
+
+        // Gradient ends.
+        Expect(at(6, 60).r > 230 && at(6, 60).b < 25, "gradient: top row is the top colour");
+        Expect(at(6, 89).b > 230 && at(6, 89).r < 25, "gradient: bottom row is the bottom colour");
+        Expect(at(6, 75).r > 90 && at(6, 75).b > 90, "gradient: middle is a mix");
+        // Line.
+        Expect(at(40, 80).r > 200, "line: lit at its midpoint");
+        Expect(at(40, 72).r < 10, "line: dark beside it");
+        // Shadow: darker near the box, untouched far away.
+        const int nearShadow = at(99, 89).r;
+        Expect(nearShadow < 90 && nearShadow > 5, "shadow: soft and dark just below the box");
+        Expect(at(74, 54).r == 100 || Near(at(74, 54), 100, 100, 100), "shadow: does not reach far away");
     }
 
     renderer.reset();

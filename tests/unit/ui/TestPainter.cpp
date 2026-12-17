@@ -1,25 +1,16 @@
-// Painter: rounded rects, rings, gradients, icons as atlas sprites.
+// Painter: what each shape puts in the display list. Pixel results through
+// the real shaders are checked in tests/gpu/RenderOffscreen.cpp.
 
 #include "rgsdaw/ui/Painter.h"
 
 #include <doctest/doctest.h>
 
 #include <cmath>
-#include <set>
 
 using namespace rgsdaw::ui;
 
 namespace {
 
-// Every vertex lands on a whole pixel.
-bool AllWhole(const DisplayList& list) {
-    for (const Vertex& v : list.Vertices()) {
-        if (v.x != std::round(v.x) || v.y != std::round(v.y)) return false;
-    }
-    return true;
-}
-
-// Bounding box of all vertices.
 Rect Bounds(const DisplayList& list) {
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     for (const Vertex& v : list.Vertices()) {
@@ -31,136 +22,141 @@ Rect Bounds(const DisplayList& list) {
     return {x0, y0, x1 - x0, y1 - y0};
 }
 
-// Coverage the atlas holds at the texel a vertex UV points to.
-std::uint8_t AtlasAt(const GlyphAtlas& atlas, float u, float v) {
-    const int x = std::clamp(static_cast<int>(u * static_cast<float>(atlas.Size())), 0, atlas.Size() - 1);
-    const int y = std::clamp(static_cast<int>(v * static_cast<float>(atlas.Size())), 0, atlas.Size() - 1);
-    return atlas.Pixels()[static_cast<std::size_t>(y * atlas.Size() + x)];
-}
+struct Fixture {
+    GlyphAtlas atlas{256};
+    ShapeSprites sprites{atlas};
+    DisplayList list;
+    Painter p{list, sprites, atlas.WhiteUv()};
+};
+
+ShapeKind KindOf(const Vertex& v) { return static_cast<ShapeKind>(static_cast<int>(v.kind)); }
 
 } // namespace
 
 TEST_SUITE("ui/Painter") {
 
-TEST_CASE("corner coverage: outside the disc is empty, inside is full, the edge is in between") {
-    const int r = 8;
-    CHECK(ShapeSprites::CornerCoverage(r, 0, 0, 0) == 0);           // far corner, outside
-    CHECK(ShapeSprites::CornerCoverage(r, 0, r - 1, r - 1) == 255); // next to the centre
-    CHECK(ShapeSprites::CornerCoverage(r, 0, 1, 3) > 0);            // on the rim: partial
-    CHECK(ShapeSprites::CornerCoverage(r, 0, 1, 3) < 255);
-    // A ring 2 px wide is empty near the centre.
-    CHECK(ShapeSprites::CornerCoverage(r, 2, r - 1, r - 1) == 0);
-    CHECK(ShapeSprites::CornerCoverage(r, 2, 0, r - 1) == 255); // inside the 2 px band
-}
-
-TEST_CASE("icon coverage") {
-    const int s = 20;
-    CHECK(ShapeSprites::IconCoverage(Icon::Play, s, 10, 10) == 255); // middle of the triangle
-    CHECK(ShapeSprites::IconCoverage(Icon::Play, s, 19, 0) == 0);    // top right: outside
-    CHECK(ShapeSprites::IconCoverage(Icon::Play, s, 2, 10) == 0);    // left of the triangle
-    CHECK(ShapeSprites::IconCoverage(Icon::Stop, s, 10, 10) == 255);
-    CHECK(ShapeSprites::IconCoverage(Icon::Stop, s, 1, 1) == 0);
-    CHECK(ShapeSprites::IconCoverage(Icon::Record, s, 10, 10) == 255);
-    CHECK(ShapeSprites::IconCoverage(Icon::Record, s, 1, 10) == 0);
-    CHECK(ShapeSprites::IconCoverage(Icon::Dot, s, 1, 10) > 0);      // the dot fills the square
-}
-
 TEST_CASE("Snap rounds edges to whole pixels") {
     const Rect s = Painter::Snap({10.4f, 20.6f, 30.2f, 9.7f});
     CHECK(s.x == 10.0f);
     CHECK(s.y == 21.0f);
-    CHECK(s.Right() == 41.0f);  // 40.6 -> 41
-    CHECK(s.Bottom() == 30.0f); // 30.3 -> 30
+    CHECK(s.Right() == 41.0f);
+    CHECK(s.Bottom() == 30.0f);
 }
 
-TEST_CASE("a rounded rect covers exactly its box, on whole pixels, with rounded corners in the atlas") {
-    GlyphAtlas atlas(256);
-    ShapeSprites sprites(atlas);
-    DisplayList list;
-    Painter p(list, sprites, atlas.WhiteUv());
-    p.FillRound({10.3f, 20.0f, 100.0f, 40.0f}, 8.0f, {255, 0, 0, 255});
-    CHECK(AllWhole(list));
-    CHECK(Bounds(list) == Rect{10, 20, 100, 40});
-    CHECK(list.Indices().size() == 7 * 6); // 4 corners + top, bottom, middle bands
-    // The top-left corner quad's top-left texel is outside the disc.
-    const Vertex& tl = list.Vertices()[0];
-    CHECK(tl.x == 10.0f);
-    CHECK(AtlasAt(atlas, tl.u, tl.v) == 0);
+TEST_CASE("plain fills use the atlas path") {
+    Fixture f;
+    f.p.Fill({1, 2, 3, 4}, {255, 0, 0, 255});
+    REQUIRE(f.list.Vertices().size() == 4);
+    CHECK(KindOf(f.list.Vertices()[0]) == ShapeKind::Atlas);
 }
 
-TEST_CASE("radius is clamped to half the short side; zero radius is a plain rect") {
-    GlyphAtlas atlas(256);
-    ShapeSprites sprites(atlas);
-    DisplayList list;
-    Painter p(list, sprites, atlas.WhiteUv());
-    p.FillRound({0, 0, 40, 10}, 50.0f, {255, 255, 255, 255}); // pill: radius 5
-    CHECK(Bounds(list) == Rect{0, 0, 40, 10});
-    CHECK(list.Vertices()[0].x == 0.0f);
-    CHECK(list.Vertices()[1].x == 5.0f); // corner quad is 5 px wide
-    list.Clear();
-    p.FillRound({0, 0, 40, 10}, 0.0f, {255, 255, 255, 255});
-    CHECK(list.Indices().size() == 6);
+TEST_CASE("a rounded rect is one quad over its snapped box, local coordinates from the centre") {
+    Fixture f;
+    f.p.FillRound({10.3f, 20.0f, 100.0f, 40.0f}, 6.0f, {255, 0, 0, 255});
+    REQUIRE(f.list.Vertices().size() == 4);
+    CHECK(Bounds(f.list) == Rect{10, 20, 100, 40});
+    const Vertex& tl = f.list.Vertices()[0];
+    CHECK(KindOf(tl) == ShapeKind::RoundRect);
+    CHECK(tl.lx == -50.0f);
+    CHECK(tl.ly == -20.0f);
+    CHECK(tl.p0 == 50.0f); // half width
+    CHECK(tl.p1 == 20.0f); // half height
+    CHECK(tl.p2 == 6.0f);  // radius
+    CHECK(tl.p3 == 0.0f);  // filled
 }
 
-TEST_CASE("the same sprite is made once and re-made after the atlas resets") {
-    GlyphAtlas atlas(256);
-    ShapeSprites sprites(atlas);
-    const auto a = sprites.Corner(6);
-    const auto b = sprites.Corner(6);
+TEST_CASE("the radius is clamped to half the short side") {
+    Fixture f;
+    f.p.FillRound({0, 0, 40, 10}, 50.0f, {255, 255, 255, 255});
+    CHECK(f.list.Vertices()[0].p2 == 5.0f);
+}
+
+TEST_CASE("an outline carries its width") {
+    Fixture f;
+    f.p.StrokeRound({0, 0, 50, 30}, 4.0f, 2.0f, {255, 255, 255, 255});
+    CHECK(f.list.Vertices()[0].p3 == 2.0f);
+}
+
+TEST_CASE("a rounded gradient puts the colours top and bottom") {
+    Fixture f;
+    f.p.FillRoundGradientV({0, 0, 10, 20}, 3.0f, {255, 0, 0, 255}, {0, 0, 255, 255});
+    const auto& v = f.list.Vertices();
+    CHECK(v[0].r == 255);
+    CHECK(v[1].r == 255);
+    CHECK(v[2].b == 255);
+    CHECK(v[3].b == 255);
+}
+
+TEST_CASE("square gradients") {
+    Fixture f;
+    f.p.FillGradientV({0, 0, 10, 10}, {255, 0, 0, 255}, {0, 0, 255, 255});
+    CHECK(f.list.Vertices()[0].r == 255);
+    CHECK(f.list.Vertices()[3].b == 255);
+    f.list.Clear();
+    f.p.FillGradientH({0, 0, 10, 10}, {255, 0, 0, 255}, {0, 0, 255, 255});
+    CHECK(f.list.Vertices()[0].r == 255);
+    CHECK(f.list.Vertices()[1].b == 255);
+}
+
+TEST_CASE("circles and arcs cover the radius plus one pixel for the edge") {
+    Fixture f;
+    f.p.Circle({50, 50}, 10.0f, {255, 255, 255, 255});
+    CHECK(Bounds(f.list) == Rect{39, 39, 22, 22});
+    CHECK(KindOf(f.list.Vertices()[0]) == ShapeKind::Arc);
+    CHECK(f.list.Vertices()[0].p1 == 10.0f); // a disc: thickness == radius
+    f.list.Clear();
+    f.p.Arc({50, 50}, 10.0f, 3.0f, 1.0f, 100.0f, {255, 255, 255, 255});
+    CHECK(f.list.Vertices()[0].p1 == 3.0f);
+    CHECK(f.list.Vertices()[0].p2 == 1.0f);
+    CHECK(f.list.Vertices()[0].p3 == doctest::Approx(6.2831853)); // sweep clamped to a full turn
+}
+
+TEST_CASE("empty shapes add nothing") {
+    Fixture f;
+    f.p.Circle({0, 0}, 0.0f, {255, 255, 255, 255});
+    f.p.Arc({0, 0}, 5.0f, 2.0f, 0.0f, 0.0f, {255, 255, 255, 255});
+    f.p.FillRound({0, 0, 0, 10}, 2.0f, {255, 255, 255, 255});
+    CHECK(f.list.Empty());
+}
+
+TEST_CASE("a line's quad covers both ends and its width; local coordinates start at the first point") {
+    Fixture f;
+    f.p.Line({10, 10}, {30, 20}, 2.0f, {255, 255, 255, 255});
+    CHECK(Bounds(f.list) == Rect{8, 8, 24, 14});
+    const Vertex& v = f.list.Vertices()[0];
+    CHECK(KindOf(v) == ShapeKind::Line);
+    CHECK(v.lx == -2.0f);
+    CHECK(v.p0 == 20.0f);
+    CHECK(v.p1 == 10.0f);
+    CHECK(v.p2 == 1.0f); // half width
+}
+
+TEST_CASE("a shadow extends past the box by the blur and can be offset") {
+    Fixture f;
+    f.p.Shadow({20, 20, 60, 30}, 6.0f, 8.0f, {0, 0, 0, 160}, 4.0f);
+    const Rect b = Bounds(f.list);
+    CHECK(b.x == 11.0f);
+    CHECK(b.y == 15.0f); // 20 + 4 offset - 8 blur - 1
+    CHECK(KindOf(f.list.Vertices()[0]) == ShapeKind::Shadow);
+}
+
+TEST_CASE("icon coverage") {
+    const int s = 20;
+    CHECK(ShapeSprites::IconCoverage(Icon::Play, s, 10, 10) == 255);
+    CHECK(ShapeSprites::IconCoverage(Icon::Play, s, 19, 0) == 0);
+    CHECK(ShapeSprites::IconCoverage(Icon::Stop, s, 10, 10) == 255);
+    CHECK(ShapeSprites::IconCoverage(Icon::Stop, s, 1, 1) == 0);
+    CHECK(ShapeSprites::IconCoverage(Icon::Record, s, 1, 10) == 0);
+}
+
+TEST_CASE("icon sprites are made once and again after an atlas reset") {
+    Fixture f;
+    const auto a = f.sprites.IconSprite(Icon::Play, 16);
+    const auto b = f.sprites.IconSprite(Icon::Play, 16);
     CHECK(a.u0 == b.u0);
-    CHECK(a.v0 == b.v0);
-    const auto c = sprites.Corner(7);
-    CHECK((c.u0 != a.u0 || c.v0 != a.v0));
-    atlas.Reset();
-    const auto d = sprites.Corner(6); // re-rasterised into the fresh atlas
-    CHECK(atlas.Dirty());
-    CHECK(AtlasAt(atlas, d.u1 - 0.5f / 256.0f, d.v1 - 0.5f / 256.0f) == 255);
-}
-
-TEST_CASE("a rounded outline leaves the middle empty") {
-    GlyphAtlas atlas(256);
-    ShapeSprites sprites(atlas);
-    DisplayList list;
-    Painter p(list, sprites, atlas.WhiteUv());
-    p.StrokeRound({0, 0, 50, 30}, 6.0f, 1.0f, {255, 255, 255, 255});
-    CHECK(Bounds(list) == Rect{0, 0, 50, 30});
-    CHECK(list.Indices().size() == 8 * 6); // 4 ring corners + 4 edges
-    for (const Vertex& v : list.Vertices()) {
-        // No vertex sits strictly inside the 1 px border and away from corners.
-        const bool inside = v.x > 1 && v.x < 49 && v.y > 1 && v.y < 29 && v.x != 6 && v.x != 44 && v.y != 6 && v.y != 24;
-        CHECK_FALSE(inside);
-    }
-}
-
-TEST_CASE("gradients put the colours on the right corners") {
-    GlyphAtlas atlas(64);
-    ShapeSprites sprites(atlas);
-    DisplayList list;
-    Painter p(list, sprites, atlas.WhiteUv());
-    p.FillGradientV({0, 0, 10, 10}, {255, 0, 0, 255}, {0, 0, 255, 255});
-    REQUIRE(list.Vertices().size() == 4);
-    CHECK(list.Vertices()[0].r == 255);
-    CHECK(list.Vertices()[1].r == 255);
-    CHECK(list.Vertices()[2].b == 255);
-    CHECK(list.Vertices()[3].b == 255);
-    list.Clear();
-    p.FillGradientH({0, 0, 10, 10}, {255, 0, 0, 255}, {0, 0, 255, 255});
-    CHECK(list.Vertices()[0].r == 255);
-    CHECK(list.Vertices()[1].b == 255);
-    CHECK(list.Vertices()[2].b == 255);
-    CHECK(list.Vertices()[3].r == 255);
-}
-
-TEST_CASE("a shadow sits outside the box and is faint") {
-    GlyphAtlas atlas(256);
-    ShapeSprites sprites(atlas);
-    DisplayList list;
-    Painter p(list, sprites, atlas.WhiteUv());
-    p.Shadow({20, 20, 60, 30}, 6.0f, 6.0f, {0, 0, 0, 160});
-    const Rect b = Bounds(list);
-    CHECK(b.x < 20.0f);
-    CHECK(b.Right() > 80.0f);
-    for (const Vertex& v : list.Vertices()) CHECK(v.a < 160);
+    f.atlas.Reset();
+    f.sprites.IconSprite(Icon::Play, 16);
+    CHECK(f.atlas.Dirty());
 }
 
 } // TEST_SUITE

@@ -1,11 +1,11 @@
 #pragma once
-// Shape drawing on top of DisplayList: rounded rectangles, gradients, soft
-// shadows and a few transport icons. Shapes are antialiased coverage sprites
-// rasterised into the glyph atlas at their exact pixel size (the atlas is
-// sampled nearest, so one sprite texel lands on one screen pixel). Sprites are
-// cached by size and re-made if the atlas is reset.
+// Shape drawing on top of DisplayList. Rounded rects, circles, arcs, lines
+// and shadows are signed-distance shapes evaluated per pixel in the quad
+// shader, so their edges are smooth at any size and scale. Gradients use
+// per-corner colours. Transport icons are small cached atlas sprites.
 //
-// All rectangles are snapped to whole pixels; radii are whole pixels.
+// Coordinates are physical pixels. Plain and rounded rects snap to whole
+// pixels so their straight edges stay crisp.
 
 #include "rgsdaw/ui/DisplayList.h"
 #include "rgsdaw/ui/Geometry.h"
@@ -18,25 +18,16 @@ namespace rgsdaw::ui {
 
 enum class Icon : std::uint8_t { Play, Stop, Record, Dot };
 
+// Icon sprites (transport symbols), antialiased and cached by pixel size in
+// the glyph atlas; re-made if the atlas is reset.
 class ShapeSprites {
 public:
     explicit ShapeSprites(GlyphAtlas& atlas) : atlas_(atlas) {}
-
-    // Quarter disc of radius r px; the disc's centre is the sprite's
-    // bottom-right corner (so it is the top-left corner of a rounded rect).
-    DisplayList::UvRect Corner(int r);
-    // A filled ring quarter: outer radius r, `thickness` px wide.
-    DisplayList::UvRect RingCorner(int r, int thickness);
-    // A square icon `size` px wide.
     DisplayList::UvRect IconSprite(Icon icon, int size);
-    // Coverage of an icon at a pixel centre, for tests. 0..255.
+    // Coverage of an icon at a pixel, 0..255 (for tests).
     static std::uint8_t IconCoverage(Icon icon, int size, int px, int py);
-    static std::uint8_t CornerCoverage(int r, int thickness, int px, int py);
 
 private:
-    DisplayList::UvRect Make(std::uint64_t key, int size, std::uint8_t (*cov)(int, int, int, int), int a, int b);
-    void CheckGeneration();
-
     GlyphAtlas& atlas_;
     std::uint32_t generation_ = 0xffffffffu;
     std::map<std::uint64_t, DisplayList::UvRect> cache_;
@@ -48,14 +39,22 @@ public:
 
     void Fill(const Rect& r, Color c);
     void FillRound(const Rect& r, float radius, Color c);
+    // Rounded rect with a vertical gradient, top to bottom.
+    void FillRoundGradientV(const Rect& r, float radius, Color top, Color bottom);
     // Rounded outline, `thickness` px wide, inside r.
     void StrokeRound(const Rect& r, float radius, float thickness, Color c);
     // Vertical gradient, top to bottom (square corners).
     void FillGradientV(const Rect& r, Color top, Color bottom);
     // Horizontal gradient, left to right (square corners).
     void FillGradientH(const Rect& r, Color left, Color right);
-    // A soft shadow around a rounded rect: `spread` px of fading layers.
-    void Shadow(const Rect& r, float radius, float spread, Color c);
+    void Circle(Point centre, float radius, Color c);
+    // A ring `thickness` px wide inside `radius`. Angles in radians, clockwise
+    // from 3 o'clock on screen; sweep >= 2*pi draws the whole ring.
+    void Arc(Point centre, float radius, float thickness, float startRadians, float sweepRadians, Color c);
+    // A line with round ends, `width` px wide.
+    void Line(Point a, Point b, float width, Color c);
+    // A soft shadow under a rounded rect: blurred over `blur` px, moved down by `offsetY`.
+    void Shadow(const Rect& r, float radius, float blur, Color c, float offsetY = 0.0f);
     void DrawIcon(Icon icon, const Rect& square, Color c);
 
     static Rect Snap(const Rect& r);

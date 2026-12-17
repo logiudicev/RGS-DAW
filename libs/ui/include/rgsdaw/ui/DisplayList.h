@@ -10,12 +10,22 @@
 
 namespace rgsdaw::ui {
 
+// Shape kinds evaluated in the fragment shader (see shaders/quad.frag).
+enum class ShapeKind : std::uint8_t { Atlas = 0, RoundRect = 1, Arc = 2, Line = 3, Shadow = 4 };
+
 struct Vertex {
     float x, y;        // pixels, top-left origin
-    float u, v;        // atlas coordinates, 0..1
+    float u, v;        // atlas coordinates, 0..1 (ShapeKind::Atlas)
     std::uint8_t r, g, b, a;
+    float lx, ly;      // pixel position relative to the shape's origin
+    float p0, p1, p2, p3; // shape parameters
+    float kind;        // ShapeKind as a float
 };
-static_assert(sizeof(Vertex) == 20);
+static_assert(sizeof(Vertex) == 48);
+
+struct ShapeParams {
+    float p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+};
 
 class DisplayList {
 public:
@@ -44,20 +54,36 @@ public:
 
     void AddQuad(const Rect& r, UvRect uv, Color c) {
         const auto base = static_cast<std::uint32_t>(vertices_.size());
-        vertices_.push_back({r.x, r.y, uv.u0, uv.v0, c.r, c.g, c.b, c.a});
-        vertices_.push_back({r.Right(), r.y, uv.u1, uv.v0, c.r, c.g, c.b, c.a});
-        vertices_.push_back({r.Right(), r.Bottom(), uv.u1, uv.v1, c.r, c.g, c.b, c.a});
-        vertices_.push_back({r.x, r.Bottom(), uv.u0, uv.v1, c.r, c.g, c.b, c.a});
+        vertices_.push_back({r.x, r.y, uv.u0, uv.v0, c.r, c.g, c.b, c.a, 0, 0, 0, 0, 0, 0, 0});
+        vertices_.push_back({r.Right(), r.y, uv.u1, uv.v0, c.r, c.g, c.b, c.a, 0, 0, 0, 0, 0, 0, 0});
+        vertices_.push_back({r.Right(), r.Bottom(), uv.u1, uv.v1, c.r, c.g, c.b, c.a, 0, 0, 0, 0, 0, 0, 0});
+        vertices_.push_back({r.x, r.Bottom(), uv.u0, uv.v1, c.r, c.g, c.b, c.a, 0, 0, 0, 0, 0, 0, 0});
         indices_.insert(indices_.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
     }
 
     // Quad with one colour per corner: top-left, top-right, bottom-right, bottom-left.
     void AddQuadColors(const Rect& r, UvRect uv, Color tl, Color tr, Color br, Color bl) {
         const auto base = static_cast<std::uint32_t>(vertices_.size());
-        vertices_.push_back({r.x, r.y, uv.u0, uv.v0, tl.r, tl.g, tl.b, tl.a});
-        vertices_.push_back({r.Right(), r.y, uv.u1, uv.v0, tr.r, tr.g, tr.b, tr.a});
-        vertices_.push_back({r.Right(), r.Bottom(), uv.u1, uv.v1, br.r, br.g, br.b, br.a});
-        vertices_.push_back({r.x, r.Bottom(), uv.u0, uv.v1, bl.r, bl.g, bl.b, bl.a});
+        vertices_.push_back({r.x, r.y, uv.u0, uv.v0, tl.r, tl.g, tl.b, tl.a, 0, 0, 0, 0, 0, 0, 0});
+        vertices_.push_back({r.Right(), r.y, uv.u1, uv.v0, tr.r, tr.g, tr.b, tr.a, 0, 0, 0, 0, 0, 0, 0});
+        vertices_.push_back({r.Right(), r.Bottom(), uv.u1, uv.v1, br.r, br.g, br.b, br.a, 0, 0, 0, 0, 0, 0, 0});
+        vertices_.push_back({r.x, r.Bottom(), uv.u0, uv.v1, bl.r, bl.g, bl.b, bl.a, 0, 0, 0, 0, 0, 0, 0});
+        indices_.insert(indices_.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    }
+
+    // A quad covering `r` whose pixels the shader evaluates as `kind`, with
+    // local coordinates measured from `origin`. Corner colours: top-left,
+    // top-right, bottom-right, bottom-left (equal for a flat colour).
+    void AddShape(const Rect& r, Point origin, ShapeKind kind, ShapeParams p, Color tl, Color tr, Color br, Color bl) {
+        const auto base = static_cast<std::uint32_t>(vertices_.size());
+        const float k = static_cast<float>(kind);
+        auto v = [&](float x, float y, Color c) {
+            vertices_.push_back({x, y, 0, 0, c.r, c.g, c.b, c.a, x - origin.x, y - origin.y, p.p0, p.p1, p.p2, p.p3, k});
+        };
+        v(r.x, r.y, tl);
+        v(r.Right(), r.y, tr);
+        v(r.Right(), r.Bottom(), br);
+        v(r.x, r.Bottom(), bl);
         indices_.insert(indices_.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
     }
 
