@@ -23,6 +23,7 @@
 #include "rgsdaw/audio/TakeStream.h"
 #include "rgsdaw/audio/Recorder.h"
 #include "rgsdaw/dsp/Effect.h"
+#include "rgsdaw/dsp/Sampler.h"
 #include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/NoteSelection.h"
 #include "rgsdaw/model/Controller.h"
@@ -188,9 +189,55 @@ private:
     std::shared_ptr<dsp::Effect> EffectFor(std::uint32_t slotId) const;
     std::vector<std::shared_ptr<audio::InsertProcessor>> BuildInsertChain(const std::vector<model::InsertSlot>& slots) const;
 
-    // The effect editor: a floating window for one built-in effect slot.
+    // Sampler channels: one sampler per channel, made again when its sample
+    // changes; samples loaded once per file (with their waveform).
+    struct LoadedSample {
+        std::shared_ptr<audio::Clip> clip; // null: missing or unreadable (error says why)
+        double rate = 48000.0;
+        std::string error;
+        std::vector<std::pair<float, float>> peaks; // min/max in 1024 buckets
+    };
+    struct SamplerEntry {
+        std::string path; // the resolved file it plays
+        std::shared_ptr<dsp::Sampler> sampler;
+    };
+    std::map<std::uint32_t, SamplerEntry> samplers_; // by track id
+    std::map<std::string, LoadedSample> sampleCache_; // by absolute path
+    double samplersRate_ = 0.0;
+    std::shared_ptr<dsp::Sampler> previewSampler_; // the browser's preview
+    // The browser's Samples section: the song's own samples, then the library's
+    // (file, and where it's from); read from disk only when it may have changed.
+    std::vector<std::pair<std::filesystem::path, std::string>> sampleList_;
+    bool sampleListStale_ = true;
+    const std::vector<std::pair<std::filesystem::path, std::string>>& SampleList();
+    void SyncSamplers();
+    std::shared_ptr<dsp::Sampler> SamplerFor(std::uint32_t trackId) const;
+    const LoadedSample& LoadSample(const std::filesystem::path& file);
+    std::filesystem::path ResolveSample(const std::string& sample) const;
+    std::filesystem::path SampleLibraryDir() const;
+    // Copies a sample into the song's samples/ folder (unless it's already in
+    // the song) and returns the path the song stores.
+    std::string AdoptSample(const std::filesystem::path& file);
+    void AddSampleChannel(const std::filesystem::path& file);
+    void PreviewSample(const std::filesystem::path& file);
+    void OpenSamplerEditor(std::uint32_t trackId);
+    void SetSamplerParam(const std::string& paramId, float value, bool merge);
+    void DrawSamplerEditor(ui::Painter& p);
+
+    // A knob (or a button, for toggles and short choices) for one described
+    // parameter: drag, Shift-drag fine, wheel, double-click for the default.
+    // `get` reads its value now; `set` changes it (merge: part of one gesture).
+    using ParamGetter = std::function<float(const std::string& paramId, float fallback)>;
+    using ParamSetter = std::function<void(const std::string& paramId, float value, bool merge)>;
+    void DrawParamKnob(ui::Painter& p, const dsp::ParamInfo& info, ui::WidgetId wid, ui::Point centre, float radius, ui::Color color,
+                       const char* name, const ParamGetter& get, const ParamSetter& set);
+
+    // The effect editor: a floating window for one built-in effect slot, or
+    // (sampler) for a channel's sampler.
     struct EffectEditorState {
         bool open = false;
+        bool sampler = false;   // a channel's sampler, not an insert slot
+        std::uint32_t trackId = 0; // for the sampler
         model::InsertOwner owner;
         std::uint32_t slotId = 0;
         float offsetX = 0.0f, offsetY = 0.0f, dragFromX = 0.0f, dragFromY = 0.0f;
@@ -319,7 +366,7 @@ private:
     MainLayout layout_;
     bool songMode_ = false;
     // Browser
-    std::array<bool, 5> browserOpen_{true, true, true, true, true}; // projects, patterns, takes, instruments, effects
+    std::array<bool, 6> browserOpen_{true, true, true, true, true, true}; // projects, patterns, takes, instruments, effects, samples
     float browserScroll_ = 0.0f;
     std::vector<std::filesystem::path> projectList_;
     bool projectListStale_ = true;

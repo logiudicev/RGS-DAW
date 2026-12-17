@@ -188,6 +188,9 @@ struct RenderGraph {
     double sampleRate = 48000.0;
     float masterGain = 1.0f;             // linear, applied after the track mix (ramped)
     std::vector<std::shared_ptr<InsertProcessor>> masterInserts; // on the mix, before the master volume
+    // Previews (the browser's sample preview): rendered every block, with no
+    // notes, straight into the mix before Master's inserts.
+    std::vector<std::shared_ptr<InstrumentProcessor>> auditions;
     std::uint32_t maxBlockFrames = 1024; // scratch size; longer device blocks are split
     // Transport for a sequenced song (frames). Play starts at startFrame; with
     // loop on, playback wraps from loopEnd to loopStart; otherwise it stops at

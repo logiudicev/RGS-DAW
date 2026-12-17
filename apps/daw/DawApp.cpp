@@ -162,6 +162,7 @@ void DawApp::StartUntitledProject() {
     const std::time_t now = std::time(nullptr);
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
     projectDir_ = model::DefaultProjectsRoot() / (std::string("Untitled-") + stamp);
+    sampleListStale_ = true;
     projectNamed_ = false;
 }
 
@@ -187,6 +188,7 @@ bool DawApp::SaveTo(const std::filesystem::path& folder, const std::string& name
             }
         }
         projectDir_ = folder;
+        sampleListStale_ = true;
         takeStreams_.clear();
     }
     undo_.SetProjectName(name);
@@ -234,6 +236,7 @@ void DawApp::LoadFrom(const std::filesystem::path& folder) {
     undo_ = model::UndoStack(*loaded.project);
     savedProject_ = *loaded.project;
     projectDir_ = folder;
+    sampleListStale_ = true;
     projectNamed_ = true;
     takeStreams_.clear();
     waveforms_.clear();
@@ -585,12 +588,6 @@ DawApp::SlotState DawApp::PluginSlotState(std::uint64_t key) const {
     return SlotState::None;
 }
 
-void DawApp::OpenInstrumentEditor(std::uint32_t trackId) { OpenPluginSlotEditor(InstrumentKey(trackId)); }
-void DawApp::ReloadInstrument(std::uint32_t trackId) { ReloadPluginSlot(InstrumentKey(trackId)); }
-bool DawApp::InstrumentNeedsReload(std::uint32_t trackId) const {
-    const SlotState st = PluginSlotState(InstrumentKey(trackId));
-    return st == SlotState::Crashed || st == SlotState::Failed;
-}
 
 void DawApp::LaunchPlugin(std::uint64_t key, const model::PluginRef& ref) {
     plugins::LaunchInfo info{pluginHosts_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048};
@@ -639,9 +636,6 @@ void DawApp::ChooseInsert(model::InsertOwner owner) {
 }
 void DawApp::ChooseInstrument(std::uint32_t) {}
 void DawApp::ChooseInstrumentForNewChannel() {}
-void DawApp::OpenInstrumentEditor(std::uint32_t) {}
-void DawApp::ReloadInstrument(std::uint32_t) {}
-bool DawApp::InstrumentNeedsReload(std::uint32_t) const { return false; }
 void DawApp::OpenPluginSlotEditor(std::uint64_t) {}
 void DawApp::ReloadPluginSlot(std::uint64_t) {}
 DawApp::SlotState DawApp::PluginSlotState(std::uint64_t) const { return SlotState::None; }
@@ -650,6 +644,39 @@ bool DawApp::CanChoosePlugin() const { return false; }
 void DawApp::SyncPlugins() {}
 
 #endif
+
+// The channel's instrument window: the sampler's, or the plugin's.
+void DawApp::OpenInstrumentEditor(std::uint32_t trackId) {
+    const model::Track* t = undo_.Document().FindTrack(trackId);
+    if (t != nullptr && t->sampler) {
+        OpenSamplerEditor(trackId);
+        return;
+    }
+    OpenPluginSlotEditor(InstrumentKey(trackId));
+}
+
+// A sampler reloads its sample from disk (it may have been missing); a plugin restarts.
+void DawApp::ReloadInstrument(std::uint32_t trackId) {
+    const model::Track* t = undo_.Document().FindTrack(trackId);
+    if (t != nullptr && t->sampler) {
+        sampleCache_.erase(ResolveSample(t->sampler->sample).string());
+        samplers_.erase(trackId);
+        PushGraph();
+        DamageAll();
+        return;
+    }
+    ReloadPluginSlot(InstrumentKey(trackId));
+}
+
+bool DawApp::InstrumentNeedsReload(std::uint32_t trackId) const {
+    const model::Track* t = undo_.Document().FindTrack(trackId);
+    if (t != nullptr && t->sampler) {
+        const auto sampler = SamplerFor(trackId);
+        return sampler && sampler->Sample() == nullptr;
+    }
+    const SlotState st = PluginSlotState(InstrumentKey(trackId));
+    return st == SlotState::Crashed || st == SlotState::Failed;
+}
 
 // --- Setup -------------------------------------------------------------------
 
@@ -746,6 +773,7 @@ void DawApp::SyncWithDocument() {
 
 void DawApp::PushGraph() {
     SyncEffects();
+    SyncSamplers();
     auto graph = std::make_unique<audio::RenderGraph>();
     graph->sampleRate = device_ ? device_->SampleRate() : 48000.0;
     graph->maxBlockFrames = 2048;
@@ -766,6 +794,7 @@ void DawApp::PushGraph() {
         node.pan = track.pan;
         node.muted = track.muted;
         node.inserts = BuildInsertChain(track.inserts);
+        if (auto sampler = SamplerFor(track.id)) node.instrument = std::move(sampler);
 #if RGSDAW_HAVE_PLUGINS
         if (auto it = pluginSlots_.find(InstrumentKey(track.id)); it != pluginSlots_.end()) {
             node.instrument = it->second.remote;
@@ -797,6 +826,7 @@ void DawApp::PushGraph() {
         graph->buses.push_back(std::move(bus));
     }
     graph->masterInserts = BuildInsertChain(doc.masterInserts);
+    if (previewSampler_) graph->auditions.push_back(previewSampler_);
     for (audio::TrackNode& node : graph->tracks) {
         const model::Track* t = doc.FindTrack(node.id);
         if (t == nullptr) continue;
@@ -1443,7 +1473,7 @@ int DawApp::Run() {
                                  std::any_of(trackPeaks_.begin(), trackPeaks_.end(), [](const ui::PeakHold& h) { return h.Value() > 0.0f; });
         const bool animating = engine_.IsPlaying() || meterLeft_ > 0.0f || meterRight_ > 0.0f || inputsShown ||
                                tracksShown || masterPeakL_.Value() > 0.0f || masterPeakR_.Value() > 0.0f ||
-                               InputMetersActive() || effectMetersLive_;
+                               InputMetersActive() || effectMetersLive_ || (previewSampler_ && previewSampler_->Busy());
         if (damage_.Empty()) {
             SDL_Event event;
             const bool got = animating

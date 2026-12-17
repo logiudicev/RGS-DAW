@@ -20,7 +20,7 @@
 
 namespace rgsdaw::dsp {
 
-enum class ParamUnit : std::uint8_t { None, Db, Hz, Ms, Ratio, Percent, Choice, Toggle };
+enum class ParamUnit : std::uint8_t { None, Db, Hz, Ms, Ratio, Percent, Choice, Toggle, Note, Semitones };
 
 struct ParamInfo {
     const char* id;    // stored in the song file; never renamed
@@ -35,9 +35,12 @@ struct ParamInfo {
 
 inline constexpr std::size_t kMaxEffectParams = 48;
 
-class Effect : public audio::InsertProcessor {
+// Described parameters held in atomics: what our effects and the sampler
+// share, so the editor draws knobs for any of them and the song file stores
+// them by id.
+class ParamSet {
 public:
-    ~Effect() override = default;
+    virtual ~ParamSet() = default;
 
     virtual const char* TypeId() const noexcept = 0; // "eq", "compressor", ... (song file)
     virtual const char* Name() const noexcept = 0;   // "EQ", "Compressor"
@@ -48,6 +51,19 @@ public:
     float GetParam(std::size_t index) const noexcept;
     double ParamD(std::size_t index) const noexcept { return static_cast<double>(GetParam(index)); }
     int FindParam(std::string_view id) const noexcept; // -1 if none
+
+protected:
+    // Call from the constructor once Params() is valid.
+    void InitParams() noexcept;
+
+private:
+    std::array<std::atomic<float>, kMaxEffectParams> params_{};
+};
+
+class Effect : public audio::InsertProcessor, public ParamSet {
+public:
+    ~Effect() override = default;
+
     void SetBypass(bool bypass) noexcept { bypass_.store(bypass, std::memory_order_relaxed); }
     bool Bypassed() const noexcept { return bypass_.load(std::memory_order_relaxed); }
     // Meter values the editor shows (a compressor's gain reduction in dB, ...):
@@ -73,14 +89,11 @@ public:
     void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING final;
 
 protected:
-    // Call from the constructor once Params() is valid.
-    void InitParams() noexcept;
     virtual void OnPrepare(double sampleRate, std::uint32_t maxFrames) = 0;
     virtual void ProcessBlock(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING = 0;
     double SampleRate() const noexcept { return sampleRate_; }
 
 private:
-    std::array<std::atomic<float>, kMaxEffectParams> params_{};
     std::atomic<bool> bypass_{false};
     std::atomic<std::uint32_t> processed_{0};
     std::atomic<double> tempo_{120.0};

@@ -31,7 +31,8 @@ add_executable(rgs-daw
     Playlist.cpp
     PianoRoll.cpp
     Mixer.cpp
-    Inserts.cpp)
+    Inserts.cpp
+    Samplers.cpp)
 
 target_link_libraries(rgs-daw PRIVATE rgsdaw::core rgsdaw::ui rgsdaw::audio rgsdaw::dsp rgsdaw::model rgsdaw::daw_layout rgsdaw::daw_skin rgsdaw::daw_song)
 rgsdaw_set_warnings(rgs-daw)

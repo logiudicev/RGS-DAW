@@ -156,6 +156,13 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
                     tip = track.instrument->name + "  -  plugins aren't available in this build";
                     break;
                 }
+            } else if (track.sampler) {
+                const auto sampler = SamplerFor(id);
+                const bool missing = sampler && sampler->Sample() == nullptr;
+                control = missing ? "channel.instrument_reload" : "channel.instrument_window";
+                dot = missing ? theme::Sk().danger : theme::Sk().good;
+                tip = missing ? track.sampler->sample + " is missing  -  double-click to look again (Shift+R)"
+                              : track.SourceLabel() + "  -  double-click for the sampler (Shift+E)";
             }
             Interact(nid, nb, [this, id, control](const ui::PointerEvent& e) {
                 if (e.kind == ui::PointerEventKind::Click) controller_.Select(id);
@@ -166,7 +173,7 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
                                                                     : (cs == ui::ControlState::Hover ? theme::Sk().faceHover : theme::Sk().face));
             p.FillRound({nb.x, nb.y, std::round(4 * s), nb.h}, 2 * s, track.muted ? theme::WithAlpha(color, 90) : color);
             float textRight = nb.Right() - std::round(6 * s);
-            if (track.instrument) {
+            if (track.HasInstrument()) {
                 // Instrument status: a small dot at the right end of the button.
                 const float r = std::round(3 * s);
                 p.FillRound({textRight - 2 * r, nb.y + nb.h * 0.5f - r, 2 * r, 2 * r}, r, dot);

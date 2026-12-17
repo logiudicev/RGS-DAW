@@ -33,7 +33,14 @@ int Project::IndexOf(std::uint32_t id) const noexcept {
 }
 
 std::string Track::SourceLabel() const {
-    if (HasInstrument()) return instrument->name;
+    if (instrument) return instrument->name;
+    if (sampler) {
+        // The file's name without folders or extension: "kick" for samples/kick.wav.
+        std::string file = sampler->sample;
+        if (const auto slash = file.find_last_of("/\\"); slash != std::string::npos) file = file.substr(slash + 1);
+        if (const auto dot = file.rfind('.'); dot != std::string::npos && dot > 0) file = file.substr(0, dot);
+        return file.empty() ? std::string("Sampler") : file;
+    }
     if (source == TrackSource::TestTone) {
         char text[48];
         std::snprintf(text, sizeof(text), "Test tone %.0f Hz", static_cast<double>(toneHz));
@@ -238,18 +245,49 @@ std::unique_ptr<Edit> MakeRenameTrack(const Project& project, std::uint32_t trac
 
 std::unique_ptr<Edit> MakeSetInstrument(const Project& project, std::uint32_t trackId, std::optional<PluginRef> instrument) {
     const Track* t = project.FindTrack(trackId);
-    if (t == nullptr || t->instrument == instrument) return nullptr;
+    if (t == nullptr) return nullptr;
+    if (!instrument && t->sampler) return MakeSetSampler(project, trackId, std::nullopt); // removing: whichever it has
+    if (t->instrument == instrument) return nullptr;
     Project after = project;
     Track* a = after.FindTrack(trackId);
     a->instrument = instrument;
     if (instrument) {
-        // The instrument makes the channel's sound: it no longer records or monitors an input.
+        // The instrument makes the channel's sound: it no longer records or
+        // monitors an input, and replaces a sampler.
         a->armed = false;
         a->monitoring = false;
+        a->sampler.reset();
     }
     const std::string name = instrument ? "Play " + t->name + " with " + instrument->name
                                         : "Remove " + t->instrument->name + " from " + t->name;
     return MakeSnapshotEdit(project, std::move(after), name);
+}
+
+std::unique_ptr<Edit> MakeSetSampler(const Project& project, std::uint32_t trackId, std::optional<SamplerSettings> sampler) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || t->sampler == sampler) return nullptr;
+    if (sampler && sampler->sample.empty()) return nullptr;
+    Project after = project;
+    Track* a = after.FindTrack(trackId);
+    a->sampler = sampler;
+    if (sampler) {
+        a->armed = false;
+        a->monitoring = false;
+        a->instrument.reset();
+    }
+    Track shown = *a;
+    const std::string name = sampler ? "Play " + t->name + " with " + shown.SourceLabel() : "Remove " + t->SourceLabel() + " from " + t->name;
+    return MakeSnapshotEdit(project, std::move(after), name);
+}
+
+std::unique_ptr<Edit> MakeSetSamplerParam(const Project& project, std::uint32_t trackId, const std::string& paramId, float value,
+                                          const std::string& label, std::string mergeKey) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || !t->sampler) return nullptr;
+    Project after = project;
+    after.FindTrack(trackId)->sampler->SetParam(paramId, value);
+    if (after == project) return nullptr;
+    return MakeSnapshotEdit(project, std::move(after), "Set " + t->name + " " + label, std::move(mergeKey));
 }
 
 std::unique_ptr<Edit> MakeSetPan(const Project& project, std::uint32_t trackId, float pan) {

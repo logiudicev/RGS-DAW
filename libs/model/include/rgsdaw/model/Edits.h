@@ -45,8 +45,14 @@ std::unique_ptr<Edit> MakeSetInsertBypass(const Project& project, InsertOwner ow
 std::unique_ptr<Edit> MakeSetInsertParam(const Project& project, InsertOwner owner, std::uint32_t slotId,
                                          const std::string& paramId, float value, const std::string& label,
                                          std::string mergeKey = {});
-// The channel's instrument (none: the built-in voice or the input again). Setting one disarms the channel.
+// The channel's instrument (none: the built-in voice or the input again). Setting one disarms the channel
+// and replaces a sampler; none removes whichever the channel has.
 std::unique_ptr<Edit> MakeSetInstrument(const Project& project, std::uint32_t trackId, std::optional<PluginRef> instrument);
+// The channel's sampler (it replaces a plugin instrument), and one of its parameters
+// (label like "Attack"; knob drags pass one mergeKey per gesture).
+std::unique_ptr<Edit> MakeSetSampler(const Project& project, std::uint32_t trackId, std::optional<SamplerSettings> sampler);
+std::unique_ptr<Edit> MakeSetSamplerParam(const Project& project, std::uint32_t trackId, const std::string& paramId, float value,
+                                          const std::string& label, std::string mergeKey = {});
 // Pan is clamped to -1..+1; quick runs of pan nudges merge into one undo step.
 std::unique_ptr<Edit> MakeSetPan(const Project& project, std::uint32_t trackId, float pan);
 // Source: test tone, mono input (channel 0 or 1), or stereo input (1+2).

@@ -80,6 +80,17 @@ inline constexpr std::uint32_t kMasterBus = 0;
 inline constexpr std::size_t kMaxBuses = 64;
 inline constexpr std::size_t kMaxSendsPerTrack = 8;
 
+// A channel's built-in sampler: the WAV it plays and its settings.
+struct SamplerSettings {
+    // Inside the song folder ("samples/kick.wav", the usual case) or an
+    // absolute path (a library sample in a song not saved yet).
+    std::string sample;
+    std::vector<std::pair<std::string, float>> params; // by id; one not listed has its default
+    bool operator==(const SamplerSettings&) const = default;
+    float Param(std::string_view paramId, float fallback) const;
+    void SetParam(const std::string& paramId, float value);
+};
+
 struct Track {
     std::uint32_t id = 0;
     std::string name;
@@ -95,14 +106,16 @@ struct Track {
     std::optional<std::string> take; // recorded WAV file, played when not armed
     std::vector<InsertSlot> inserts;     // the Mixer insert chain: effects on the channel's sound
     std::optional<PluginRef> instrument; // makes the channel's sound from its steps and notes
+    std::optional<SamplerSettings> sampler; // or this does (never both)
     std::uint8_t color = 0;         // index into the UI's channel palette
     std::uint32_t outputBus = kMasterBus; // where the channel's fader output goes
     std::vector<Send> sends;
     bool operator==(const Track&) const = default;
 
-    // "Mono in 1", "Stereo in 1+2", "Test tone 220 Hz", or the instrument's name
+    // "Mono in 1", "Stereo in 1+2", "Test tone 220 Hz", the instrument's name or the sample's
     std::string SourceLabel() const;
-    bool HasInstrument() const { return instrument.has_value(); }
+    // Something makes the channel's sound from notes: a plugin or the sampler.
+    bool HasInstrument() const { return instrument.has_value() || sampler.has_value(); }
     // Steps and notes make sound: the built-in voice or an instrument.
     bool PlaysNotes() const { return source == TrackSource::TestTone || HasInstrument(); }
 };

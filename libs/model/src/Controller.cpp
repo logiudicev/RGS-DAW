@@ -74,7 +74,14 @@ void Controller::AddTrack() { AddTrackWith(std::nullopt); }
 
 void Controller::AddInstrumentChannel(const PluginRef& instrument) { AddTrackWith(instrument); }
 
-void Controller::AddTrackWith(const std::optional<PluginRef>& instrument) {
+void Controller::AddSamplerChannel(const std::string& sample) {
+    if (sample.empty()) return;
+    SamplerSettings settings;
+    settings.sample = sample;
+    AddTrackWith(std::nullopt, settings);
+}
+
+void Controller::AddTrackWith(const std::optional<PluginRef>& instrument, const std::optional<SamplerSettings>& sampler) {
     const Project& p = undo_.Document();
     Track track;
     track.id = p.nextTrackId;
@@ -82,12 +89,14 @@ void Controller::AddTrackWith(const std::optional<PluginRef>& instrument) {
     track.toneHz = kTones[(track.id - 1) % (sizeof(kTones) / sizeof(kTones[0]))];
     track.gainDb = -6.0f;
     track.color = static_cast<std::uint8_t>((track.id - 1) % 8);
-    if (instrument) {
-        track.instrument = instrument;
+    track.instrument = instrument;
+    track.sampler = sampler;
+    if (track.HasInstrument()) {
         // "Synth", then "Synth 2", ... so channels stay tellable apart.
-        std::string name = instrument->name;
+        const std::string base = track.SourceLabel();
+        std::string name = base;
         for (int n = 2; std::any_of(p.tracks.begin(), p.tracks.end(), [&](const Track& t) { return t.name == name; }); ++n) {
-            name = instrument->name + " " + std::to_string(n);
+            name = base + " " + std::to_string(n);
         }
         track.name = name;
     }
@@ -272,7 +281,7 @@ void Controller::RegisterAll() {
     }});
 
     // The channel's instrument (FL Studio calls it the channel's generator: G).
-    auto hasInstrument = [this] { const Track* t = Selected(); return t != nullptr && t->instrument.has_value(); };
+    auto hasInstrument = [this] { const Track* t = Selected(); return t != nullptr && t->HasInstrument(); };
     commands_.Add({"instrument.choose", "Choose channel instrument", {{Letter('g'), kModNone}}, false,
                    [this, hasTrack] { return hasTrack() && services_.CanChoosePlugin(); },
                    [this] { if (selected_) services_.ChooseInstrument(*selected_); }});

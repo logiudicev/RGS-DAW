@@ -6,6 +6,7 @@
 
 #include "DawApp.h"
 #include "DrawUtil.h"
+#include "ParamFormat.h"
 #include "Theme.h"
 #include "WidgetIds.h"
 
@@ -45,67 +46,6 @@ const char* EffectName(std::string_view typeId) {
         if (typeId == t.id) return t.name;
     }
     return nullptr;
-}
-
-// Knob position 0..1 for a parameter value, and back.
-float ToNorm(const dsp::ParamInfo& p, float v) {
-    if (p.max <= p.min) return 0.0f;
-    if (p.logScale && p.min > 0.0f) return std::clamp(std::log(v / p.min) / std::log(p.max / p.min), 0.0f, 1.0f);
-    return std::clamp((v - p.min) / (p.max - p.min), 0.0f, 1.0f);
-}
-float FromNorm(const dsp::ParamInfo& p, float n) {
-    n = std::clamp(n, 0.0f, 1.0f);
-    if (p.logScale && p.min > 0.0f) return p.min * std::pow(p.max / p.min, n);
-    return p.min + n * (p.max - p.min);
-}
-
-// Rounds a dragged value to what the knob's text can show, so the file
-// stores 1.2 kHz rather than 1203.774 Hz.
-float SnapParam(const dsp::ParamInfo& p, float v) {
-    auto sig3 = [](float x) {
-        if (x <= 0.0f) return x;
-        const float mag = std::pow(10.0f, std::floor(std::log10(x)) - 2.0f);
-        return std::round(x / mag) * mag;
-    };
-    switch (p.unit) {
-    case dsp::ParamUnit::Hz: return std::clamp(sig3(v), p.min, p.max);
-    case dsp::ParamUnit::Db: return std::clamp(std::round(v * 10.0f) / 10.0f, p.min, p.max);
-    case dsp::ParamUnit::Ms: return std::clamp(v < 10.0f ? std::round(v * 10.0f) / 10.0f : sig3(v), p.min, p.max);
-    case dsp::ParamUnit::Ratio: return std::clamp(v < 10.0f ? std::round(v * 10.0f) / 10.0f : std::round(v), p.min, p.max);
-    case dsp::ParamUnit::Percent: return std::clamp(std::round(v), p.min, p.max);
-    case dsp::ParamUnit::Choice:
-    case dsp::ParamUnit::Toggle: return std::clamp(std::round(v), p.min, p.max);
-    case dsp::ParamUnit::None: return std::clamp(std::round(v * 100.0f) / 100.0f, p.min, p.max);
-    }
-    return v;
-}
-
-std::string HzText(float hz) {
-    char buf[32];
-    if (hz >= 1000.0f) std::snprintf(buf, sizeof buf, hz >= 10000.0f ? "%.1f kHz" : "%.2f kHz", static_cast<double>(hz / 1000.0f));
-    else std::snprintf(buf, sizeof buf, "%.0f Hz", static_cast<double>(hz));
-    return buf;
-}
-
-std::string ParamText(const dsp::ParamInfo& p, float v) {
-    char buf[48];
-    switch (p.unit) {
-    case dsp::ParamUnit::Hz: return HzText(v);
-    case dsp::ParamUnit::Db: std::snprintf(buf, sizeof buf, "%+.1f dB", static_cast<double>(v)); break;
-    case dsp::ParamUnit::Ms:
-        if (v >= 1000.0f) std::snprintf(buf, sizeof buf, "%.2f s", static_cast<double>(v / 1000.0f));
-        else std::snprintf(buf, sizeof buf, v < 10.0f ? "%.1f ms" : "%.0f ms", static_cast<double>(v));
-        break;
-    case dsp::ParamUnit::Ratio: std::snprintf(buf, sizeof buf, v < 10.0f ? "%.1f:1" : "%.0f:1", static_cast<double>(v)); break;
-    case dsp::ParamUnit::Percent: std::snprintf(buf, sizeof buf, "%.0f%%", static_cast<double>(v)); break;
-    case dsp::ParamUnit::Choice: {
-        const int i = static_cast<int>(std::lround(v - p.min));
-        return p.choices != nullptr ? p.choices[std::max(0, i)] : std::to_string(i);
-    }
-    case dsp::ParamUnit::Toggle: return v >= 0.5f ? "On" : "Off";
-    case dsp::ParamUnit::None: std::snprintf(buf, sizeof buf, "%.2f", static_cast<double>(v)); break;
-    }
-    return buf;
 }
 
 const char* const kBandNames[dsp::Eq::kBands] = {"Low cut", "Low shelf", "Low mid", "Mid", "High mid", "High shelf", "High cut"};
@@ -211,11 +151,12 @@ void DawApp::OpenInsertEditor(model::InsertOwner owner, std::uint32_t slotId) {
         OpenPluginSlotEditor(InsertKey(slotId));
         return;
     }
-    if (!(effectEditor_.open && effectEditor_.slotId == slotId)) {
+    if (!(effectEditor_.open && !effectEditor_.sampler && effectEditor_.slotId == slotId)) {
         effectEditor_.dragParam.clear();
         effectEditor_.dragBand = -1;
     }
     effectEditor_.open = true;
+    effectEditor_.sampler = false;
     effectEditor_.owner = owner;
     effectEditor_.slotId = slotId;
     DamageAll();
@@ -255,6 +196,15 @@ void DawApp::SetEffectParam(const std::string& paramId, float value, bool merge)
 
 bool DawApp::UpdateEffectMeters() {
     if (!effectEditor_.open) return false;
+    if (effectEditor_.sampler) {
+        // The sampler window's playhead moves while voices play.
+        auto sampler = SamplerFor(effectEditor_.trackId);
+        const bool playing = sampler && sampler->ActiveVoices() > 0;
+        const float ph = sampler ? sampler->Playhead() : -1.0f;
+        if (playing || ph != effectEditor_.meter1) DamageAll();
+        effectEditor_.meter1 = ph;
+        return playing;
+    }
     auto fx = EffectFor(effectEditor_.slotId);
     if (!fx || !fx->HasMeters()) return false;
     // Nothing went through it since last time: show it idle, stop redrawing.
@@ -423,7 +373,7 @@ void DawApp::InsertMenu(model::InsertOwner owner, std::uint32_t slotId) {
         items.push_back({"Reload", "R", [this, owner, slotId] { ReloadInsert(owner, slotId); }});
     }
     items.push_back({"Remove " + label, "Shift+P", [this, owner, slotId, label] {
-                         if (effectEditor_.open && effectEditor_.slotId == slotId) CloseEffectEditor();
+                         if (effectEditor_.open && !effectEditor_.sampler && effectEditor_.slotId == slotId) CloseEffectEditor();
                          undo_.Do(model::MakeRemoveInsert(undo_.Document(), owner, slotId, label));
                      }});
     picker_.Open(label + " on " + doc.OwnerName(owner), std::move(items));
@@ -434,8 +384,75 @@ void DawApp::InsertMenu(model::InsertOwner owner, std::uint32_t slotId) {
 
 // --- The effect editor -----------------------------------------------------------
 
+void DawApp::DrawParamKnob(ui::Painter& p, const dsp::ParamInfo& info, ui::WidgetId wid, ui::Point c, float r, ui::Color color,
+                           const char* name, const ParamGetter& get, const ParamSetter& set) {
+    const float s = scale_;
+    const std::string paramId = info.id;
+    const float v = get(paramId, info.def);
+    const std::string label = name != nullptr ? std::string(name) : std::string(info.name);
+    // Toggles and two-way choices are a button that steps through; longer
+    // choices (the delay's 13 divisions) are a stepped knob.
+    const bool button = info.unit == dsp::ParamUnit::Toggle || (info.unit == dsp::ParamUnit::Choice && info.max - info.min < 2.5f);
+    if (button) {
+        const ui::Rect btn{c.x - r * 1.9f, c.y - std::round(11 * s), r * 3.8f, std::round(22 * s)};
+        Interact(wid, btn, [paramId, v, info, set](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click || e.kind == ui::PointerEventKind::DoubleClick) {
+                set(paramId, v + 1.0f > info.max ? info.min : v + 1.0f, false);
+            }
+        });
+        const ui::ControlState cs = pointer_.StateOf(wid);
+        const bool on = info.unit == dsp::ParamUnit::Toggle && v >= 0.5f;
+        ui::Color bg = cs == ui::ControlState::Hover ? theme::Sk().faceHover : theme::Sk().face;
+        if (on) bg = cs == ui::ControlState::Hover ? Brighten(Darken(color, 0.35f), 0.1f) : Darken(color, 0.35f);
+        p.FillRound(btn, 5 * s, bg);
+        const std::string t = ParamText(info, v);
+        smallBold_->Draw(list_, {std::round(btn.x + (btn.w - smallBold_->Measure(t)) * 0.5f), CentredY(btn, *smallBold_)}, t, theme::Sk().text);
+        const float nw = small_->Measure(label);
+        small_->Draw(list_, {std::round(c.x - nw * 0.5f), btn.y - small_->LineHeight() - std::round(2 * s)}, label, theme::Sk().textDim);
+        return;
+    }
+    const bool bipolar = info.min < 0.0f && info.max > 0.0f && (info.unit == dsp::ParamUnit::Db || info.unit == dsp::ParamUnit::Semitones);
+    const std::string tip = label + "  " + ParamText(info, v) + "  -  drag (Shift: fine), double-click: default";
+    DrawLabelledKnob(p, wid, c, r, ToNorm(info, v), bipolar, color, tip, [this, paramId, info, get, set](const ui::PointerEvent& e) {
+        switch (e.kind) {
+        case ui::PointerEventKind::DragStart:
+            undo_.BreakMerge();
+            effectEditor_.dragParam = paramId;
+            effectEditor_.dragFrom = ToNorm(info, get(paramId, info.def));
+            break;
+        case ui::PointerEventKind::Drag: {
+            const float n = ui::KnobDragValue(effectEditor_.dragFrom, e.dy, std::round(180 * scale_), (e.mods & model::kModShift) != 0);
+            set(paramId, SnapParam(info, FromNorm(info, n)), true);
+            break;
+        }
+        case ui::PointerEventKind::DragEnd: effectEditor_.dragParam.clear(); break;
+        case ui::PointerEventKind::DoubleClick: set(paramId, info.def, false); break;
+        case ui::PointerEventKind::Wheel: {
+            effectEditor_.dragParam = paramId;
+            // Stepped values (notes, choices) move one step a notch.
+            const float cur = get(paramId, info.def);
+            const bool stepped = info.unit == dsp::ParamUnit::Note || info.unit == dsp::ParamUnit::Choice;
+            const float next = stepped ? cur + (e.wheel > 0 ? 1.0f : -1.0f) : FromNorm(info, ToNorm(info, cur) + (e.wheel > 0 ? 0.02f : -0.02f));
+            set(paramId, SnapParam(info, next), true);
+            break;
+        }
+        default: break;
+        }
+    });
+    const float nw = small_->Measure(label);
+    small_->Draw(list_, {std::round(c.x - nw * 0.5f), c.y - r - small_->LineHeight() - std::round(3 * s)}, label, theme::Sk().textDim);
+    const std::string vt = ParamText(info, v);
+    const float vw = small_->Measure(vt);
+    small_->Draw(list_, {std::round(c.x - vw * 0.5f), c.y + r + std::round(4 * s)}, vt, theme::Sk().text);
+}
+
+
 void DawApp::DrawEffectEditor(ui::Painter& p) {
     EffectEditorState& ed = effectEditor_;
+    if (ed.sampler) {
+        DrawSamplerEditor(p);
+        return;
+    }
     const model::Project& doc = undo_.Document();
     const model::InsertSlot* slot = FindSlot(doc, ed.owner, ed.slotId);
     std::shared_ptr<dsp::Effect> fx = EffectFor(ed.slotId);
@@ -519,60 +536,16 @@ void DawApp::DrawEffectEditor(ui::Painter& p) {
     const auto params = fx->Params();
     auto value = [&](std::size_t idx) { return slot->Param(params[idx].id, params[idx].def); };
 
-    // A knob for any parameter (Choice / Toggle: a button that steps through).
+    // A knob for any of the effect's parameters.
+    const model::InsertOwner editOwner = ed.owner;
+    const std::uint32_t editSlot = ed.slotId;
+    const ParamGetter get = [this, editOwner, editSlot](const std::string& id, float fallback) {
+        const model::InsertSlot* sl = FindSlot(undo_.Document(), editOwner, editSlot);
+        return sl != nullptr ? sl->Param(id, fallback) : fallback;
+    };
+    const ParamSetter set = [this](const std::string& id, float v, bool merge) { SetEffectParam(id, v, merge); };
     auto knob = [&](std::size_t idx, ui::Point c, float r, ui::Color color, const char* name) {
-        const dsp::ParamInfo& info = params[idx];
-        const float v = value(idx);
-        const std::string paramId = info.id;
-        const ui::WidgetId wid = ui::MakeWidgetId(kWFxKnob, ed.slotId, static_cast<std::uint32_t>(idx));
-        const std::string label = name != nullptr ? std::string(name) : std::string(info.name);
-        const bool button = info.unit == dsp::ParamUnit::Toggle || (info.unit == dsp::ParamUnit::Choice && info.max - info.min < 2.5f);
-        if (button) {
-            const ui::Rect btn{c.x - r * 1.9f, c.y - std::round(11 * s), r * 3.8f, std::round(22 * s)};
-            Interact(wid, btn, [this, paramId, v, info](const ui::PointerEvent& e) {
-                if (e.kind == ui::PointerEventKind::Click || e.kind == ui::PointerEventKind::DoubleClick) {
-                    SetEffectParam(paramId, v + 1.0f > info.max ? info.min : v + 1.0f, false);
-                }
-            });
-            const ui::ControlState cs = pointer_.StateOf(wid);
-            p.FillRound(btn, 5 * s, cs == ui::ControlState::Hover ? theme::Sk().faceHover : theme::Sk().face);
-            const std::string t = ParamText(info, v);
-            smallBold_->Draw(list_, {std::round(btn.x + (btn.w - smallBold_->Measure(t)) * 0.5f), CentredY(btn, *smallBold_)}, t, theme::Sk().text);
-            const float nw = small_->Measure(label);
-            small_->Draw(list_, {std::round(c.x - nw * 0.5f), btn.y - small_->LineHeight() - std::round(2 * s)}, label, theme::Sk().textDim);
-            return;
-        }
-        const bool bipolar = info.min < 0.0f && info.max > 0.0f && info.unit == dsp::ParamUnit::Db;
-        const std::string tip = label + "  " + ParamText(info, v) + "  -  drag (Shift: fine), double-click: default";
-        DrawLabelledKnob(p, wid, c, r, ToNorm(info, v), bipolar, color, tip, [this, paramId, info, v](const ui::PointerEvent& e) {
-            switch (e.kind) {
-            case ui::PointerEventKind::DragStart:
-                undo_.BreakMerge();
-                effectEditor_.dragParam = paramId;
-                effectEditor_.dragFrom = ToNorm(info, v);
-                break;
-            case ui::PointerEventKind::Drag: {
-                const float n = ui::KnobDragValue(effectEditor_.dragFrom, e.dy, std::round(180 * scale_), (e.mods & model::kModShift) != 0);
-                SetEffectParam(paramId, SnapParam(info, FromNorm(info, n)), true);
-                break;
-            }
-            case ui::PointerEventKind::DragEnd: effectEditor_.dragParam.clear(); break;
-            case ui::PointerEventKind::DoubleClick: SetEffectParam(paramId, info.def, false); break;
-            case ui::PointerEventKind::Wheel: {
-                const model::InsertSlot* sl = FindSlot(undo_.Document(), effectEditor_.owner, effectEditor_.slotId);
-                const float cur = sl ? sl->Param(paramId, info.def) : v;
-                effectEditor_.dragParam = paramId;
-                SetEffectParam(paramId, SnapParam(info, FromNorm(info, ToNorm(info, cur) + (e.wheel > 0 ? 0.02f : -0.02f))), true);
-                break;
-            }
-            default: break;
-            }
-        });
-        const float nw = small_->Measure(label);
-        small_->Draw(list_, {std::round(c.x - nw * 0.5f), c.y - r - small_->LineHeight() - std::round(3 * s)}, label, theme::Sk().textDim);
-        const std::string vt = ParamText(info, v);
-        const float vw = small_->Measure(vt);
-        small_->Draw(list_, {std::round(c.x - vw * 0.5f), c.y + r + std::round(4 * s)}, vt, theme::Sk().text);
+        DrawParamKnob(p, params[idx], ui::MakeWidgetId(kWFxKnob, ed.slotId, static_cast<std::uint32_t>(idx)), c, r, color, name, get, set);
     };
 
     const float pad = std::round(14 * s);

@@ -122,6 +122,9 @@ public:
     void SetInstrumentForSelected(std::optional<PluginRef> instrument);
     // A new channel after the selected one, named after the instrument and playing it (one undo step).
     void AddInstrumentChannel(const PluginRef& instrument);
+    // A new channel playing `sample` with the sampler, named after the file
+    // ("kick", then "kick 2"), after the selected channel; one undo step.
+    void AddSamplerChannel(const std::string& sample);
 
     // On-screen controls. Buttons run the same command as their key, on the
     // track they belong to (which becomes selected). Knob and fader drags use
@@ -137,7 +140,7 @@ public:
     void SetStep(std::uint32_t trackId, std::uint32_t step, bool on, const std::string& paintKey = {});
 
 private:
-    void AddTrackWith(const std::optional<PluginRef>& instrument);
+    void AddTrackWith(const std::optional<PluginRef>& instrument, const std::optional<SamplerSettings>& sampler = std::nullopt);
     void RegisterAll();
     const Track* Selected() const;
 

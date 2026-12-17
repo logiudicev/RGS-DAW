@@ -309,6 +309,30 @@ TEST_CASE("a silent channel keeps running its chain for the chain's tail, across
     CHECK(echo->calls == callsAfterTail);         // then the channel sleeps again
 }
 
+TEST_CASE("auditions play into the mix while stopped, through Master's inserts") {
+    struct Beep : InstrumentProcessor {
+        void Render(const NoteEvent*, std::uint32_t, float* l, float* r, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override {
+            for (std::uint32_t i = 0; i < frames; ++i) l[i] = r[i] = 0.25f;
+        }
+    };
+    struct Half : InsertProcessor {
+        void Process(float* l, float* r, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override {
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                l[i] *= 0.5f;
+                r[i] *= 0.5f;
+            }
+        }
+    };
+    Engine engine;
+    auto graph = OneTrack(440, 0.5f, 1.0f, false, 256);
+    graph->auditions.push_back(std::make_shared<Beep>());
+    graph->masterInserts.push_back(std::make_shared<Half>());
+    engine.SetGraph(std::move(graph));
+    const auto out = Render(engine, 4, 256); // not playing: only the audition sounds
+    CHECK(static_cast<double>(Peak(out)) == doctest::Approx(0.125));
+    CHECK(static_cast<double>(engine.ReadMeter().peakLeft) == doctest::Approx(0.125));
+}
+
 TEST_CASE("meter reports peaks and resets on read") {
     Engine engine;
     engine.SetGraph(OneTrack(440, 0.5f, 1.0f, false));

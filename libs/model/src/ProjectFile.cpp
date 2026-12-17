@@ -168,7 +168,7 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
         return;
     }
     r.RejectUnknown(j, path, {"id", "name", "source", "toneHz", "stereo", "inputChannel", "gainDb", "pan", "muted",
-                              "armed", "monitoring", "take", "plugin", "inserts", "instrument", "color", "output", "sends"});
+                              "armed", "monitoring", "take", "plugin", "inserts", "instrument", "sampler", "color", "output", "sends"});
     std::int64_t id = 0;
     if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, id)) t.id = static_cast<std::uint32_t>(id);
     if (r.String(r.Get(j, path, "name", true), path + "/name", t.name) && t.name.empty()) r.Error(path + "/name", "must not be empty");
@@ -230,6 +230,34 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     }
     ReadInserts(r, r.Get(j, path, "inserts", false), path + "/inserts", t.inserts);
     if (const Json* inst = r.Get(j, path, "instrument", false)) t.instrument = ReadPluginRef(r, *inst, path + "/instrument");
+    // The sampler: {"sample": "samples/kick.wav", "params": {"pitch": 2}}.
+    if (const Json* sj = r.Get(j, path, "sampler", false)) {
+        const std::string sp = path + "/sampler";
+        if (!sj->is_object()) {
+            r.Error(sp, "must be an object");
+        } else {
+            r.RejectUnknown(*sj, sp, {"sample", "params"});
+            SamplerSettings sampler;
+            if (r.String(r.Get(*sj, sp, "sample", true), sp + "/sample", sampler.sample)) {
+                const bool absolute = std::filesystem::path(sampler.sample).is_absolute();
+                if (!absolute && !IsValidProjectRelativePath(sampler.sample)) {
+                    r.Error(sp + "/sample", "must be inside the project folder or an absolute path: \"" + sampler.sample + "\"");
+                }
+            }
+            if (const Json* params = r.Get(*sj, sp, "params", false)) {
+                if (!params->is_object()) {
+                    r.Error(sp + "/params", "must be an object");
+                } else {
+                    for (auto it = params->begin(); it != params->end(); ++it) {
+                        if (it.value().is_number()) sampler.params.emplace_back(it.key(), it.value().get<float>());
+                        else r.Error(sp + "/params/" + it.key(), "must be a number");
+                    }
+                }
+            }
+            t.sampler = std::move(sampler);
+        }
+    }
+    if (t.instrument && t.sampler) r.Error(path, "a channel has an instrument or a sampler, not both");
     if (t.source != TrackSource::Input && (t.armed || t.monitoring)) {
         r.Error(path, "only input tracks can be armed or monitored");
     }
@@ -565,6 +593,11 @@ std::string WriteProjectJson(const Project& p) {
         if (!t.inserts.empty()) j["inserts"] = InsertsJson(t.inserts);
         if (t.instrument) {
             j["instrument"] = PluginRefJson(*t.instrument);
+        }
+        if (t.sampler) {
+            Json params = Json::object();
+            for (const auto& [id, value] : t.sampler->params) params[id] = value;
+            j["sampler"] = Json{{"sample", t.sampler->sample}, {"params", std::move(params)}};
         }
         j["color"] = t.color;
         if (t.outputBus != kMasterBus) j["output"] = t.outputBus;

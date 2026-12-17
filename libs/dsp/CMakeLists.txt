@@ -9,7 +9,8 @@ add_library(rgsdaw_dsp STATIC
     src/Compressor.cpp
     src/Dynamics.cpp
     src/Delay.cpp
-    src/Reverb.cpp)
+    src/Reverb.cpp
+    src/Sampler.cpp)
 add_library(rgsdaw::dsp ALIAS rgsdaw_dsp)
 target_include_directories(rgsdaw_dsp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(rgsdaw_dsp PUBLIC cxx_std_20)

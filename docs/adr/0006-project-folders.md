@@ -41,3 +41,7 @@ Recordings must never be lost, and a project has to be movable as one unit.
   plugin (`plugin`), with `bypass`. Slot ids are unique in the project
   (`nextInsertId`) so a slot keeps its id when moved. A format 5 channel's
   single `plugin` loads as the first slot of its chain and saves as format 6.
+- **7**: Sampler channels. A channel may hold `sampler: {sample, params}`
+  instead of a plugin `instrument` (never both). Samples added from a library
+  are copied into the song's `samples/` folder so the song stays
+  self-contained; an absolute path is accepted only if that copy failed.

@@ -28,6 +28,7 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestPlaylistEdits.cpp
     unit/model/TestMixerRouting.cpp
     unit/model/TestInserts.cpp
+    unit/model/TestSamplerChannels.cpp
     unit/model/TestNoteEdits.cpp
     unit/model/TestArrangement.cpp
     unit/daw/TestMainLayout.cpp
@@ -37,7 +38,8 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestSongSchedule.cpp
     unit/daw/TestPlaylistGeometry.cpp
     unit/dsp/TestEffects.cpp
-    unit/dsp/TestTimeEffects.cpp)
+    unit/dsp/TestTimeEffects.cpp
+    unit/dsp/TestSampler.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core

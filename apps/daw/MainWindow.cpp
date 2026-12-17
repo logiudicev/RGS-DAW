@@ -629,8 +629,9 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         bool draggable = false;
         model::ClipKind kind = model::ClipKind::Pattern;
         std::uint32_t patternId = 0, trackId = 0;
+        std::function<void()> doubleOpen = nullptr; // double-click (a sample: add a channel playing it)
     };
-    constexpr std::size_t kSections = 5;
+    constexpr std::size_t kSections = 6;
     std::vector<Item> sections[kSections];
     if (projectListStale_) {
         projectList_ = model::ListProjects(model::DefaultProjectsRoot()); // disk: only when something changed
@@ -704,7 +705,15 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         }
     }
 #endif
-    const char* titles[kSections] = {"Projects", "Patterns", "Takes", "Instruments", "Effects"};
+    // Samples: click to hear it, double-click to add a channel playing it.
+    for (const auto& [file, where] : SampleList()) {
+        Item item{file.stem().string(), where, theme::Sk().textFaint, [this, file] { PreviewSample(file); },
+                  "Click to hear it - double-click to add a channel playing it"};
+        const std::filesystem::path f = file;
+        item.doubleOpen = [this, f] { AddSampleChannel(f); };
+        sections[5].push_back(std::move(item));
+    }
+    const char* titles[kSections] = {"Projects", "Patterns", "Takes", "Instruments", "Effects", "Samples"};
 
     // Content height, then clamp the scroll.
     float content = 0;
@@ -744,7 +753,8 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         y += rowH;
         if (!browserOpen_[i]) continue;
         if (sections[i].empty()) {
-            const char* empties[kSections] = {"No saved projects yet", "No patterns", "No takes in this project", "Scanning or none found", "Scanning or none found"};
+            const char* empties[kSections] = {"No saved projects yet", "No patterns", "No takes in this project", "Scanning or none found",
+                                              "Scanning or none found", "No WAVs in ~/Music/Samples"};
             const char* empty = empties[i];
             small_->Draw(list_, {tx, CentredY({r.x, y, r.w, rowH}, *small_)}, empty, theme::Sk().textFaint);
             y += rowH;
@@ -757,11 +767,13 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
             if (row.Bottom() < r.y || row.y > r.Bottom()) continue;
             const ui::WidgetId iid = ui::MakeWidgetId(kWBrowserItem, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(k));
             const auto open = it.open;
+            const auto doubleOpen = it.doubleOpen;
             const bool draggable = it.draggable;
             const model::ClipKind kind = it.kind;
             const std::uint32_t pid = it.patternId, tid = it.trackId;
-            Interact(iid, row, [this, open, draggable, kind, pid, tid](const ui::PointerEvent& e) {
+            Interact(iid, row, [this, open, doubleOpen, draggable, kind, pid, tid](const ui::PointerEvent& e) {
                 if (e.kind == ui::PointerEventKind::Click && open) open();
+                if (e.kind == ui::PointerEventKind::DoubleClick && doubleOpen) doubleOpen();
                 if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::Sk().browserRowHeight * scale_);
                 if (!draggable) return;
                 if (e.kind == ui::PointerEventKind::DragStart) PlStartDrop(kind, pid, tid);

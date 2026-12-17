@@ -26,6 +26,23 @@ void InsertSlot::SetParam(const std::string& paramId, float value) {
     params.emplace_back(paramId, value);
 }
 
+float SamplerSettings::Param(std::string_view paramId, float fallback) const {
+    for (const auto& [key, value] : params) {
+        if (key == paramId) return value;
+    }
+    return fallback;
+}
+
+void SamplerSettings::SetParam(const std::string& paramId, float value) {
+    for (auto& [key, v] : params) {
+        if (key == paramId) {
+            v = value;
+            return;
+        }
+    }
+    params.emplace_back(paramId, value);
+}
+
 std::vector<InsertSlot>* Project::InsertsOf(InsertOwner owner) noexcept {
     switch (owner.kind) {
     case InsertOwner::Kind::Track: {

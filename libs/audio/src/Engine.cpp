@@ -457,6 +457,15 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         bus.appliedPan = targetLR;
     }
 
+    // Previews, into the mix (the scratch buffers are free once the channels are done).
+    for (const auto& audition : graph.auditions) {
+        audition->Render(nullptr, 0, scratchL, scratchR, frames);
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            left[i] += scratchL[i];
+            right[i] += scratchR[i];
+        }
+    }
+
     // Master's insert chain, on the whole mix (a chunk is never longer than
     // maxBlockFrames, which effects are prepared for).
     for (const auto& insert : graph.masterInserts) insert->Process(left, right, frames);

@@ -11,22 +11,22 @@
 
 namespace rgsdaw::dsp {
 
-void Effect::InitParams() noexcept {
+void ParamSet::InitParams() noexcept {
     const auto ps = Params();
     for (std::size_t i = 0; i < ps.size() && i < kMaxEffectParams; ++i) params_[i].store(ps[i].def);
 }
 
-void Effect::SetParam(std::size_t index, float value) noexcept {
+void ParamSet::SetParam(std::size_t index, float value) noexcept {
     const auto ps = Params();
     if (index >= ps.size()) return;
     params_[index].store(std::clamp(value, ps[index].min, ps[index].max), std::memory_order_relaxed);
 }
 
-float Effect::GetParam(std::size_t index) const noexcept {
+float ParamSet::GetParam(std::size_t index) const noexcept {
     return index < kMaxEffectParams ? params_[index].load(std::memory_order_relaxed) : 0.0f;
 }
 
-int Effect::FindParam(std::string_view id) const noexcept {
+int ParamSet::FindParam(std::string_view id) const noexcept {
     const auto ps = Params();
     for (std::size_t i = 0; i < ps.size(); ++i) {
         if (id == ps[i].id) return static_cast<int>(i);
