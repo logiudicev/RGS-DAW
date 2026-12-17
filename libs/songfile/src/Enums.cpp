@@ -49,6 +49,18 @@ constexpr std::array kPitchClassNames{
 constexpr std::array kKeyModeNames{
     std::pair{KeyMode::Major, std::string_view{"major"}},
     std::pair{KeyMode::Minor, std::string_view{"minor"}},
+    std::pair{KeyMode::HarmonicMinor, std::string_view{"harmonic-minor"}},
+    std::pair{KeyMode::MelodicMinor, std::string_view{"melodic-minor"}},
+    std::pair{KeyMode::Dorian, std::string_view{"dorian"}},
+    std::pair{KeyMode::Phrygian, std::string_view{"phrygian"}},
+    std::pair{KeyMode::Lydian, std::string_view{"lydian"}},
+    std::pair{KeyMode::Mixolydian, std::string_view{"mixolydian"}},
+    std::pair{KeyMode::Locrian, std::string_view{"locrian"}},
+    std::pair{KeyMode::MajorPentatonic, std::string_view{"major-pentatonic"}},
+    std::pair{KeyMode::MinorPentatonic, std::string_view{"minor-pentatonic"}},
+    std::pair{KeyMode::Blues, std::string_view{"blues"}},
+    std::pair{KeyMode::PhrygianDominant, std::string_view{"phrygian-dominant"}},
+    std::pair{KeyMode::Chromatic, std::string_view{"chromatic"}},
 };
 
 // True when table[i].first == Enum(i) for every row, so a lookup by index
@@ -70,7 +82,7 @@ static_assert(kStemBusNames.size() == static_cast<std::size_t>(StemBus::Other) +
 static_assert(IsInEnumOrder(kPitchClassNames));
 static_assert(kPitchClassNames.size() == static_cast<std::size_t>(PitchClass::B) + 1);
 static_assert(IsInEnumOrder(kKeyModeNames));
-static_assert(kKeyModeNames.size() == static_cast<std::size_t>(KeyMode::Minor) + 1);
+static_assert(kKeyModeNames.size() == static_cast<std::size_t>(KeyMode::Chromatic) + 1);
 
 template <typename Table, typename Enum>
 std::string_view NameOf(const Table& table, Enum value) noexcept {
@@ -106,6 +118,7 @@ std::optional<PitchClass> ParsePitchClass(std::string_view text) noexcept {
     return ValueOf(kPitchClassNames, text);
 }
 std::optional<KeyMode> ParseKeyMode(std::string_view text) noexcept {
+    if (text == "natural-minor") return KeyMode::Minor; // the model's spelling
     return ValueOf(kKeyModeNames, text);
 }
 

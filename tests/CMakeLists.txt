@@ -19,6 +19,7 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestProjectFile.cpp
     unit/model/TestUserSettings.cpp
     unit/model/TestScales.cpp
+    unit/model/TestSongKeys.cpp
     unit/model/TestArrangement.cpp
     unit/daw/TestMainLayout.cpp
     unit/daw/TestSkin.cpp

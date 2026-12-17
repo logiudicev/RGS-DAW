@@ -48,9 +48,23 @@ enum class PitchClass {
     B,
 };
 
+// Scales a key can be in. Minor is natural minor and is written "minor", as
+// files before these modes were added; "natural-minor" reads as Minor too.
 enum class KeyMode {
     Major,
     Minor,
+    HarmonicMinor,
+    MelodicMinor,
+    Dorian,
+    Phrygian,
+    Lydian,
+    Mixolydian,
+    Locrian,
+    MajorPentatonic,
+    MinorPentatonic,
+    Blues,
+    PhrygianDominant,
+    Chromatic,
 };
 
 // JSON spelling of each value, e.g. SectionKind::PreChorus -> "pre-chorus".

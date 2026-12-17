@@ -186,7 +186,9 @@ constexpr std::string_view kSectionKindList =
     "intro, verse, pre-chorus, chorus, bridge, breakdown, solo, interlude, outro, other";
 constexpr std::string_view kStemBusList = "drums, guitars, bass, leads, vocals, other";
 constexpr std::string_view kPitchClassList = "C, C#, D, D#, E, F, F#, G, G#, A, A#, B";
-constexpr std::string_view kKeyModeList = "major, minor";
+constexpr std::string_view kKeyModeList =
+    "major, minor, harmonic-minor, melodic-minor, dorian, phrygian, lydian, mixolydian, locrian, major-pentatonic, "
+    "minor-pentatonic, blues, phrygian-dominant, chromatic";
 
 bool ReadTimeSignature(Reader& r, const Json& value, const std::string& path, TimeSignature& out) {
     if (!r.ExpectObject(value, path)) {

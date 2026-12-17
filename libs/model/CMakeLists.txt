@@ -9,11 +9,12 @@ add_library(rgsdaw_model STATIC
     src/UserSettings.cpp
     src/Scales.cpp
     src/Timing.cpp
-    src/Arrangement.cpp)
+    src/Arrangement.cpp
+    src/SongKeys.cpp)
 add_library(rgsdaw::model ALIAS rgsdaw_model)
 
 target_include_directories(rgsdaw_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(rgsdaw_model PUBLIC cxx_std_20)
 # nlohmann/json comes from libs/songfile's setup (added before this library).
-target_link_libraries(rgsdaw_model PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(rgsdaw_model PUBLIC rgsdaw::songfile PRIVATE nlohmann_json::nlohmann_json)
 rgsdaw_set_warnings(rgsdaw_model)
