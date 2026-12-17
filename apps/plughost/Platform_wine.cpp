@@ -6,8 +6,12 @@
 
 #include "Platform.h"
 
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 
 #include <csignal>
@@ -100,6 +104,50 @@ void PluginThread::Join() {
 bool PluginThread::Joinable() const noexcept { return impl_ && impl_->thread != nullptr; }
 
 namespace {
+
+// A top-level Win32 window the plugin's view becomes a child of. Wine shows
+// it as an X11 window (XWayland on Wayland), like the Linux host's.
+constexpr const char* kWindowClass = "RgsDawPluginEditor";
+
+LRESULT CALLBACK EditorWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_CLOSE) {
+        // Closing is the host's decision (the plugin detaches first): just note the request.
+        SetPropA(hwnd, "rgsdaw-close", reinterpret_cast<HANDLE>(1));
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+constexpr DWORD kEditorStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+
+class Win32EditorWindow final : public EditorWindow {
+public:
+    explicit Win32EditorWindow(HWND hwnd) : hwnd_(hwnd) {}
+    ~Win32EditorWindow() override {
+        RemovePropA(hwnd_, "rgsdaw-close");
+        DestroyWindow(hwnd_);
+        Pump(); // let the destroy messages through
+    }
+    std::uintptr_t Handle() const override { return reinterpret_cast<std::uintptr_t>(hwnd_); }
+    void Resize(int width, int height) override {
+        RECT r{0, 0, width, height};
+        AdjustWindowRectEx(&r, kEditorStyle, FALSE, 0);
+        SetWindowPos(hwnd_, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    bool Pump() override {
+        // Every window of this thread: ours and the plugin's children (painting, timers, input).
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        return GetPropA(hwnd_, "rgsdaw-close") == nullptr;
+    }
+
+private:
+    HWND hwnd_;
+};
+
 LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS*) {
     // Die by SIGSEGV, as a Linux plugin host would, so the DAW reports it the
     // same way. Wine has its own SIGSEGV handler; put the default action back
@@ -112,6 +160,38 @@ LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS*) {
     _exit(128 + SIGSEGV);
 }
 } // namespace
+
+std::unique_ptr<EditorWindow> EditorWindow::Create(const std::string& title, int width, int height, std::string& error) {
+    static const bool registered = [] {
+        WNDCLASSA wc{};
+        wc.lpfnWndProc = EditorWindowProc;
+        wc.hInstance = GetModuleHandleA(nullptr);
+        wc.hCursor = LoadCursorA(nullptr, reinterpret_cast<LPCSTR>(IDC_ARROW));
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+        wc.lpszClassName = kWindowClass;
+        return RegisterClassA(&wc) != 0;
+    }();
+    if (!registered) {
+        error = "cannot open a window: " + LastErrorText();
+        return nullptr;
+    }
+    RECT r{0, 0, width, height};
+    AdjustWindowRectEx(&r, kEditorStyle, FALSE, 0);
+    const std::vector<WCHAR> wideTitle = Wide(title);
+    std::vector<WCHAR> wideClass = Wide(kWindowClass);
+    HWND hwnd = CreateWindowExW(0, wideClass.data(), wideTitle.data(), kEditorStyle, CW_USEDEFAULT, CW_USEDEFAULT,
+                                r.right - r.left, r.bottom - r.top, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (hwnd == nullptr) {
+        error = "cannot open a window: " + LastErrorText();
+        return nullptr;
+    }
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    UpdateWindow(hwnd);
+    return std::make_unique<Win32EditorWindow>(hwnd);
+}
+
+const char* ClapWindowApi() { return "win32"; }  // CLAP_WINDOW_API_WIN32
+const char* Vst3PlatformType() { return "HWND"; } // Steinberg::kPlatformTypeHWND
 
 void InstallCrashHandling() {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);

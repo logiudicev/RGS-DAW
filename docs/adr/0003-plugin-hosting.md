@@ -101,6 +101,17 @@ another process does not work on Wayland, and most plugin GUIs need X11.
 - Windows test plugins are cross-built with MinGW-w64 and tested under Wine
   in `tests/plugins/TestWindowsBridge.cpp`: scanning, effects, instruments
   (CLAP, MIDI-only CLAP, VST3) and crashes.
-- Not yet: editor windows of Windows plugins (Win32 windows pumped from
-  the host loop), the bundled Wine build, and a known-good list of real
-  Windows plugins.
+- **Editor windows** (2026-12-17). The window a plugin embeds into is
+  `EditorWindow` in `Platform.h`: an SDL/X11 window on Linux, a Win32 window
+  under Wine (CLAP API `win32`, VST3 `HWND`), which Wine shows as an X11
+  window. The host loop pumps its events every 16 ms while it's open; under
+  Wine that's `PeekMessage` for every window of the main thread, the
+  plugin's child windows included. Closing it (the window manager's
+  `WM_DELETE_WINDOW`, which Wine turns into `WM_CLOSE`) closes the editor and
+  tells the DAW. The Windows test synths have a painted Win32 view, and the
+  tests open, close and reopen it on the X display.
+- Fixed with that: closing a CLAP plugin's embedded editor window did
+  nothing (only VST3 listened for it). Linux CLAP plugins had the same bug.
+- Not yet: the bundled Wine build, a known-good list of real Windows plugins,
+  and a test GUI for the Linux test plugins (the Linux editor path is still
+  untested against a real GUI).

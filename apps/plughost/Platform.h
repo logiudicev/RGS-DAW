@@ -8,6 +8,7 @@
 // Everything else in plughost - the control protocol, shared memory, the
 // main loop - is the same POSIX code in both, which a Winelib program can use.
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -49,6 +50,26 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+// The top-level window a plugin's editor is embedded in, owned by the host
+// process (ADR 0003): an X11 window (SDL) on Linux, a Win32 window under Wine.
+// Main thread only.
+class EditorWindow {
+public:
+    static std::unique_ptr<EditorWindow> Create(const std::string& title, int width, int height, std::string& error);
+    virtual ~EditorWindow() = default;
+    // What the plugin attaches to: the X11 window id, or the HWND.
+    virtual std::uintptr_t Handle() const = 0;
+    // Client area size, as the plugin asks.
+    virtual void Resize(int width, int height) = 0;
+    // Handles pending window events; false once the user has asked to close it.
+    virtual bool Pump() = 0;
+};
+
+// The window type plugins are asked to attach to: CLAP's window API name
+// ("x11" / "win32") and VST3's platform type ("X11EmbedWindowID" / "HWND").
+const char* ClapWindowApi();
+const char* Vst3PlatformType();
 
 // Called first in main: a crashing plugin must end this process at once so the
 // DAW sees the crash (under Wine, instead of Wine's crash dialog).

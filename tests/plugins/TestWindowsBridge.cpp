@@ -20,6 +20,10 @@
 #include <thread>
 #include <vector>
 
+#if RGSDAW_TEST_HAVE_X11
+#include <X11/Xlib.h>
+#endif
+
 using namespace rgsdaw::plugins;
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
@@ -123,6 +127,85 @@ void CheckGain(RemotePlugin& plugin) {
     CHECK(plugin.LateBlocks() == 0);
 }
 
+#if RGSDAW_TEST_HAVE_X11
+// The plugin windows on the X display, as a user would see them: top-level,
+// mapped, with this title. (Wine shows Win32 windows as X11 windows.)
+std::vector<Window> VisibleWindows(Display* d, const std::string& title) {
+    std::vector<Window> out;
+    Window root = 0, parent = 0, *children = nullptr;
+    unsigned int n = 0;
+    if (XQueryTree(d, DefaultRootWindow(d), &root, &parent, &children, &n) == 0) return out;
+    for (unsigned int i = 0; i < n; ++i) {
+        XWindowAttributes a{};
+        char* name = nullptr;
+        if (XGetWindowAttributes(d, children[i], &a) != 0 && a.map_state == IsViewable &&
+            XFetchName(d, children[i], &name) != 0 && name != nullptr) {
+            if (title == name) out.push_back(children[i]);
+            XFree(name);
+        }
+    }
+    if (children != nullptr) XFree(children);
+    return out;
+}
+
+// What a window manager sends when the window's close button is clicked.
+void SendClose(Display* d, Window w) {
+    XEvent e{};
+    e.xclient.type = ClientMessage;
+    e.xclient.window = w;
+    e.xclient.message_type = XInternAtom(d, "WM_PROTOCOLS", False);
+    e.xclient.format = 32;
+    e.xclient.data.l[0] = static_cast<long>(XInternAtom(d, "WM_DELETE_WINDOW", False));
+    e.xclient.data.l[1] = CurrentTime;
+    XSendEvent(d, w, False, NoEventMask, &e);
+    XFlush(d);
+}
+
+// Opens the plugin's window through the DAW's API, finds it on screen,
+// closes it as a user would, and checks the DAW hears about each step.
+void CheckWindowOpensAndCloses(const std::string& file, const char* id, const std::string& title) {
+    Display* d = XOpenDisplay(nullptr);
+    if (d == nullptr) {
+        MESSAGE("no X display: the window itself isn't checked");
+        return;
+    }
+    std::atomic<int> changes{0};
+    LaunchInfo info{Hosts(), file, id, 48000.0, 256};
+    std::string error;
+    auto plugin = RemotePlugin::Launch(info, [&] { ++changes; }, error);
+    REQUIRE_MESSAGE(plugin != nullptr, error);
+    REQUIRE(WaitFor([&] { return plugin->GetState() == RemotePlugin::State::Running; }, 20s));
+
+    int before = changes.load();
+    plugin->ShowEditor();
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(plugin->Message() == "window shown");
+    std::vector<Window> shown;
+    CHECK(WaitFor([&] { return !(shown = VisibleWindows(d, title)).empty(); }, 10s));
+    REQUIRE(shown.size() == 1);
+    XWindowAttributes a{};
+    XGetWindowAttributes(d, shown[0], &a);
+    CHECK(a.width == 360); // the plugin's own size
+    CHECK(a.height == 160);
+
+    before = changes.load();
+    SendClose(d, shown[0]);
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(plugin->Message() == "window closed");
+    CHECK(WaitFor([&] { return VisibleWindows(d, title).empty(); }, 10s));
+    CHECK(plugin->GetState() == RemotePlugin::State::Running); // audio carries on
+
+    // And it opens again.
+    before = changes.load();
+    plugin->ShowEditor();
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(WaitFor([&] { return VisibleWindows(d, title).size() == 1; }, 10s));
+    plugin.reset(); // shutting the host down takes its window with it
+    CHECK(WaitFor([&] { return VisibleWindows(d, title).empty(); }, 10s));
+    XCloseDisplay(d);
+}
+#endif
+
 } // namespace
 
 TEST_SUITE("plugins/WindowsBridge") {
@@ -212,6 +295,18 @@ TEST_CASE("a crashing Windows plugin is reported like a Linux one, with no Wine 
     CHECK(plugin->Message().find("SIGSEGV") != std::string::npos);
     CHECK(kill(pid, 0) != 0);
 }
+
+#if RGSDAW_TEST_HAVE_X11
+TEST_CASE("a Windows plugin's window opens, closes like any window, and opens again (CLAP)") {
+    REQUIRE(PrefixReady());
+    CheckWindowOpensAndCloses(kWinClap, "com.squashedbuggames.test.synth", "RGS Test Synth");
+}
+
+TEST_CASE("a Windows plugin's window opens, closes like any window, and opens again (VST3)") {
+    REQUIRE(PrefixReady());
+    CheckWindowOpensAndCloses(kWinVst3, "524753445653543353594E5400000003", "RGS Test Synth VST3");
+}
+#endif
 
 TEST_CASE("a Wine that isn't the pinned version is refused") {
     PluginHosts h = Hosts();

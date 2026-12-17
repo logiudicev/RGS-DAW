@@ -12,6 +12,9 @@
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 
 #include "pluginterfaces/vst/ivstevents.h"
+#include "public.sdk/source/common/pluginview.h"
+
+#include "TestPluginWindow.h"
 
 #include <cmath>
 #include <csignal>
@@ -78,9 +81,42 @@ private:
     int blocks_ = 0;
 };
 
+#if SMTG_OS_WINDOWS
+// The editor (Windows builds only): an embedded Win32 child window.
+class TestSynthView : public CPluginView {
+public:
+    TestSynthView() {
+        ViewRect r{0, 0, rgsdaw_test::kViewWidth, rgsdaw_test::kViewHeight};
+        setRect(r);
+    }
+    tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override {
+        return std::strcmp(type, kPlatformTypeHWND) == 0 ? kResultTrue : kResultFalse;
+    }
+    tresult PLUGIN_API attached(void* parent, FIDString type) override {
+        if (isPlatformTypeSupported(type) != kResultTrue) return kResultFalse;
+        hwnd_ = rgsdaw_test::CreateTestView(static_cast<HWND>(parent), "RGS Test Synth VST3\nWindows plugin window (VST3)");
+        return hwnd_ != nullptr ? CPluginView::attached(parent, type) : kResultFalse;
+    }
+    tresult PLUGIN_API removed() override {
+        if (hwnd_ != nullptr) DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+        return CPluginView::removed();
+    }
+
+private:
+    HWND hwnd_ = nullptr;
+};
+#endif
+
 class TestSynth : public SingleComponentEffect {
 public:
     static FUnknown* Create(void*) { return static_cast<IAudioProcessor*>(new TestSynth()); }
+
+#if SMTG_OS_WINDOWS
+    IPlugView* PLUGIN_API createView(FIDString name) override {
+        return std::strcmp(name, ViewType::kEditor) == 0 ? new TestSynthView() : nullptr;
+    }
+#endif
 
     tresult PLUGIN_API initialize(FUnknown* context) override {
         const tresult result = SingleComponentEffect::initialize(context);

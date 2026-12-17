@@ -167,6 +167,12 @@ if(TARGET rgsdaw::plugins)
             RGSDAW_WIN_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/test-plugins/windows"
             RGSDAW_WINE_TEST_PREFIX="${CMAKE_BINARY_DIR}/wine-test-prefix")
         add_dependencies(plugin_tests rgsdaw_wine_bridge rgsdaw_windows_test_plugins)
+        # Plugin windows are checked on the X display when Xlib is available.
+        find_package(X11)
+        if(X11_FOUND)
+            target_link_libraries(plugin_tests PRIVATE X11::X11)
+            target_compile_definitions(plugin_tests PRIVATE RGSDAW_TEST_HAVE_X11=1)
+        endif()
     endif()
 endif()
 

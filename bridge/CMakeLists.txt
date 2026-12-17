@@ -107,7 +107,7 @@ if(RGSDAW_BRIDGE_PART STREQUAL "host")
     target_compile_options(plughost-win PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/WineBuildFixes.h")
     # The SDK's Windows code is compiled for Wine's headers; keep its warnings quiet.
     target_compile_options(plughost-win PRIVATE -w)
-    target_link_libraries(plughost-win PRIVATE rt pthread ole32)
+    target_link_libraries(plughost-win PRIVATE rt pthread ole32 user32 gdi32)
     # winegcc writes these two (the .exe is a stub; the DAW runs the .exe.so).
     install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/plughost-win.exe.so" "${CMAKE_CURRENT_BINARY_DIR}/plughost-win.exe"
         DESTINATION bin)
@@ -134,7 +134,8 @@ elseif(RGSDAW_BRIDGE_PART STREQUAL "test-plugins")
     target_include_directories(rgsdaw-test-vst3-win SYSTEM PRIVATE "${VST3}")
     target_compile_definitions(rgsdaw-test-vst3-win PRIVATE ${VST3_DEFINES})
     target_compile_options(rgsdaw-test-vst3-win PRIVATE -w)
-    target_link_libraries(rgsdaw-test-vst3-win PRIVATE ole32 uuid)
+    target_link_libraries(rgsdaw-test-vst3-win PRIVATE ole32 uuid user32 gdi32)
+    target_link_libraries(rgsdaw-test-plugins-win PRIVATE user32 gdi32)
     set_target_properties(rgsdaw-test-vst3-win PROPERTIES PREFIX "" OUTPUT_NAME "rgsdaw-test-vst3-win" SUFFIX ".vst3")
 
     # Installed as a Windows user has them: a CLAP file and a VST3 bundle.

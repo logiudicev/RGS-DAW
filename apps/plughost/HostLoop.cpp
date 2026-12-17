@@ -16,9 +16,6 @@ HostLoop::HostLoop() : mainThread_(std::this_thread::get_id()) {
 
 HostLoop::~HostLoop() {
     DestroyEditorWindow();
-#if !RGSDAW_WINE
-    if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_Quit();
-#endif
     if (wakePipe_[0] >= 0) close(wakePipe_[0]);
     if (wakePipe_[1] >= 0) close(wakePipe_[1]);
 }
@@ -57,59 +54,23 @@ void HostLoop::RunPosted() {
     for (auto& w : work) w();
 }
 
-#if !RGSDAW_WINE
-bool HostLoop::CreateEditorWindow(const std::string& title, int width, int height, unsigned long& xid,
+bool HostLoop::CreateEditorWindow(const std::string& title, int width, int height, std::uintptr_t& handle,
                                   std::string& error) {
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11"); // plugin GUIs on Linux are X11
-    if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_Init(SDL_INIT_VIDEO)) {
-        error = std::string("cannot open a window: ") + SDL_GetError();
-        return false;
-    }
-    window_ = SDL_CreateWindow(title.c_str(), width, height, 0);
-    if (window_ == nullptr) {
-        error = std::string("cannot open a window: ") + SDL_GetError();
-        return false;
-    }
-    xid = static_cast<unsigned long>(
-        SDL_GetNumberProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
-    if (xid == 0) {
-        DestroyEditorWindow();
-        error = "the editor window has no X11 id";
-        return false;
-    }
+    window_ = EditorWindow::Create(title, width, height, error);
+    if (!window_) return false;
+    handle = window_->Handle();
     return true;
 }
 
 void HostLoop::ResizeEditorWindow(int width, int height) {
-    if (window_ != nullptr) SDL_SetWindowSize(window_, width, height);
+    if (window_) window_->Resize(width, height);
 }
 
-void HostLoop::DestroyEditorWindow() {
-    if (window_ != nullptr) SDL_DestroyWindow(window_);
-    window_ = nullptr;
-}
+void HostLoop::DestroyEditorWindow() { window_.reset(); }
 
 void HostLoop::PumpWindow() {
-    if (window_ == nullptr) return;
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-        if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED || e.type == SDL_EVENT_QUIT) {
-            if (onWindowClosed_) onWindowClosed_();
-            return;
-        }
-    }
+    if (window_ && !window_->Pump() && onWindowClosed_) onWindowClosed_();
 }
-
-#else
-// The Windows bridge: editor windows of Windows plugins are not supported yet.
-bool HostLoop::CreateEditorWindow(const std::string&, int, int, unsigned long&, std::string& error) {
-    error = "windows of Windows plugins are not supported yet";
-    return false;
-}
-void HostLoop::ResizeEditorWindow(int, int) {}
-void HostLoop::DestroyEditorWindow() { window_ = nullptr; }
-void HostLoop::PumpWindow() {}
-#endif
 
 void HostLoop::Run() {
     using Clock = std::chrono::steady_clock;

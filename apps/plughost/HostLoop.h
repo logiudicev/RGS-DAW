@@ -4,16 +4,13 @@
 // other threads, and owns the window a plugin's editor is embedded in.
 // Plugin formats (CLAP, VST3) map their run-loop interfaces onto this.
 
-#if !RGSDAW_WINE
-#include <SDL3/SDL.h>
-#else
-struct SDL_Window;
-#endif
+#include "Platform.h"
 
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -39,9 +36,10 @@ public:
     // Any thread: runs `work` on the main thread soon.
     void Post(std::function<void()> work);
 
-    // Editor window: a top-level X11 window (XWayland on Wayland) that a
-    // plugin embeds its view into. `xid` receives the X11 window id.
-    bool CreateEditorWindow(const std::string& title, int width, int height, unsigned long& xid, std::string& error);
+    // Editor window: a top-level window owned by this process that a plugin
+    // embeds its view into (Platform.h). `handle` receives what the plugin
+    // attaches to: the X11 window id, or the HWND under Wine.
+    bool CreateEditorWindow(const std::string& title, int width, int height, std::uintptr_t& handle, std::string& error);
     void ResizeEditorWindow(int width, int height);
     void DestroyEditorWindow();
     bool HasEditorWindow() const noexcept { return window_ != nullptr; }
@@ -72,7 +70,7 @@ private:
     std::mutex postMutex_;
     std::vector<std::function<void()>> posted_;
     int wakePipe_[2] = {-1, -1};
-    SDL_Window* window_ = nullptr;
+    std::unique_ptr<EditorWindow> window_;
     std::function<void()> onWindowClosed_;
     bool running_ = true;
     std::thread::id mainThread_;

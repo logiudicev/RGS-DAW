@@ -201,31 +201,36 @@ public:
             return false;
         }
         // Floating first: the plugin owns its own top-level window.
-        if (gui->is_api_supported(plugin_, CLAP_WINDOW_API_X11, true) && gui->create(plugin_, CLAP_WINDOW_API_X11, true)) {
+        const char* api = ClapWindowApi(); // X11 for Linux plugins, Win32 under the Windows bridge
+        if (gui->is_api_supported(plugin_, api, true) && gui->create(plugin_, api, true)) {
             gui->suggest_title(plugin_, name_.c_str());
             gui->show(plugin_);
             floating_ = true;
             return true;
         }
-        if (!gui->is_api_supported(plugin_, CLAP_WINDOW_API_X11, false)) {
-            error = name_ + " has no X11 window";
+        if (!gui->is_api_supported(plugin_, api, false)) {
+            error = name_ + " has no " + api + " window";
             return false;
         }
-        if (!gui->create(plugin_, CLAP_WINDOW_API_X11, false)) {
+        if (!gui->create(plugin_, api, false)) {
             error = name_ + " failed to create its window";
             return false;
         }
         std::uint32_t w = 640;
         std::uint32_t h = 400;
         gui->get_size(plugin_, &w, &h);
-        unsigned long xid = 0;
-        if (!loop_.CreateEditorWindow(name_, static_cast<int>(w), static_cast<int>(h), xid, error)) {
+        std::uintptr_t handle = 0;
+        if (!loop_.CreateEditorWindow(name_, static_cast<int>(w), static_cast<int>(h), handle, error)) {
             gui->destroy(plugin_);
             return false;
         }
         clap_window_t parent{};
-        parent.api = CLAP_WINDOW_API_X11;
-        parent.x11 = xid;
+        parent.api = api;
+        if (std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0) {
+            parent.win32 = reinterpret_cast<clap_hwnd>(handle);
+        } else {
+            parent.x11 = handle;
+        }
         if (!gui->set_parent(plugin_, &parent)) {
             gui->destroy(plugin_);
             loop_.DestroyEditorWindow();
@@ -234,6 +239,11 @@ public:
         }
         gui->show(plugin_);
         embedded_ = true;
+        // The user closing our window closes the editor (and tells the DAW).
+        loop_.SetOnWindowClosed([this] {
+            CloseEditor();
+            if (onEditorClosed_) onEditorClosed_();
+        });
         return true;
     }
 

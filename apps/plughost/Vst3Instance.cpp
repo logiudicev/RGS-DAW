@@ -1,6 +1,7 @@
 // VST3 plugins in plughost, using the Steinberg VST3 SDK hosting helpers (MIT).
 
 #include "PluginInstance.h"
+#include "Platform.h"
 
 #include "rgsdaw/plugins/Protocol.h"
 
@@ -241,16 +242,17 @@ public:
             error = name_ + " has no window";
             return false;
         }
-        if (view_->isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) != kResultTrue) {
+        const FIDString type = Vst3PlatformType(); // X11 for Linux plugins, HWND under the Windows bridge
+        if (view_->isPlatformTypeSupported(type) != kResultTrue) {
             view_ = nullptr;
-            error = name_ + " has no X11 window";
+            error = name_ + " has no " + type + " window";
             return false;
         }
         view_->setFrame(&frame_);
         ViewRect rect{0, 0, 640, 400};
         view_->getSize(&rect);
-        unsigned long xid = 0;
-        if (!loop_.CreateEditorWindow(name_, rect.getWidth(), rect.getHeight(), xid, error)) {
+        std::uintptr_t handle = 0;
+        if (!loop_.CreateEditorWindow(name_, rect.getWidth(), rect.getHeight(), handle, error)) {
             view_->setFrame(nullptr);
             view_ = nullptr;
             return false;
@@ -259,7 +261,7 @@ public:
             CloseEditor();
             if (onEditorClosed_) onEditorClosed_();
         });
-        if (view_->attached(reinterpret_cast<void*>(xid), kPlatformTypeX11EmbedWindowID) != kResultOk) {
+        if (view_->attached(reinterpret_cast<void*>(handle), type) != kResultOk) {
             view_->setFrame(nullptr);
             view_ = nullptr;
             loop_.DestroyEditorWindow();
