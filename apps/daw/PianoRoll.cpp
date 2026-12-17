@@ -44,7 +44,8 @@ double DawApp::PianoStepAt(float x, bool snap, bool floor) const {
 }
 
 void DawApp::PreviewKey(int key, float velocity) {
-    engine_.PreviewNote(NoteHz(key), kVoiceLevel * velocity, 0.25);
+    // Through the channel's instrument when it has one, else the built-in voice.
+    engine_.PreviewNote(pianoTrack_, key, velocity, NoteHz(key), kVoiceLevel * velocity, 0.25);
 }
 
 void DawApp::PianoBeginDrag(std::size_t anchor) {

@@ -7,6 +7,7 @@
 #include <clap/clap.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -125,6 +126,16 @@ public:
                 inputChannels_ = std::min<std::uint32_t>(info.channel_count, 2);
             }
         }
+        // Note input: CLAP note events when the plugin takes them, else MIDI.
+        noteDialect_ = 0;
+        if (const auto* notes = static_cast<const clap_plugin_note_ports_t*>(plugin_->get_extension(plugin_, CLAP_EXT_NOTE_PORTS));
+            notes != nullptr && notes->count(plugin_, true) > 0) {
+            clap_note_port_info_t np{};
+            if (notes->get(plugin_, 0, true, &np)) {
+                if (np.supported_dialects & CLAP_NOTE_DIALECT_CLAP) noteDialect_ = CLAP_NOTE_DIALECT_CLAP;
+                else if (np.supported_dialects & CLAP_NOTE_DIALECT_MIDI) noteDialect_ = CLAP_NOTE_DIALECT_MIDI;
+            }
+        }
         if (!plugin_->activate(plugin_, sampleRate, 1, maxFrames)) {
             error = "plugin failed to activate";
             return false;
@@ -141,7 +152,32 @@ public:
         return plugin_->start_processing(plugin_);
     }
 
-    void Process(float* const* in, float* const* out, std::uint32_t frames) override {
+    void Process(float* const* in, float* const* out, std::uint32_t frames, const rgsdaw::audio::NoteEvent* events,
+                 std::uint32_t eventCount) override {
+        eventCount_ = 0;
+        for (std::uint32_t i = 0; i < eventCount && noteDialect_ != 0; ++i) {
+            const rgsdaw::audio::NoteEvent& e = events[i];
+            const bool on = e.kind == rgsdaw::audio::NoteEventKind::On;
+            ClapEvent& ce = events_[eventCount_++];
+            if (noteDialect_ == CLAP_NOTE_DIALECT_CLAP) {
+                ce.note = {};
+                ce.note.header = {sizeof(clap_event_note_t), e.frame, CLAP_CORE_EVENT_SPACE_ID,
+                                  static_cast<std::uint16_t>(on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0};
+                ce.note.note_id = -1;
+                ce.note.port_index = 0;
+                ce.note.channel = 0;
+                ce.note.key = e.key;
+                ce.note.velocity = on ? static_cast<double>(e.velocity) : 0.0;
+            } else {
+                ce.midi = {};
+                ce.midi.header = {sizeof(clap_event_midi_t), e.frame, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0};
+                ce.midi.port_index = 0;
+                const int vel = on ? std::clamp(static_cast<int>(e.velocity * 127.0f + 0.5f), 1, 127) : 0;
+                ce.midi.data[0] = static_cast<std::uint8_t>(on ? 0x90 : 0x80);
+                ce.midi.data[1] = e.key;
+                ce.midi.data[2] = static_cast<std::uint8_t>(vel);
+            }
+        }
         float* inPtrs[2] = {in != nullptr ? in[0] : nullptr, in != nullptr ? in[inputChannels_ > 1 ? 1 : 0] : nullptr};
         float* outPtrs[2] = {out[0], out[1]};
         clap_audio_buffer_t inBuffer{inPtrs, nullptr, std::max<std::uint32_t>(inputChannels_, 1), 0, 0};
@@ -304,8 +340,22 @@ private:
                                [](const clap_host_t*) {}};
     clap_host_latency_t latency_{[](const clap_host_t*) {}};
 
-    clap_input_events_t inEvents_{nullptr, [](const clap_input_events_t*) -> std::uint32_t { return 0; },
-                                  [](const clap_input_events_t*, std::uint32_t) -> const clap_event_header_t* { return nullptr; }};
+    // This block's note events, handed to the plugin through inEvents_.
+    union ClapEvent {
+        clap_event_note_t note;
+        clap_event_midi_t midi;
+    };
+    std::array<ClapEvent, rgsdaw::audio::kMaxBlockEvents> events_{};
+    std::uint32_t eventCount_ = 0;
+    std::uint16_t noteDialect_ = 0; // 0: no note input
+    clap_input_events_t inEvents_{this,
+                                  [](const clap_input_events_t* list) -> std::uint32_t {
+                                      return static_cast<const ClapInstance*>(list->ctx)->eventCount_;
+                                  },
+                                  [](const clap_input_events_t* list, std::uint32_t index) -> const clap_event_header_t* {
+                                      const auto* self = static_cast<const ClapInstance*>(list->ctx);
+                                      return index < self->eventCount_ ? &self->events_[index].note.header : nullptr;
+                                  }};
     clap_output_events_t outEvents_{nullptr, [](const clap_output_events_t*, const clap_event_header_t*) { return true; }};
 
     HostLoop& loop_;

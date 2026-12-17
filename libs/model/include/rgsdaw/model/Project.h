@@ -62,14 +62,18 @@ struct Track {
     bool armed = false;             // records when the transport records
     bool monitoring = false;        // hear the live input
     std::optional<std::string> take; // recorded WAV file, played when not armed
-    std::optional<PluginRef> plugin;
+    std::optional<PluginRef> plugin;     // the Mixer insert: an effect on the channel's sound
+    std::optional<PluginRef> instrument; // makes the channel's sound from its steps and notes
     std::uint8_t color = 0;         // index into the UI's channel palette
     std::uint32_t outputBus = kMasterBus; // where the channel's fader output goes
     std::vector<Send> sends;
     bool operator==(const Track&) const = default;
 
-    // "Mono in 1", "Stereo in 1+2", "Test tone 220 Hz"
+    // "Mono in 1", "Stereo in 1+2", "Test tone 220 Hz", or the instrument's name
     std::string SourceLabel() const;
+    bool HasInstrument() const { return instrument.has_value(); }
+    // Steps and notes make sound: the built-in voice or an instrument.
+    bool PlaysNotes() const { return source == TrackSource::TestTone || HasInstrument(); }
 };
 
 // A note in a pattern's piano roll. Times are in steps (a step is a 16th note).

@@ -10,6 +10,7 @@
 #include "rgsdaw/audio/RenderGraph.h"
 #include "rgsdaw/plugins/SharedAudio.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -28,7 +29,7 @@ struct LaunchInfo {
     std::uint32_t maxFrames = 2048;
 };
 
-class RemotePlugin final : public audio::InsertProcessor {
+class RemotePlugin final : public audio::InsertProcessor, public audio::InstrumentProcessor {
 public:
     enum class State { Starting, Running, Crashed, Failed };
 
@@ -56,10 +57,15 @@ public:
 
     // audio::InsertProcessor - audio thread
     void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override;
+    // audio::InstrumentProcessor - audio thread. Silence in, note events with it.
+    void Render(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
+                std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override;
 
 private:
     RemotePlugin() = default;
     void Watch();
+    void Exchange(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
+                  std::uint32_t frames) noexcept RGSDAW_NONBLOCKING;
     void SetState(State state, std::string message);
 
     LaunchInfo info_;
@@ -76,6 +82,10 @@ private:
     std::string pluginName_;
 
     std::uint32_t sent_ = 0; // audio thread only: requests sent
+    // Audio thread only: events of blocks the host was too late to take, sent
+    // at the start of the next block that goes out (so no note-off is lost).
+    std::array<audio::NoteEvent, audio::kMaxBlockEvents> carried_{};
+    std::uint32_t carriedCount_ = 0;
     std::atomic<std::uint64_t> lateBlocks_{0};
 };
 

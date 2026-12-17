@@ -27,6 +27,15 @@ struct FakeServices : AppServices {
     void OpenPluginEditor(std::uint32_t) override { ++editorCalls; }
     void ReloadPlugin(std::uint32_t) override { ++reloadCalls; }
     bool PluginNeedsReload(std::uint32_t) const override { return needsReload; }
+    int instrumentChoose = 0;
+    int instrumentEditor = 0;
+    int instrumentReload = 0;
+    void ChooseInstrument(std::uint32_t) override { ++instrumentChoose; }
+    void OpenInstrumentEditor(std::uint32_t) override { ++instrumentEditor; }
+    void ReloadInstrument(std::uint32_t) override { ++instrumentReload; }
+    bool InstrumentNeedsReload(std::uint32_t) const override { return needsReload; }
+    int newInstrumentChannel = 0;
+    void ChooseInstrumentForNewChannel() override { ++newInstrumentChannel; }
     void ToggleRecord() override {}
     bool CanRecord() const override { return true; }
     void ChooseInputDevice() override {}
@@ -49,6 +58,7 @@ struct Fixture {
         controller.SetPluginForSelected(PluginRef{"/p/gain.clap", "com.test.gain", "Test Gain"});
         controller.Select(undo.Document().tracks.front().id);
         controller.SetPluginForSelected(PluginRef{"/p/gain.clap", "com.test.gain", "Test Gain"});
+        controller.SetInstrumentForSelected(PluginRef{"/p/synth.clap", "com.test.synth", "Test Synth"});
         // An input track with a take, so arm, monitor and clear-take are enabled too.
         const std::uint32_t id = undo.Document().tracks.front().id;
         undo.Do(MakeSetSource(undo.Document(), id, TrackSource::Input, false, 0));
@@ -267,6 +277,44 @@ TEST_CASE("plugin commands are enabled only when they apply") {
     CHECK_FALSE(cmds.Run("plugin.open_editor"));
     CHECK(cmds.Run("plugin.choose"));
     CHECK(f.services.chooseCalls == 1);
+}
+
+TEST_CASE("adding an instrument channel names it after the instrument, in one undo step") {
+    FakeServices services;
+    UndoStack undo;
+    Controller controller{undo, services};
+    controller.AddTrack();
+    const PluginRef synth{"/p/synth.clap", "com.test.synth", "Synth"};
+    controller.AddInstrumentChannel(synth);
+    controller.AddInstrumentChannel(synth);
+    const auto& tracks = undo.Document().tracks;
+    REQUIRE(tracks.size() == 3);
+    CHECK(tracks[1].name == "Synth");
+    CHECK(tracks[2].name == "Synth 2");
+    CHECK(tracks[2].instrument == synth);
+    CHECK(controller.SelectedTrack() == tracks[2].id);
+    CHECK(undo.UndoName() == "Add Synth 2");
+    undo.Undo();
+    CHECK(undo.Document().tracks.size() == 2);
+}
+
+TEST_CASE("instrument commands are enabled only when they apply, and leave the insert alone") {
+    Fixture f;
+    auto& cmds = f.controller.Commands();
+    CHECK(cmds.Run("instrument.open_editor"));
+    CHECK(f.services.instrumentEditor == 1);
+    CHECK(f.services.editorCalls == 0);
+    CHECK(cmds.Run("instrument.reload"));
+    CHECK(f.services.instrumentReload == 1);
+    CHECK(cmds.Run("instrument.remove"));
+    const Track& t = *f.undo.Document().FindTrack(*f.controller.SelectedTrack());
+    CHECK_FALSE(t.instrument.has_value());
+    CHECK(t.plugin.has_value());
+    CHECK_FALSE(cmds.Run("instrument.open_editor"));
+    CHECK_FALSE(cmds.Run("instrument.remove"));
+    CHECK(cmds.Run("instrument.choose"));
+    CHECK(f.services.instrumentChoose == 1);
+    CHECK(f.services.chooseCalls == 0);
 }
 
 } // TEST_SUITE

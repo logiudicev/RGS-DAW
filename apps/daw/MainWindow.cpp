@@ -630,7 +630,7 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         model::ClipKind kind = model::ClipKind::Pattern;
         std::uint32_t patternId = 0, trackId = 0;
     };
-    constexpr std::size_t kSections = 4;
+    constexpr std::size_t kSections = 5;
     std::vector<Item> sections[kSections];
     if (projectListStale_) {
         projectList_ = model::ListProjects(model::DefaultProjectsRoot()); // disk: only when something changed
@@ -671,16 +671,23 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         std::lock_guard lock(scanMutex_);
         for (const plugins::PluginInfo& pi : scanResult_.plugins) {
             model::PluginRef ref{pi.path, pi.id, pi.name};
-            sections[3].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
-                                   [this, ref] {
-                                       if (!controller_.SelectedTrack()) return;
-                                       controller_.SetPluginForSelected(ref);
-                                   },
-                                   "Add " + pi.name + " to the selected channel"});
+            if (plugins::IsInstrument(pi)) {
+                // Instruments make a new channel, as dropping one in FL Studio's Channel Rack does.
+                sections[3].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
+                                       [this, ref] { controller_.AddInstrumentChannel(ref); },
+                                       "Add a channel playing " + pi.name});
+            } else {
+                sections[4].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
+                                       [this, ref] {
+                                           if (!controller_.SelectedTrack()) return;
+                                           controller_.SetPluginForSelected(ref);
+                                       },
+                                       "Add " + pi.name + " to the selected channel's insert"});
+            }
         }
     }
 #endif
-    const char* titles[kSections] = {"Projects", "Patterns", "Takes", "Plugins"};
+    const char* titles[kSections] = {"Projects", "Patterns", "Takes", "Instruments", "Effects"};
 
     // Content height, then clamp the scroll.
     float content = 0;
@@ -720,7 +727,7 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         y += rowH;
         if (!browserOpen_[i]) continue;
         if (sections[i].empty()) {
-            const char* empties[kSections] = {"No saved projects yet", "No patterns", "No takes in this project", "Scanning or none found"};
+            const char* empties[kSections] = {"No saved projects yet", "No patterns", "No takes in this project", "Scanning or none found", "Scanning or none found"};
             const char* empty = empties[i];
             small_->Draw(list_, {tx, CentredY({r.x, y, r.w, rowH}, *small_)}, empty, theme::Sk().textFaint);
             y += rowH;

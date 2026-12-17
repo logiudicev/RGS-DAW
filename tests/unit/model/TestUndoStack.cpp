@@ -133,6 +133,40 @@ TEST_CASE("removing a track and undoing puts it back in the same place") {
     CHECK(undo.Document().tracks[1].id == 3);
 }
 
+TEST_CASE("choosing an instrument for an armed input channel disarms it in the same undo step") {
+    Project start;
+    Track t;
+    t.id = 1;
+    t.name = "Keys";
+    t.source = TrackSource::Input;
+    t.armed = true;
+    t.monitoring = true;
+    start.tracks = {t};
+    start.nextTrackId = 2;
+    UndoStack undo(start);
+    undo.Do(MakeSetInstrument(undo.Document(), 1, PluginRef{"/p/synth.clap", "com.test.synth", "Synth"}));
+    const Track& after = *undo.Document().FindTrack(1);
+    CHECK(after.HasInstrument());
+    CHECK(after.PlaysNotes());
+    CHECK_FALSE(after.armed);
+    CHECK_FALSE(after.monitoring);
+    CHECK(undo.UndoName() == "Play Keys with Synth");
+    undo.Undo();
+    CHECK(undo.Document().FindTrack(1)->armed);
+    CHECK_FALSE(undo.Document().FindTrack(1)->plugin.has_value());
+    // An insert effect leaves arming alone and doesn't make the input play notes.
+    undo.Do(MakeSetPlugin(undo.Document(), 1, PluginRef{"/p/comp.clap", "com.test.comp", "Comp"}));
+    CHECK(undo.Document().FindTrack(1)->armed);
+    CHECK_FALSE(undo.Document().FindTrack(1)->PlaysNotes());
+    // Instrument and insert live side by side.
+    undo.Do(MakeSetInstrument(undo.Document(), 1, PluginRef{"/p/synth.clap", "com.test.synth", "Synth"}));
+    CHECK(undo.Document().FindTrack(1)->plugin->name == "Comp");
+    CHECK(undo.Document().FindTrack(1)->instrument->name == "Synth");
+    undo.Do(MakeSetInstrument(undo.Document(), 1, std::nullopt));
+    CHECK(undo.UndoName() == "Remove Synth from Keys");
+    CHECK(undo.Document().FindTrack(1)->plugin.has_value());
+}
+
 } // TEST_SUITE
 
 TEST_CASE("a new undo stack never reuses a version (opening a project is always a change)") {

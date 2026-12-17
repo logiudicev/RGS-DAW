@@ -35,5 +35,7 @@ double FrameToBeat(const model::Project& project, std::uint64_t frame, double sa
 // The pitch of a MIDI note, and the level of the built-in voice at a velocity.
 float NoteHz(int key);
 inline constexpr float kVoiceLevel = 0.25f;
+// The key a step plays on an instrument: MIDI 60, as in FL Studio (it names it C5; we say C4).
+inline constexpr int kStepKey = 60;
 
 } // namespace rgsdaw::app

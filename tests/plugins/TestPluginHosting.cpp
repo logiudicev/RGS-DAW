@@ -29,6 +29,9 @@ constexpr const char* kCrashId = "com.squashedbuggames.test.crash";
 const std::string kVst3Bundle = (kGoodDir / "rgsdaw-test-vst3.vst3").string();
 constexpr const char* kVst3GainId = "524753445653543347414E3100000001";
 constexpr const char* kVst3CrashId = "52475344565354334352415300000002";
+constexpr const char* kVst3SynthId = "524753445653543353594E5400000003";
+constexpr const char* kSynthId = "com.squashedbuggames.test.synth";
+constexpr const char* kMidiSynthId = "com.squashedbuggames.test.midisynth";
 
 template <typename Pred>
 bool WaitFor(Pred pred, std::chrono::milliseconds timeout) {
@@ -60,6 +63,45 @@ void FillBlock(std::vector<float>& l, std::vector<float>& r, int block) {
     }
 }
 
+// Plays one note through an instrument plugin, block by block, and returns
+// the output. The note is on from frame `on` to `off` (absolute frames).
+std::vector<float> PlayNote(RemotePlugin& plugin, std::uint32_t blocks, std::uint32_t frames, std::uint64_t on,
+                            std::uint64_t off, std::uint8_t key, float velocity) {
+    std::vector<float> all, l(frames), r(frames);
+    for (std::uint32_t b = 0; b < blocks; ++b) {
+        const std::uint64_t start = std::uint64_t{b} * frames;
+        std::vector<rgsdaw::audio::NoteEvent> ev;
+        if (on >= start && on < start + frames) ev.push_back({static_cast<std::uint32_t>(on - start), rgsdaw::audio::NoteEventKind::On, key, velocity});
+        if (off >= start && off < start + frames) ev.push_back({static_cast<std::uint32_t>(off - start), rgsdaw::audio::NoteEventKind::Off, key, 0.0f});
+        plugin.Render(ev.data(), static_cast<std::uint32_t>(ev.size()), l.data(), r.data(), frames);
+        all.insert(all.end(), l.begin(), l.end());
+        if (!WaitFor([&] { return plugin.AllSentBlocksDone(); }, 1s)) break;
+    }
+    return all;
+}
+
+float Peak(const std::vector<float>& s, std::size_t from, std::size_t to) {
+    float p = 0.0f;
+    for (std::size_t i = from; i < std::min(to, s.size()); ++i) p = std::max(p, std::fabs(s[i]));
+    return p;
+}
+
+// Upward zero crossings per second over [from, to).
+double Hz(const std::vector<float>& s, std::size_t from, std::size_t to) {
+    int crossings = 0;
+    for (std::size_t i = from + 1; i < to; ++i) crossings += (s[i - 1] < 0.0f && s[i] >= 0.0f) ? 1 : 0;
+    return crossings * 48000.0 / static_cast<double>(to - from);
+}
+
+// Checks the sound of PlayNote(on 1000, off 6000, A4 at velocity 0.8) with one block of latency.
+void CheckNote(const std::vector<float>& out, std::uint32_t frames) {
+    const std::size_t on = 1000 + frames, off = 6000 + frames; // one block late
+    CHECK(Peak(out, 0, on) == 0.0f);
+    CHECK(Peak(out, on + 100, off - 100) == doctest::Approx(0.2f).epsilon(0.02)); // 0.25 x 0.8
+    CHECK(Hz(out, on + 100, off - 100) == doctest::Approx(440.0).epsilon(0.03));
+    CHECK(Peak(out, off + 500, out.size()) == 0.0f);
+}
+
 } // namespace
 
 TEST_SUITE("plugins/Scanner") {
@@ -75,7 +117,7 @@ TEST_CASE("scans a VST3 bundle out of process") {
     const fs::path cache = fs::temp_directory_path() / "rgsdaw-test-vst3-cache.tsv";
     fs::remove(cache);
     const auto first = ScanPlugins(RGSDAW_PLUGHOST, {kVst3Bundle}, cache, 5000);
-    REQUIRE(first.plugins.size() == 2);
+    REQUIRE(first.plugins.size() == 3);
     CHECK(first.failures.empty());
     CHECK(first.plugins[0].id == kVst3GainId);
     CHECK(first.plugins[0].name == "RGS Test Gain VST3");
@@ -86,9 +128,12 @@ TEST_CASE("scans a VST3 bundle out of process") {
     CHECK(std::string(FormatOf(kPluginFile)) == "CLAP");
     CHECK(std::string(FormatOf(kVst3Bundle + "/")) == "VST3");
     CHECK(first.plugins[1].id == kVst3CrashId);
+    CHECK(first.plugins[2].id == kVst3SynthId);
+    CHECK(IsInstrument(first.plugins[2]));
+    CHECK_FALSE(IsInstrument(first.plugins[0]));
     const auto second = ScanPlugins(RGSDAW_PLUGHOST, {kVst3Bundle}, cache, 5000);
     CHECK(second.filesCached == 1); // the bundle's binary is what's stamped
-    CHECK(second.plugins.size() == 2);
+    CHECK(second.plugins.size() == 3);
     fs::remove(cache);
 }
 
@@ -105,9 +150,12 @@ TEST_CASE("scans a plugin file out of process and caches the result") {
     const fs::path cache = fs::temp_directory_path() / "rgsdaw-test-plugin-cache.tsv";
     fs::remove(cache);
     const auto first = ScanPlugins(RGSDAW_PLUGHOST, {kPluginFile}, cache, 5000);
-    REQUIRE(first.plugins.size() == 2);
+    REQUIRE(first.plugins.size() == 4);
     CHECK(first.failures.empty());
     CHECK(first.filesScanned == 1);
+    CHECK(IsInstrument(first.plugins[2]));
+    CHECK(IsInstrument(first.plugins[3]));
+    CHECK_FALSE(IsInstrument(first.plugins[0]));
     CHECK(first.plugins[0].id == kGainId);
     CHECK(first.plugins[0].name == "RGS Test Gain");
     CHECK(first.plugins[0].vendor == "Squashed Bug Games");
@@ -116,7 +164,7 @@ TEST_CASE("scans a plugin file out of process and caches the result") {
     const auto second = ScanPlugins(RGSDAW_PLUGHOST, {kPluginFile}, cache, 5000);
     CHECK(second.filesCached == 1);
     CHECK(second.filesScanned == 0);
-    REQUIRE(second.plugins.size() == 2);
+    REQUIRE(second.plugins.size() == 4);
     CHECK(second.plugins[1].id == kCrashId);
     fs::remove(cache);
 }
@@ -128,7 +176,7 @@ TEST_CASE("a plugin that crashes or hangs while loading is reported, not fatal")
                                      kPluginFile},
                                     {}, 1000);
     const auto elapsed = std::chrono::steady_clock::now() - start;
-    CHECK(result.plugins.size() == 2); // the good file still scans
+    CHECK(result.plugins.size() == 4); // the good file still scans
     REQUIRE(result.failures.size() == 2);
     CHECK(result.failures[0].reason.find("crashed") != std::string::npos);
     CHECK(result.failures[1].reason.find("timed out") != std::string::npos);
@@ -310,6 +358,54 @@ TEST_CASE("VST3: asking a plugin without a window for its editor reports it") {
     REQUIRE(WaitFor([&] { return changes.load() > before; }, 5s));
     CHECK(plugin->Message().find("has no window") != std::string::npos);
     CHECK(plugin->GetState() == RemotePlugin::State::Running);
+}
+
+TEST_CASE("an instrument plays note events at their frames (CLAP note events)") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kSynthId, changes);
+    CheckNote(PlayNote(*plugin, 40, 256, 1000, 6000, 69, 0.8f), 256);
+    CHECK(plugin->LateBlocks() == 0);
+}
+
+TEST_CASE("an instrument that only takes MIDI gets MIDI note messages") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kMidiSynthId, changes);
+    const auto out = PlayNote(*plugin, 40, 256, 1000, 6000, 69, 0.8f);
+    // MIDI velocity is 1..127: 0.8 becomes 102/127.
+    const std::size_t on = 1000 + 256, off = 6000 + 256;
+    CHECK(Peak(out, 0, on) == 0.0f);
+    CHECK(Peak(out, on + 100, off - 100) == doctest::Approx(0.25f * 102.0f / 127.0f).epsilon(0.02));
+    CHECK(Hz(out, on + 100, off - 100) == doctest::Approx(440.0).epsilon(0.03));
+    CHECK(Peak(out, off + 500, out.size()) == 0.0f);
+}
+
+TEST_CASE("VST3: an instrument plays note events at their frames") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kVst3SynthId, changes, kVst3Bundle);
+    CheckNote(PlayNote(*plugin, 40, 256, 1000, 6000, 69, 0.8f), 256);
+}
+
+TEST_CASE("events of a block the host was too late for are carried to the next block") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kSynthId, changes);
+    constexpr std::uint32_t kFrames = 256;
+    std::vector<float> l(kFrames), r(kFrames);
+    using rgsdaw::audio::NoteEvent;
+    using rgsdaw::audio::NoteEventKind;
+    // Two blocks back to back without waiting: the second may find the host
+    // busy. Send a note on, then a note off in quick blocks, then wait.
+    const NoteEvent on{10, NoteEventKind::On, 69, 1.0f};
+    const NoteEvent off{20, NoteEventKind::Off, 69, 0.0f};
+    plugin->Render(&on, 1, l.data(), r.data(), kFrames);
+    for (int i = 0; i < 4; ++i) plugin->Render(i == 0 ? &off : nullptr, i == 0 ? 1u : 0u, l.data(), r.data(), kFrames);
+    // Whatever was late, the off must arrive: after a few settled blocks the synth is silent.
+    float last = 1.0f;
+    for (int i = 0; i < 20; ++i) {
+        REQUIRE(WaitFor([&] { return plugin->AllSentBlocksDone(); }, 1s));
+        plugin->Render(nullptr, 0, l.data(), r.data(), kFrames);
+        last = Peak(l, 0, kFrames);
+    }
+    CHECK(last == 0.0f);
 }
 
 TEST_CASE("the host executable missing is a launch error") {

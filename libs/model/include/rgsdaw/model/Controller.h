@@ -32,6 +32,13 @@ public:
     virtual void OpenPluginEditor(std::uint32_t trackId) { (void)trackId; }
     virtual void ReloadPlugin(std::uint32_t trackId) { (void)trackId; }
     virtual bool PluginNeedsReload(std::uint32_t trackId) const { (void)trackId; return false; }
+    // The channel's instrument: the same, for the plugin that makes its sound.
+    virtual void ChooseInstrument(std::uint32_t trackId) { (void)trackId; }
+    virtual void OpenInstrumentEditor(std::uint32_t trackId) { (void)trackId; }
+    virtual void ReloadInstrument(std::uint32_t trackId) { (void)trackId; }
+    virtual bool InstrumentNeedsReload(std::uint32_t trackId) const { (void)trackId; return false; }
+    // Opens the instrument chooser; the choice becomes a new channel.
+    virtual void ChooseInstrumentForNewChannel() {}
     // Recording. ToggleRecord starts recording armed tracks, or stops.
     virtual void ToggleRecord() {}
     virtual bool CanRecord() const { return false; }
@@ -94,6 +101,9 @@ public:
     // Adds a track with a default name and tone; selects it.
     void AddTrack();
     void SetPluginForSelected(std::optional<PluginRef> plugin);
+    void SetInstrumentForSelected(std::optional<PluginRef> instrument);
+    // A new channel after the selected one, named after the instrument and playing it (one undo step).
+    void AddInstrumentChannel(const PluginRef& instrument);
 
     // On-screen controls. Buttons run the same command as their key, on the
     // track they belong to (which becomes selected). Knob and fader drags use
@@ -109,6 +119,7 @@ public:
     void SetStep(std::uint32_t trackId, std::uint32_t step, bool on, const std::string& paintKey = {});
 
 private:
+    void AddTrackWith(const std::optional<PluginRef>& instrument);
     void RegisterAll();
     const Track* Selected() const;
 

@@ -184,7 +184,8 @@ public:
         return r == kResultOk || r == kNotImplemented;
     }
 
-    void Process(float* const* in, float* const* out, std::uint32_t frames) override {
+    void Process(float* const* in, float* const* out, std::uint32_t frames, const rgsdaw::audio::NoteEvent* events,
+                 std::uint32_t eventCount) override {
         float* inPtrs[2] = {in != nullptr ? in[0] : nullptr, in != nullptr ? in[inputChannels_ > 1 ? 1 : 0] : nullptr};
         float* outPtrs[2] = {out[0], out[1]};
         Vst::AudioBusBuffers inBus{};
@@ -198,6 +199,20 @@ public:
         outParams_.clearQueue();
         inEvents_.clear();
         outEvents_.clear();
+        for (std::uint32_t i = 0; i < eventCount && hasEventInput_; ++i) {
+            const rgsdaw::audio::NoteEvent& e = events[i];
+            Vst::Event ve{};
+            ve.busIndex = 0;
+            ve.sampleOffset = static_cast<int32>(e.frame);
+            if (e.kind == rgsdaw::audio::NoteEventKind::On) {
+                ve.type = Vst::Event::kNoteOnEvent;
+                ve.noteOn = {0, static_cast<int16>(e.key), 0.0f, e.velocity, 0, -1};
+            } else {
+                ve.type = Vst::Event::kNoteOffEvent;
+                ve.noteOff = {0, static_cast<int16>(e.key), 0.0f, -1, 0.0f};
+            }
+            inEvents_.addEvent(ve);
+        }
 
         Vst::ProcessData data{};
         data.processMode = Vst::kRealtime;
@@ -314,6 +329,8 @@ private:
             return false;
         }
         component_->activateBus(Vst::kAudio, Vst::kOutput, 0, true);
+        hasEventInput_ = component_->getBusCount(Vst::kEvent, Vst::kInput) > 0;
+        if (hasEventInput_) component_->activateBus(Vst::kEvent, Vst::kInput, 0, true);
         inputChannels_ = 0;
         if (ins > 0 && component_->getBusInfo(Vst::kAudio, Vst::kInput, 0, info) == kResultOk) {
             inputChannels_ = static_cast<std::uint32_t>(std::clamp(info.channelCount, 0, 2));
@@ -337,7 +354,8 @@ private:
     std::uint32_t inputChannels_ = 2;
     Vst::ParameterChanges inParams_;
     Vst::ParameterChanges outParams_;
-    Vst::EventList inEvents_;
+    bool hasEventInput_ = false;
+    Vst::EventList inEvents_{static_cast<int32>(rgsdaw::audio::kMaxBlockEvents)};
     Vst::EventList outEvents_;
 };
 

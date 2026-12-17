@@ -15,14 +15,14 @@ namespace {
 void AddPatternEvents(const model::Project& project, const model::Pattern& pattern, const model::Track& track,
                       double originBeat, double fromBeat, double toBeat, double sampleRate, audio::TrackSchedule& out) {
     const model::PatternChannel* pc = pattern.Find(track.id);
-    if (pc == nullptr || track.source != model::TrackSource::TestTone) return; // only the built-in voice plays notes
+    if (pc == nullptr || !track.PlaysNotes()) return; // the built-in voice or an instrument plays notes
     const double patternBeats = project.PatternBeats(pattern);
     if (patternBeats <= 0.0 || toBeat <= fromBeat) return;
     const double stepBeats = 1.0 / model::kStepsPerBeat;
     // First repeat that can reach fromBeat.
     double repeat = std::floor((fromBeat - originBeat) / patternBeats);
     for (double base = originBeat + repeat * patternBeats; base < toBeat; base += patternBeats) {
-        auto add = [&](double startInPattern, double lengthBeats, float hz, float velocity) {
+        auto add = [&](double startInPattern, double lengthBeats, float hz, int key, float velocity) {
             const double s = base + startInPattern;
             double e = s + lengthBeats;
             if (s < fromBeat - 1e-9 || s >= toBeat) return; // notes start inside the clip
@@ -32,14 +32,17 @@ void AddPatternEvents(const model::Project& project, const model::Pattern& patte
             n.end = std::max(n.start + 1, BeatToFrame(project, e, sampleRate));
             n.hz = hz;
             n.level = kVoiceLevel * velocity;
+            n.key = static_cast<std::uint8_t>(std::clamp(key, 0, 127));
+            n.velocity = velocity;
             out.notes.push_back(n);
         };
         for (std::size_t i = 0; i < pc->steps.size() && i < pattern.lengthSteps; ++i) {
-            if (pc->steps[i]) add(static_cast<double>(i) * stepBeats, stepBeats, track.toneHz, 0.8f);
+            // Steps play the channel's tone on the built-in voice, and C5 (MIDI 60) on an instrument, as in FL Studio.
+            if (pc->steps[i]) add(static_cast<double>(i) * stepBeats, stepBeats, track.toneHz, kStepKey, 0.8f);
         }
         for (const model::Note& note : pc->notes) {
             if (note.start >= static_cast<double>(pattern.lengthSteps)) continue;
-            add(note.start * stepBeats, note.length * stepBeats, NoteHz(note.key), note.velocity);
+            add(note.start * stepBeats, note.length * stepBeats, NoteHz(note.key), note.key, note.velocity);
         }
     }
 }

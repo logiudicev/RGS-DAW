@@ -124,25 +124,58 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
                          });
         x += knobW + std::round(6 * s);
 
-        // Name button: click selects, double-click opens the plugin (or the chooser).
+        // Name button: click selects; double-click opens the channel's instrument
+        // window (or the instrument chooser, or reloads a crashed instrument).
         {
             const ui::Rect nb{x, row.y + std::round(3 * s), nameW, row.h - std::round(6 * s)};
             const ui::WidgetId nid = ui::MakeWidgetId(kWRackName, id);
-            const bool hasEditor = track.plugin.has_value();
-            Interact(nid, nb, [this, id, hasEditor](const ui::PointerEvent& e) {
+            const SlotState inst = track.instrument ? PluginSlotState(id, true) : SlotState::None;
+            std::string_view control = "channel.instrument_slot";
+            std::string tip = track.SourceLabel() + "  -  double-click to choose an instrument (G)";
+            ui::Color dot = theme::Sk().textFaint;
+            if (track.instrument) {
+                switch (inst) {
+                case SlotState::Running:
+                    control = "channel.instrument_window";
+                    dot = theme::Sk().good;
+                    tip = track.instrument->name + "  -  double-click for its window (Shift+E)";
+                    break;
+                case SlotState::Starting:
+                    control = "channel.instrument_window";
+                    dot = theme::Sk().warning;
+                    tip = track.instrument->name + " is starting";
+                    break;
+                case SlotState::Crashed:
+                case SlotState::Failed:
+                    control = "channel.instrument_reload";
+                    dot = theme::Sk().danger;
+                    tip = track.instrument->name + (inst == SlotState::Crashed ? " crashed" : " failed to load") +
+                          "  -  double-click to reload (Shift+R)";
+                    break;
+                case SlotState::None:
+                    tip = track.instrument->name + "  -  plugins aren't available in this build";
+                    break;
+                }
+            }
+            Interact(nid, nb, [this, id, control](const ui::PointerEvent& e) {
                 if (e.kind == ui::PointerEventKind::Click) controller_.Select(id);
-                if (e.kind == ui::PointerEventKind::DoubleClick) RunControl(hasEditor ? "channel.plugin_window" : "channel.plugin_slot", id);
+                if (e.kind == ui::PointerEventKind::DoubleClick) RunControl(control, id);
             });
             const ui::ControlState cs = pointer_.StateOf(nid);
             p.FillRound(nb, 5 * s, cs == ui::ControlState::Pressed ? theme::Sk().facePressed
                                                                     : (cs == ui::ControlState::Hover ? theme::Sk().faceHover : theme::Sk().face));
             p.FillRound({nb.x, nb.y, std::round(4 * s), nb.h}, 2 * s, track.muted ? theme::WithAlpha(color, 90) : color);
-            const std::string label = track.plugin ? track.name + "  -  " + track.plugin->name : track.name;
-            regular_->Draw(list_, {nb.x + std::round(11 * s), CentredY(nb, *regular_)}, FitText(*regular_, label, nb.w - 16 * s),
-                           track.muted ? theme::Sk().textDim : theme::Sk().text);
-            if (cs == ui::ControlState::Hover) {
-                DrawTooltip(p, nb, track.SourceLabel() + (hasEditor ? "  -  double-click for the plugin window" : "  -  double-click to add a plugin"));
+            float textRight = nb.Right() - std::round(6 * s);
+            if (track.instrument) {
+                // Instrument status: a small dot at the right end of the button.
+                const float r = std::round(3 * s);
+                p.FillRound({textRight - 2 * r, nb.y + nb.h * 0.5f - r, 2 * r, 2 * r}, r, dot);
+                textRight -= 2 * r + std::round(6 * s);
             }
+            regular_->Draw(list_, {nb.x + std::round(11 * s), CentredY(nb, *regular_)},
+                           FitText(*regular_, track.name, textRight - nb.x - 11 * s),
+                           track.muted ? theme::Sk().textDim : theme::Sk().text);
+            if (cs == ui::ControlState::Hover) DrawTooltip(p, nb, tip);
             x = nb.Right() + std::round(14 * s);
         }
 
@@ -207,7 +240,25 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
             p.Line({cx - a, cy}, {cx + a, cy}, std::max(1.5f, 1.6f * s), c);
             p.Line({cx, cy - a}, {cx, cy + a}, std::max(1.5f, 1.6f * s), c);
             regular_->Draw(list_, {cx + std::round(14 * s), CentredY(row, *regular_)}, "Add channel", c);
-            if (cs == ui::ControlState::Hover) DrawTooltip(p, row, "Add a channel (Ctrl+T)");
+            if (cs == ui::ControlState::Hover) DrawTooltip(p, row, "Add a channel with the built-in voice (Ctrl+T)");
+        }
+        const ui::Rect irow{row.Right() + std::round(8 * s), y, std::round(200 * s), rowH};
+        if (irow.y <= body.Bottom() && CanChoosePlugin()) {
+            const ui::WidgetId iid = ui::MakeWidgetId(kWRackAdd, 1);
+            Interact(iid, irow, [this](const ui::PointerEvent& e) {
+                if (e.kind == ui::PointerEventKind::Click) RunControl("rack.add_instrument");
+            });
+            const ui::ControlState cs = pointer_.StateOf(iid);
+            p.FillRound(irow, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, cs == ui::ControlState::Pressed ? theme::Sk().wellPressed
+                                                                                        : (cs == ui::ControlState::Hover ? theme::Sk().rowHover : theme::Sk().panelBody));
+            const float cx = irow.x + std::round(14 * s);
+            const float cy = irow.y + irow.h * 0.5f;
+            const float a = 5 * s;
+            const ui::Color c = cs == ui::ControlState::Normal ? theme::Sk().textDim : theme::Sk().text;
+            p.Line({cx - a, cy}, {cx + a, cy}, std::max(1.5f, 1.6f * s), c);
+            p.Line({cx, cy - a}, {cx, cy + a}, std::max(1.5f, 1.6f * s), c);
+            regular_->Draw(list_, {cx + std::round(14 * s), CentredY(irow, *regular_)}, "Add instrument", c);
+            if (cs == ui::ControlState::Hover) DrawTooltip(p, irow, "Add a channel playing a plugin instrument (Ctrl+Shift+T)");
         }
     }
 

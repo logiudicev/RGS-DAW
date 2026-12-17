@@ -9,9 +9,13 @@
 // block of latency, and the DAW's audio thread never waits for the host: a
 // late or dead host means that block is silent.
 //
+// Note events for instruments travel with the input in the same slot, at
+// frames inside that block.
+//
 // Slot safety: the DAW only writes request n if doneSeq >= n - 1, so the host
 // has finished request n - 2, which used the same slot.
 
+#include "rgsdaw/audio/RenderGraph.h"
 #include "rgsdaw/core/Realtime.h"
 
 #include <atomic>
@@ -20,12 +24,14 @@
 namespace rgsdaw::plugins {
 
 inline constexpr std::uint32_t kSharedAudioMagic = 0x52475344; // "RGSD"
-inline constexpr std::uint32_t kSharedAudioVersion = 1;
+inline constexpr std::uint32_t kSharedAudioVersion = 2;
 inline constexpr std::uint32_t kMaxBlockFrames = 4096;
 inline constexpr std::uint32_t kChannels = 2;
 
 struct alignas(core::kCacheLineSize) AudioSlot {
     std::uint32_t frames = 0;
+    std::uint32_t eventCount = 0; // in[] slots only
+    audio::NoteEvent events[audio::kMaxBlockEvents];
     float samples[kChannels][kMaxBlockFrames];
 };
 

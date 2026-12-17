@@ -33,6 +33,7 @@ int Project::IndexOf(std::uint32_t id) const noexcept {
 }
 
 std::string Track::SourceLabel() const {
+    if (HasInstrument()) return instrument->name;
     if (source == TrackSource::TestTone) {
         char text[48];
         std::snprintf(text, sizeof(text), "Test tone %.0f Hz", static_cast<double>(toneHz));
@@ -206,7 +207,7 @@ public:
         if (Track* t = p.FindTrack(id_)) t->plugin = from_;
     }
     std::string Name() const override {
-        return to_ ? "Add " + to_->name + " to " + trackName_ : "Remove plugin from " + trackName_;
+        return to_ ? "Add " + to_->name + " to " + trackName_ : "Remove " + (from_ ? from_->name : std::string("plugin")) + " from " + trackName_;
     }
 
 private:
@@ -258,6 +259,22 @@ std::unique_ptr<Edit> MakeSetPlugin(const Project& project, std::uint32_t trackI
     const Track* t = project.FindTrack(trackId);
     if (t == nullptr || t->plugin == plugin) return nullptr;
     return std::make_unique<SetPlugin>(trackId, t->name, t->plugin, std::move(plugin));
+}
+
+std::unique_ptr<Edit> MakeSetInstrument(const Project& project, std::uint32_t trackId, std::optional<PluginRef> instrument) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || t->instrument == instrument) return nullptr;
+    Project after = project;
+    Track* a = after.FindTrack(trackId);
+    a->instrument = instrument;
+    if (instrument) {
+        // The instrument makes the channel's sound: it no longer records or monitors an input.
+        a->armed = false;
+        a->monitoring = false;
+    }
+    const std::string name = instrument ? "Play " + t->name + " with " + instrument->name
+                                        : "Remove " + t->instrument->name + " from " + t->name;
+    return MakeSnapshotEdit(project, std::move(after), name);
 }
 
 std::unique_ptr<Edit> MakeSetPan(const Project& project, std::uint32_t trackId, float pan) {

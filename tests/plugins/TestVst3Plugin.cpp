@@ -4,12 +4,18 @@
 //   RGS Test Gain VST3   halves the signal
 //   RGS Test Crash VST3  passes audio through, then crashes the host process
 //                        (SIGSEGV) on its 100th block
+//   RGS Test Synth VST3  instrument: a sine per held note, level 0.25 x velocity
 
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
+#include <algorithm>
 #include "public.sdk/source/main/pluginfactory.h"
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 
+#include "pluginterfaces/vst/ivstevents.h"
+
+#include <cmath>
 #include <csignal>
+#include <cstring>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -62,6 +68,92 @@ private:
     int blocks_ = 0;
 };
 
+class TestSynth : public SingleComponentEffect {
+public:
+    static FUnknown* Create(void*) { return static_cast<IAudioProcessor*>(new TestSynth()); }
+
+    tresult PLUGIN_API initialize(FUnknown* context) override {
+        const tresult result = SingleComponentEffect::initialize(context);
+        if (result != kResultOk) return result;
+        addAudioOutput(STR16("Stereo Out"), SpeakerArr::kStereo);
+        addEventInput(STR16("Notes"), 1);
+        return kResultOk;
+    }
+
+    tresult PLUGIN_API setBusArrangements(SpeakerArrangement* inputs, int32 numIns, SpeakerArrangement* outputs,
+                                          int32 numOuts) override {
+        if (numIns == 0 && numOuts == 1 && outputs[0] == SpeakerArr::kStereo) {
+            return SingleComponentEffect::setBusArrangements(inputs, numIns, outputs, numOuts);
+        }
+        return kResultFalse;
+    }
+
+    tresult PLUGIN_API canProcessSampleSize(int32 size) override {
+        return size == kSample32 ? kResultTrue : kResultFalse;
+    }
+
+    tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override {
+        sampleRate_ = setup.sampleRate;
+        return SingleComponentEffect::setupProcessing(setup);
+    }
+
+    tresult PLUGIN_API process(ProcessData& data) override {
+        if (data.numSamples <= 0 || data.numOutputs < 1) return kResultOk;
+        float* l = data.outputs[0].channelBuffers32[0];
+        float* r = data.outputs[0].channelBuffers32[1];
+        const auto frames = static_cast<int32>(data.numSamples);
+        std::memset(l, 0, static_cast<std::size_t>(frames) * sizeof(float));
+        std::memset(r, 0, static_cast<std::size_t>(frames) * sizeof(float));
+        int32 at = 0;
+        const int32 count = data.inputEvents ? data.inputEvents->getEventCount() : 0;
+        for (int32 i = 0; i < count; ++i) {
+            Event e{};
+            if (data.inputEvents->getEvent(i, e) != kResultOk) continue;
+            const int32 when = std::min(std::max(e.sampleOffset, 0), frames);
+            Render(l, r, at, when);
+            at = when;
+            if (e.type == Event::kNoteOnEvent) {
+                for (Voice& v : voices_) {
+                    if (v.key < 0) {
+                        v = {e.noteOn.pitch, 0.0, 0.25f * e.noteOn.velocity};
+                        break;
+                    }
+                }
+            } else if (e.type == Event::kNoteOffEvent) {
+                for (Voice& v : voices_) {
+                    if (v.key == e.noteOff.pitch) {
+                        v.key = -1;
+                        break;
+                    }
+                }
+            }
+        }
+        Render(l, r, at, frames);
+        return kResultOk;
+    }
+
+private:
+    struct Voice {
+        int key = -1;
+        double phase = 0.0;
+        float level = 0.0f;
+    };
+    void Render(float* l, float* r, int32 from, int32 to) {
+        for (Voice& v : voices_) {
+            if (v.key < 0) continue;
+            const double step = 2.0 * 3.14159265358979 * 440.0 * std::pow(2.0, (v.key - 69) / 12.0) / sampleRate_;
+            for (int32 i = from; i < to; ++i) {
+                const float x = v.level * static_cast<float>(std::sin(v.phase));
+                l[i] += x;
+                r[i] += x;
+                v.phase += step;
+            }
+        }
+    }
+    double sampleRate_ = 48000.0;
+    Voice voices_[16];
+};
+
 } // namespace
 
 BEGIN_FACTORY_DEF("Squashed Bug Games", "https://github.com/logiudicev/RGS-DAW", "")
@@ -73,5 +165,9 @@ DEF_CLASS2(INLINE_UID(0x52475344, 0x56535433, 0x47414E31, 0x00000001), PClassInf
 DEF_CLASS2(INLINE_UID(0x52475344, 0x56535433, 0x43524153, 0x00000002), PClassInfo::kManyInstances,
            kVstAudioEffectClass, "RGS Test Crash VST3", Vst::kDistributable, "Fx", "1.0.0", kVstVersionString,
            TestEffect::CreateCrash)
+
+DEF_CLASS2(INLINE_UID(0x52475344, 0x56535433, 0x53594E54, 0x00000003), PClassInfo::kManyInstances,
+           kVstAudioEffectClass, "RGS Test Synth VST3", Vst::kDistributable, "Instrument|Synth", "1.0.0",
+           kVstVersionString, TestSynth::Create)
 
 END_FACTORY

@@ -94,7 +94,7 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
         return;
     }
     r.RejectUnknown(j, path, {"id", "name", "source", "toneHz", "stereo", "inputChannel", "gainDb", "pan", "muted",
-                              "armed", "monitoring", "take", "plugin", "color", "output", "sends"});
+                              "armed", "monitoring", "take", "plugin", "instrument", "color", "output", "sends"});
     std::int64_t id = 0;
     if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, id)) t.id = static_cast<std::uint32_t>(id);
     if (r.String(r.Get(j, path, "name", true), path + "/name", t.name) && t.name.empty()) r.Error(path + "/name", "must not be empty");
@@ -146,20 +146,24 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
         if (IsValidProjectRelativePath(take)) t.take = take;
         else r.Error(path + "/take", "must be a path inside the project folder: \"" + take + "\"");
     }
-    if (const Json* p = r.Get(j, path, "plugin", false)) {
-        const std::string pp = path + "/plugin";
+    auto readPlugin = [&](const char* key, std::optional<PluginRef>& dest) {
+        const Json* p = r.Get(j, path, key, false);
+        if (p == nullptr) return;
+        const std::string pp = path + "/" + key;
         if (!p->is_object()) {
             r.Error(pp, "must be an object");
-        } else {
-            r.RejectUnknown(*p, pp, {"path", "id", "name"});
-            PluginRef ref;
-            // Read all three so every missing field is reported, not just the first.
-            const bool hasPath = r.String(r.Get(*p, pp, "path", true), pp + "/path", ref.path);
-            const bool hasId = r.String(r.Get(*p, pp, "id", true), pp + "/id", ref.pluginId);
-            const bool hasName = r.String(r.Get(*p, pp, "name", true), pp + "/name", ref.name);
-            if (hasPath && hasId && hasName) t.plugin = ref;
+            return;
         }
-    }
+        r.RejectUnknown(*p, pp, {"path", "id", "name"});
+        PluginRef ref;
+        // Read all three so every missing field is reported, not just the first.
+        const bool hasPath = r.String(r.Get(*p, pp, "path", true), pp + "/path", ref.path);
+        const bool hasId = r.String(r.Get(*p, pp, "id", true), pp + "/id", ref.pluginId);
+        const bool hasName = r.String(r.Get(*p, pp, "name", true), pp + "/name", ref.name);
+        if (hasPath && hasId && hasName) dest = ref;
+    };
+    readPlugin("plugin", t.plugin);
+    readPlugin("instrument", t.instrument);
     if (t.source != TrackSource::Input && (t.armed || t.monitoring)) {
         r.Error(path, "only input tracks can be armed or monitored");
     }
@@ -492,6 +496,9 @@ std::string WriteProjectJson(const Project& p) {
         }
         if (t.take) j["take"] = *t.take;
         if (t.plugin) j["plugin"] = Json{{"path", t.plugin->path}, {"id", t.plugin->pluginId}, {"name", t.plugin->name}};
+        if (t.instrument) {
+            j["instrument"] = Json{{"path", t.instrument->path}, {"id", t.instrument->pluginId}, {"name", t.instrument->name}};
+        }
         j["color"] = t.color;
         if (t.outputBus != kMasterBus) j["output"] = t.outputBus;
         if (!t.sends.empty()) {

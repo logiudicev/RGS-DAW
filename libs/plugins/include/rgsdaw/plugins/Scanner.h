@@ -21,6 +21,9 @@ struct PluginInfo {
     std::string features;
 };
 
+// True for instruments (CLAP feature "instrument", VST3 category "Instrument").
+bool IsInstrument(const PluginInfo& info);
+
 struct ScanFailure {
     std::string path;
     std::string reason; // "timed out", "crashed (signal 11 SIGSEGV)", ...

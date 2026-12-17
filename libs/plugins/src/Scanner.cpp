@@ -3,6 +3,7 @@
 #include "rgsdaw/plugins/Protocol.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -62,6 +63,12 @@ fs::path DefaultCacheFile() {
         return {};
     }
     return base / "rgs-daw" / "plugin-cache.tsv";
+}
+
+bool IsInstrument(const PluginInfo& info) {
+    std::string f = info.features;
+    std::transform(f.begin(), f.end(), f.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return f.find("instrument") != std::string::npos;
 }
 
 const char* FormatOf(const fs::path& file) {

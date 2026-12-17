@@ -4,6 +4,8 @@
 
 #include "HostLoop.h"
 
+#include "rgsdaw/audio/RenderGraph.h"
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -25,7 +27,9 @@ public:
     // Audio thread.
     virtual bool StartProcessing() = 0;
     // in: InputChannels() channels (may be null if 0); out: 2 channels.
-    virtual void Process(float* const* in, float* const* out, std::uint32_t frames) = 0;
+    // events: note events at frames inside this block, in frame order.
+    virtual void Process(float* const* in, float* const* out, std::uint32_t frames,
+                         const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount) = 0;
     virtual void StopProcessing() = 0;
 
     // Main thread. Editor windows.

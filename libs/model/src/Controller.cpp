@@ -70,7 +70,11 @@ void Controller::SelectPattern(std::uint32_t patternId) {
     if (undo_.Document().FindPattern(patternId) != nullptr) selectedPattern_ = patternId;
 }
 
-void Controller::AddTrack() {
+void Controller::AddTrack() { AddTrackWith(std::nullopt); }
+
+void Controller::AddInstrumentChannel(const PluginRef& instrument) { AddTrackWith(instrument); }
+
+void Controller::AddTrackWith(const std::optional<PluginRef>& instrument) {
     const Project& p = undo_.Document();
     Track track;
     track.id = p.nextTrackId;
@@ -78,6 +82,15 @@ void Controller::AddTrack() {
     track.toneHz = kTones[(track.id - 1) % (sizeof(kTones) / sizeof(kTones[0]))];
     track.gainDb = -6.0f;
     track.color = static_cast<std::uint8_t>((track.id - 1) % 8);
+    if (instrument) {
+        track.instrument = instrument;
+        // "Synth", then "Synth 2", ... so channels stay tellable apart.
+        std::string name = instrument->name;
+        for (int n = 2; std::any_of(p.tracks.begin(), p.tracks.end(), [&](const Track& t) { return t.name == name; }); ++n) {
+            name = instrument->name + " " + std::to_string(n);
+        }
+        track.name = name;
+    }
     const int index = selected_ ? p.IndexOf(*selected_) + 1 : static_cast<int>(p.tracks.size());
     undo_.Do(MakeAddTrack(track, index));
     selected_ = track.id;
@@ -86,6 +99,12 @@ void Controller::AddTrack() {
 void Controller::SetPluginForSelected(std::optional<PluginRef> plugin) {
     if (const Track* t = Selected()) {
         undo_.Do(MakeSetPlugin(undo_.Document(), t->id, std::move(plugin)));
+    }
+}
+
+void Controller::SetInstrumentForSelected(std::optional<PluginRef> instrument) {
+    if (const Track* t = Selected()) {
+        undo_.Do(MakeSetInstrument(undo_.Document(), t->id, std::move(instrument)));
     }
 }
 
@@ -200,6 +219,21 @@ void Controller::RegisterAll() {
     commands_.Add({"plugin.reload", "Reload crashed plugin", {{Letter('r'), kModNone}}, false,
                    [this] { return selected_ && services_.PluginNeedsReload(*selected_); },
                    [this] { if (selected_) services_.ReloadPlugin(*selected_); }});
+
+    // The channel's instrument (FL Studio calls it the channel's generator: G).
+    auto hasInstrument = [this] { const Track* t = Selected(); return t != nullptr && t->instrument.has_value(); };
+    commands_.Add({"instrument.choose", "Choose channel instrument", {{Letter('g'), kModNone}}, false,
+                   [this, hasTrack] { return hasTrack() && services_.CanChoosePlugin(); },
+                   [this] { if (selected_) services_.ChooseInstrument(*selected_); }});
+    commands_.Add({"track.add_instrument", "Add a channel with an instrument", {{Letter('t'), kModCtrl | kModShift}}, false,
+                   [this] { return services_.CanChoosePlugin(); }, [this] { services_.ChooseInstrumentForNewChannel(); }});
+    commands_.Add({"instrument.remove", "Remove channel instrument", {{Letter('g'), kModShift}}, false, hasInstrument,
+                   [this] { SetInstrumentForSelected(std::nullopt); }});
+    commands_.Add({"instrument.open_editor", "Open instrument window", {{Letter('e'), kModShift}}, false, hasInstrument,
+                   [this] { if (selected_) services_.OpenInstrumentEditor(*selected_); }});
+    commands_.Add({"instrument.reload", "Reload crashed instrument", {{Letter('r'), kModShift}}, false,
+                   [this] { return selected_ && services_.InstrumentNeedsReload(*selected_); },
+                   [this] { if (selected_) services_.ReloadInstrument(*selected_); }});
 
     commands_.Add({"file.new", "New project", {{Letter('n'), kModCtrl}}, false, nullptr, [this] { services_.NewProject(); }});
     commands_.Add({"file.open", "Open project", {{Letter('o'), kModCtrl}}, false, nullptr, [this] { services_.OpenProject(); }});

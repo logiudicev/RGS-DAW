@@ -53,6 +53,10 @@ public:
     // Auditions a note on the built-in voice, through Master, playing or not
     // (clicking a piano key or placing a note). A new one replaces the last.
     void PreviewNote(float hz, float level, double seconds) noexcept;
+    // The same through a channel: if the channel has an instrument, the
+    // instrument plays `key` (and the channel's fader and sends apply);
+    // otherwise the built-in voice plays `hz` through Master.
+    void PreviewNote(std::uint32_t trackId, int key, float velocity, float hz, float level, double seconds) noexcept;
     // Moves the playhead (playing or stopped); applied at the next block.
     void Seek(std::uint64_t frame) noexcept;
     // Output peaks since the previous call (resets them).
@@ -81,6 +85,10 @@ private:
                      bool recording) noexcept RGSDAW_NONBLOCKING;
     static bool RenderScheduledNotes(const TrackSchedule& s, double sampleRate, std::uint64_t position,
                                      std::uint32_t frames, float* out) noexcept RGSDAW_NONBLOCKING;
+    // Fills graph.events with this chunk's note events for an instrument
+    // channel and returns how many. Keeps track.held up to date.
+    std::uint32_t BuildInstrumentEvents(RenderGraph& graph, TrackNode& track, std::uint64_t position, std::uint32_t frames,
+                                        bool playing) noexcept RGSDAW_NONBLOCKING;
     static bool RenderScheduledAudio(const TrackSchedule& s, const Clip& take, double sampleRate, std::uint64_t position,
                                      std::uint32_t frames, float* outL, float* outR) noexcept RGSDAW_NONBLOCKING;
     static void AddSend(RenderGraph& graph, SendNode& send, const float* srcL, const float* srcR, PanGains pan,
@@ -107,6 +115,19 @@ private:
     std::uint32_t previewSeen_ = 0;          // audio thread
     ScheduledNote previewNote_{};            // audio thread: start 0, end = length
     std::uint64_t previewPos_ = ~std::uint64_t{0}; // audio thread: frames into the note, or none
+    std::atomic<std::uint32_t> previewTrack_{0};    // 0: built-in voice
+    std::atomic<int> previewKey_{60};
+    std::atomic<float> previewVelocity_{0.8f};
+    // Audio thread: the instrument preview note.
+    struct InstrumentPreview {
+        std::uint32_t track = 0;         // 0: none
+        std::uint8_t key = 60;
+        float velocity = 0.8f;
+        bool onPending = false;
+        std::uint64_t framesLeft = 0;    // until its note-off
+        std::uint32_t releaseTrack = 0;  // a replaced preview still to release
+        std::uint8_t releaseKey = 0;
+    } instPreview_;
     std::atomic<std::uint64_t> position_{0};
     std::atomic<float> peakLeft_{0.0f};
     std::atomic<float> peakRight_{0.0f};

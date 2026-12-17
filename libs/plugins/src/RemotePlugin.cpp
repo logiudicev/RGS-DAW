@@ -195,6 +195,18 @@ void RemotePlugin::Watch() {
 }
 
 void RemotePlugin::Process(float* left, float* right, std::uint32_t frames) noexcept {
+    Exchange(nullptr, 0, left, right, frames);
+}
+
+void RemotePlugin::Render(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
+                          std::uint32_t frames) noexcept {
+    std::memset(left, 0, frames * sizeof(float));
+    std::memset(right, 0, frames * sizeof(float));
+    Exchange(events, count, left, right, frames);
+}
+
+void RemotePlugin::Exchange(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
+                            std::uint32_t frames) noexcept {
     SharedAudio& s = *shared_;
     const std::uint32_t n = sent_;
     const std::uint32_t done = s.doneSeq.load(std::memory_order_acquire);
@@ -209,6 +221,29 @@ void RemotePlugin::Process(float* left, float* right, std::uint32_t frames) noex
         in.frames = frames;
         std::memcpy(in.samples[0], left, frames * sizeof(float));
         std::memcpy(in.samples[1], right, frames * sizeof(float));
+        // Events: anything carried from late blocks first (at frame 0), then this block's.
+        std::uint32_t n2 = 0;
+        for (std::uint32_t i = 0; i < carriedCount_ && n2 < audio::kMaxBlockEvents; ++i) in.events[n2++] = carried_[i];
+        carriedCount_ = 0;
+        for (std::uint32_t i = 0; i < count && n2 < audio::kMaxBlockEvents; ++i) in.events[n2++] = events[i];
+        in.eventCount = n2;
+    } else {
+        // Not sent: keep the events for the next block that goes out. Ons
+        // that no longer fit are dropped; offs are kept first.
+        for (std::uint32_t i = 0; i < count; ++i) {
+            audio::NoteEvent e = events[i];
+            e.frame = 0;
+            if (carriedCount_ < audio::kMaxBlockEvents) {
+                carried_[carriedCount_++] = e;
+            } else if (e.kind == audio::NoteEventKind::Off) {
+                for (std::uint32_t j = 0; j < carriedCount_; ++j) {
+                    if (carried_[j].kind == audio::NoteEventKind::On) {
+                        carried_[j] = e;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     // Output last block's processed audio, or silence if it isn't there.

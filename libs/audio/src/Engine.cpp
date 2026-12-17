@@ -124,6 +124,9 @@ void Engine::SwapInNewGraph() noexcept {
                         track.phase = old.phase;
                         track.appliedGain = old.appliedGain;
                         track.appliedPan = old.appliedPan;
+                        track.held = old.held;
+                        track.instrumentNext = old.instrumentNext;
+                        track.scheduleChanged = track.schedule != old.schedule;
                         // Sends keep their ramp when they still go to the same bus.
                         for (SendNode& send : track.sends) {
                             if (send.busIndex < 0 || static_cast<std::size_t>(send.busIndex) >= next->buses.size()) continue;
@@ -232,8 +235,13 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         bool audible = false;
         bool mono = true;
 
-        // Sequenced tracks: the built-in voice plays its notes; the take plays in its regions.
-        if (track.schedule && playing && track.source == SourceKind::TestTone) {
+        if (track.instrument) {
+            // The instrument makes the channel's sound, every block, so its tails ring out.
+            const std::uint32_t count = BuildInstrumentEvents(graph, track, position, frames, playing);
+            track.instrument->Render(graph.events.data(), count, scratchL, scratchR, frames);
+            audible = true;
+            mono = false;
+        } else if (track.schedule && playing && track.source == SourceKind::TestTone) {
             audible = RenderScheduledNotes(*track.schedule, graph.sampleRate, position, frames, scratchL);
             if (audible) std::memcpy(scratchR, scratchL, frames * sizeof(float));
         } else if (track.source == SourceKind::TestTone) {
@@ -421,6 +429,128 @@ void Engine::PreviewNote(float hz, float level, double seconds) noexcept {
     previewSerial_.fetch_add(1, std::memory_order_release);
 }
 
+void Engine::PreviewNote(std::uint32_t trackId, int key, float velocity, float hz, float level, double seconds) noexcept {
+    previewTrack_.store(trackId, std::memory_order_relaxed);
+    previewKey_.store(key, std::memory_order_relaxed);
+    previewVelocity_.store(velocity, std::memory_order_relaxed);
+    previewHz_.store(hz, std::memory_order_relaxed);
+    previewLevel_.store(level, std::memory_order_relaxed);
+    previewSeconds_.store(seconds, std::memory_order_relaxed);
+    previewSerial_.fetch_add(1, std::memory_order_release);
+}
+
+std::uint32_t Engine::BuildInstrumentEvents(RenderGraph& graph, TrackNode& track, std::uint64_t position,
+                                            std::uint32_t frames, bool playing) noexcept {
+    NoteEvent* ev = graph.events.data();
+    const std::uint32_t cap = static_cast<std::uint32_t>(graph.events.size());
+    std::uint32_t count = 0;
+    auto add = [&](std::uint32_t frame, NoteEventKind kind, std::uint8_t key, float velocity) {
+        if (kind == NoteEventKind::Off) {
+            if (track.held[key] == 0) return;
+            --track.held[key];
+        } else {
+            if (count >= cap - 16) return; // keep room so note-offs are never lost
+            if (track.held[key] == 255) return;
+            ++track.held[key];
+        }
+        if (count < cap) ev[count++] = {frame, kind, key, velocity};
+    };
+    auto releaseAll = [&](std::uint32_t frame) {
+        for (std::uint32_t k = 0; k < 128; ++k) {
+            while (track.held[k] > 0) add(frame, NoteEventKind::Off, static_cast<std::uint8_t>(k), 0.0f);
+        }
+    };
+
+    if (!playing) {
+        if (track.instrumentNext != TrackNode::kNotPlaying) {
+            releaseAll(0); // stopped: let go of everything (tails still ring)
+            track.instrumentNext = TrackNode::kNotPlaying;
+        }
+    } else {
+        if (track.instrumentNext != TrackNode::kNotPlaying && track.instrumentNext != position) {
+            releaseAll(0); // loop wrap or seek: what was held belongs to another part of the song
+        }
+        track.instrumentNext = position + frames;
+        if (track.scheduleChanged) {
+            // The song was edited while playing: let go of held keys no note covers any more.
+            track.scheduleChanged = false;
+            for (std::uint32_t k = 0; k < 128; ++k) {
+                if (track.held[k] == 0) continue;
+                bool covered = false;
+                if (track.schedule) {
+                    const TrackSchedule& sc = *track.schedule;
+                    const std::uint64_t from = position > sc.longestNote ? position - sc.longestNote : 0;
+                    auto it0 = std::lower_bound(sc.notes.begin(), sc.notes.end(), from,
+                                                [](const ScheduledNote& n, std::uint64_t f) { return n.start < f; });
+                    for (auto it = it0; it != sc.notes.end(); ++it) {
+                        const ScheduledNote& n = *it;
+                        if (n.start >= position + frames) break;
+                        if (n.key == k && n.start < position && n.end > position) {
+                            covered = true;
+                            break;
+                        }
+                    }
+                }
+                if (!covered) {
+                    while (track.held[k] > 0) add(0, NoteEventKind::Off, static_cast<std::uint8_t>(k), 0.0f);
+                }
+            }
+        }
+        if (track.schedule) {
+            const TrackSchedule& s = *track.schedule;
+            const std::uint64_t blockEnd = position + frames;
+            const std::uint64_t earliest = position > s.longestNote ? position - s.longestNote : 0;
+            auto first = std::lower_bound(s.notes.begin(), s.notes.end(), earliest,
+                                          [](const ScheduledNote& n, std::uint64_t f) { return n.start < f; });
+            // Offs first (by frame order they are merged below), then ons.
+            for (auto it = first; it != s.notes.end() && it->start < blockEnd; ++it) {
+                if (it->end >= position && it->end < blockEnd && it->end > it->start) {
+                    add(static_cast<std::uint32_t>(it->end - position), NoteEventKind::Off, it->key, 0.0f);
+                }
+            }
+            for (auto it = first; it != s.notes.end() && it->start < blockEnd; ++it) {
+                if (it->start >= position) {
+                    add(static_cast<std::uint32_t>(it->start - position), NoteEventKind::On, it->key, it->velocity);
+                }
+            }
+        }
+    }
+
+    // The preview note.
+    if (instPreview_.releaseTrack == track.id) {
+        add(0, NoteEventKind::Off, instPreview_.releaseKey, 0.0f);
+        instPreview_.releaseTrack = 0;
+    }
+    if (instPreview_.track == track.id) {
+        if (instPreview_.onPending) {
+            add(0, NoteEventKind::On, instPreview_.key, instPreview_.velocity);
+            instPreview_.onPending = false;
+        }
+        if (instPreview_.framesLeft < frames) {
+            add(static_cast<std::uint32_t>(instPreview_.framesLeft), NoteEventKind::Off, instPreview_.key, 0.0f);
+            instPreview_.track = 0;
+            instPreview_.framesLeft = 0;
+        } else {
+            instPreview_.framesLeft -= frames;
+        }
+    }
+
+    // Order by frame, offs before ons at the same frame (insertion sort: small, no allocation).
+    for (std::uint32_t i = 1; i < count; ++i) {
+        const NoteEvent e = ev[i];
+        std::uint32_t j = i;
+        auto before = [](const NoteEvent& a, const NoteEvent& b) {
+            return a.frame < b.frame || (a.frame == b.frame && a.kind == NoteEventKind::Off && b.kind == NoteEventKind::On);
+        };
+        while (j > 0 && before(e, ev[j - 1])) {
+            ev[j] = ev[j - 1];
+            --j;
+        }
+        ev[j] = e;
+    }
+    return count;
+}
+
 void Engine::Seek(std::uint64_t frame) noexcept {
     seek_.store(frame == kNoSeek ? frame - 1 : frame, std::memory_order_release);
 }
@@ -455,6 +585,29 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
     }
     std::uint64_t position = position_.load(std::memory_order_relaxed);
 
+    // A preview note for a channel with an instrument goes to that instrument.
+    bool instrumentPreviewTaken = false;
+    if (const std::uint32_t serial = previewSerial_.load(std::memory_order_acquire);
+        serial != previewSeen_ && current_ != nullptr) {
+        const std::uint32_t trackId = previewTrack_.load(std::memory_order_relaxed);
+        for (const TrackNode& t : current_->tracks) {
+            if (trackId == 0 || t.id != trackId || !t.instrument) continue;
+            previewSeen_ = serial;
+            instrumentPreviewTaken = true;
+            if (instPreview_.track != 0 && instPreview_.framesLeft > 0 && !instPreview_.onPending) {
+                instPreview_.releaseTrack = instPreview_.track; // the last preview is still held
+                instPreview_.releaseKey = instPreview_.key;
+            }
+            instPreview_.track = trackId;
+            instPreview_.key = static_cast<std::uint8_t>(std::clamp(previewKey_.load(std::memory_order_relaxed), 0, 127));
+            instPreview_.velocity = previewVelocity_.load(std::memory_order_relaxed);
+            instPreview_.onPending = true;
+            instPreview_.framesLeft = static_cast<std::uint64_t>(
+                std::max(0.01, previewSeconds_.load(std::memory_order_relaxed)) * current_->sampleRate);
+            break;
+        }
+    }
+
     if (current_ != nullptr) {
         // Device blocks longer than the graph's scratch size are split, and so
         // are blocks that cross the loop end or the song end.
@@ -487,7 +640,7 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
     }
 
     // The preview note, if one is sounding.
-    if (const std::uint32_t serial = previewSerial_.load(std::memory_order_acquire); serial != previewSeen_) {
+    if (const std::uint32_t serial = previewSerial_.load(std::memory_order_acquire); serial != previewSeen_ && !instrumentPreviewTaken) {
         previewSeen_ = serial;
         const double rate = current_ != nullptr ? current_->sampleRate : 48000.0;
         previewNote_.start = 0;

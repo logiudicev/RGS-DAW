@@ -9,6 +9,7 @@
 #include "rgsdaw/core/AudioRingBuffer.h"
 #include "rgsdaw/core/Realtime.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -26,6 +27,27 @@ public:
     virtual void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING = 0;
 };
 
+// A note event for an instrument, at a frame inside the block it is sent with.
+// Note-offs at a frame come before note-ons at the same frame.
+enum class NoteEventKind : std::uint8_t { On, Off };
+struct NoteEvent {
+    std::uint32_t frame = 0;
+    NoteEventKind kind = NoteEventKind::On;
+    std::uint8_t key = 60;   // MIDI note number
+    float velocity = 0.8f;   // 0..1
+};
+inline constexpr std::uint32_t kMaxBlockEvents = 512; // per block and instrument; more are dropped (offs never)
+
+// An instrument in a channel (a sandboxed plugin slot): makes the channel's
+// sound from note events. Render runs on the audio thread every block while
+// the instrument is loaded, so tails ring out after the transport stops.
+class InstrumentProcessor {
+public:
+    virtual ~InstrumentProcessor() = default;
+    virtual void Render(const NoteEvent* events, std::uint32_t count, float* left, float* right,
+                        std::uint32_t frames) noexcept RGSDAW_NONBLOCKING = 0;
+};
+
 // A recorded take loaded in memory for playback. Mono takes have no right channel.
 struct Clip {
     std::vector<float> left;
@@ -41,7 +63,9 @@ struct ScheduledNote {
     std::uint64_t start = 0;
     std::uint64_t end = 0;  // the release follows
     float hz = 440.0f;
-    float level = 0.2f;     // linear
+    float level = 0.2f;     // linear, built-in voice
+    std::uint8_t key = 60;  // for instruments
+    float velocity = 0.8f;  // for instruments, 0..1
 };
 struct ScheduledAudio {
     std::uint64_t start = 0;
@@ -111,6 +135,9 @@ struct TrackNode {
     float pan = 0.0f;              // -1 .. +1
     bool muted = false;
     std::shared_ptr<InsertProcessor> insert; // optional; released on the UI thread with the graph
+    // Optional: makes the channel's sound from its scheduled notes (and the
+    // preview note), in place of the built-in voice and the source.
+    std::shared_ptr<InstrumentProcessor> instrument;
     std::uint32_t meterSlot = 0xFFFFFFFFu;   // Engine::ReadTrackMeter slot (< kMaxTrackMeters), or none
     // Sequenced: the tone plays only these notes and the take only in these
     // regions. Null: the tone plays all the time and the take from frame 0.
@@ -123,6 +150,13 @@ struct TrackNode {
     double phase = 0.0;
     float appliedGain = -1.0f;     // gain actually applied last block (-1 = not yet)
     PanGains appliedPan{-1.0f, -1.0f};
+    // Instrument state: how many times each key is held (so stop, loop wraps,
+    // seeks and edits can release exactly what is sounding), and where the
+    // transport is expected next (kNotPlaying when stopped).
+    std::array<std::uint8_t, 128> held{};
+    std::uint64_t instrumentNext = kNotPlaying;
+    bool scheduleChanged = false; // set on a graph swap that changed the schedule
+    static constexpr std::uint64_t kNotPlaying = ~std::uint64_t{0};
 };
 
 // A mixer bus: sums what is routed and sent to it, then fader, pan, mute and
@@ -156,11 +190,13 @@ struct RenderGraph {
     std::vector<BusNode> buses;          // mixing order: each bus before any bus it feeds
     std::vector<float> scratchLeft;      // sized maxBlockFrames by Prepare()
     std::vector<float> scratchRight;
+    std::vector<NoteEvent> events;       // kMaxBlockEvents, sized by Prepare()
 
     // Call on the UI thread after filling tracks, before handing to the engine.
     void Prepare() {
         scratchLeft.assign(maxBlockFrames, 0.0f);
         scratchRight.assign(maxBlockFrames, 0.0f);
+        events.assign(kMaxBlockEvents, NoteEvent{});
         for (BusNode& b : buses) {
             b.left.assign(maxBlockFrames, 0.0f);
             b.right.assign(maxBlockFrames, 0.0f);

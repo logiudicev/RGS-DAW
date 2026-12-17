@@ -172,4 +172,31 @@ TEST_CASE("frames and beats convert both ways") {
     CHECK(NoteHz(81) == doctest::Approx(880.0f));
 }
 
+TEST_CASE("notes carry key and velocity for instruments; an instrument makes even an input channel play notes") {
+    model::Project p = Song(120.0);
+    // Give the input channel an instrument and a note and a step.
+    model::Track& vox = p.tracks[1];
+    vox.instrument = model::PluginRef{"/p/synth.clap", "com.test.synth", "Synth"};
+    model::PatternChannel& c = p.patterns.front().Ensure(2);
+    c.steps.assign(16, false);
+    c.steps[12] = true;
+    c.notes = {{64, 0.0, 4.0, 0.3f}};
+    const SongSchedule s = BuildSchedule(p, kRate, PlayMode::Pattern, 1);
+    const auto& tone = s.tracks.at(1)->notes;
+    REQUIRE(tone.size() == 3);
+    CHECK(tone[1].key == 69);
+    CHECK(tone[1].velocity == doctest::Approx(0.5f));
+    const auto& inst = s.tracks.at(2)->notes;
+    REQUIRE(inst.size() == 2);
+    CHECK(inst[0].key == 64);
+    CHECK(inst[0].velocity == doctest::Approx(0.3f));
+    CHECK(inst[0].end == Frames(1.0, 120.0));
+    CHECK(inst[1].key == kStepKey); // a step plays MIDI 60 on an instrument
+    CHECK(inst[1].start == Frames(3.0, 120.0));
+    // An insert effect doesn't: the input channel stays without notes.
+    vox.plugin = vox.instrument;
+    vox.instrument.reset();
+    CHECK(BuildSchedule(p, kRate, PlayMode::Pattern, 1).tracks.at(2)->notes.empty());
+}
+
 } // TEST_SUITE

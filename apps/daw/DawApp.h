@@ -90,6 +90,11 @@ private:
     void OpenPluginEditor(std::uint32_t trackId) override;
     void ReloadPlugin(std::uint32_t trackId) override;
     bool PluginNeedsReload(std::uint32_t trackId) const override;
+    void ChooseInstrument(std::uint32_t trackId) override;
+    void ChooseInstrumentForNewChannel() override;
+    void OpenInstrumentEditor(std::uint32_t trackId) override;
+    void ReloadInstrument(std::uint32_t trackId) override;
+    bool InstrumentNeedsReload(std::uint32_t trackId) const override;
     void ZoomIn() override;
     void ZoomOut() override;
     void ZoomReset() override;
@@ -166,7 +171,11 @@ private:
     // Plugins: scanning in the background, one sandboxed host per track slot.
     void StartPluginScan();
     void SyncPlugins();
-    void LaunchPlugin(std::uint32_t trackId, const model::PluginRef& ref);
+    void LaunchPlugin(std::uint32_t trackId, bool instrument, const model::PluginRef& ref);
+    // Plugin slots: each channel has an insert slot and an instrument slot.
+    static std::uint64_t SlotKey(std::uint32_t trackId, bool instrument) {
+        return (std::uint64_t{trackId} << 1) | (instrument ? 1u : 0u);
+    }
     void WakeUi();
 
     bool Init(std::string& error);
@@ -275,7 +284,7 @@ private:
     MainLayout layout_;
     bool songMode_ = false;
     // Browser
-    std::array<bool, 4> browserOpen_{true, true, true, true}; // projects, patterns, takes, plugins
+    std::array<bool, 5> browserOpen_{true, true, true, true, true}; // projects, patterns, takes, instruments, effects
     float browserScroll_ = 0.0f;
     std::vector<std::filesystem::path> projectList_;
     bool projectListStale_ = true;
@@ -423,7 +432,7 @@ private:
         model::PluginRef ref;
         std::shared_ptr<plugins::RemotePlugin> remote;
     };
-    std::map<std::uint32_t, PluginSlot> pluginSlots_; // by track id
+    std::map<std::uint64_t, PluginSlot> pluginSlots_; // by SlotKey
     std::string pluginHostPath_;
     std::thread scanThread_;
     mutable std::mutex scanMutex_;
@@ -432,7 +441,17 @@ private:
 #endif
     std::string pluginNote_; // last plugin message for the status bar
     std::optional<std::uint32_t> pluginPickerTrack_; // set while the plugin chooser is open
-    std::vector<PickerItem> PluginPickerItems(std::uint32_t trackId);
+    bool pluginPickerInstrument_ = false;            // ... and whether it chooses the instrument
+    // trackId 0 with instrument: the choice becomes a new channel.
+    std::vector<PickerItem> PluginPickerItems(std::uint32_t trackId, bool instrument);
+    void OpenPluginSlotEditor(std::uint32_t trackId, bool instrument);
+    void ReloadPluginSlot(std::uint32_t trackId, bool instrument);
+    bool PluginSlotNeedsReload(std::uint32_t trackId, bool instrument) const;
+public:
+    // For the Channel Rack and Mixer: the slot's plugin state, if it has a plugin running or trying to.
+    enum class SlotState { None, Starting, Running, Crashed, Failed };
+    SlotState PluginSlotState(std::uint32_t trackId, bool instrument) const;
+private:
 };
 
 } // namespace rgsdaw::app

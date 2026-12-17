@@ -127,4 +127,22 @@ TEST_CASE("folder names are made safe on every OS") {
     CHECK(SafeFolderName("..") == "Untitled");
 }
 
+TEST_CASE("a channel's instrument round-trips next to its insert plugin") {
+    Project p = MakeProject();
+    p.tracks[0].instrument = PluginRef{"/usr/lib/clap/synth.clap", "com.example.synth", "Synth"};
+    p.tracks[1].instrument = PluginRef{"/usr/lib/vst3/Keys.vst3", "0123", "Keys"}; // Vocal keeps its Comp insert too
+    const auto r = ParseProjectJson(WriteProjectJson(p));
+    REQUIRE(r.project);
+    CHECK(*r.project == p);
+    CHECK(r.project->tracks[0].SourceLabel() == "Synth");
+    CHECK(r.project->tracks[1].plugin->name == "Comp");
+    CHECK_FALSE(r.project->tracks[2].HasInstrument());
+}
+
+TEST_CASE("an instrument with a missing field is reported at its path") {
+    const auto r = ParseProjectJson(R"({"schemaVersion":5,"name":"x","nextTrackId":2,"tracks":[
+        {"id":1,"name":"Keys","source":"tone","instrument":{"path":"/p/s.clap","name":"S"}}]})");
+    CHECK(HasErrorAt(r, "/tracks/0/instrument/id"));
+}
+
 } // TEST_SUITE

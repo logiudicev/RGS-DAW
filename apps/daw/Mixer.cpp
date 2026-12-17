@@ -281,7 +281,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
 #if RGSDAW_HAVE_PLUGINS
             if (track.plugin) {
                 label = track.plugin->name;
-                if (auto it = pluginSlots_.find(id); it != pluginSlots_.end()) {
+                if (auto it = pluginSlots_.find(SlotKey(id, false)); it != pluginSlots_.end()) {
                     using State = plugins::RemotePlugin::State;
                     switch (it->second.remote->GetState()) {
                     case State::Starting: dot = theme::Sk().warning; break;

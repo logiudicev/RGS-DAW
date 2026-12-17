@@ -15,6 +15,7 @@
 #include "rgsdaw/plugins/Protocol.h"
 #include "rgsdaw/plugins/SharedAudio.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -97,7 +98,8 @@ private:
             float* inPtrs[2] = {in.samples[0], in.samples[1]};
             float* outPtrs[2] = {out.samples[0], out.samples[1]};
             if (started) {
-                plugin_->Process(inputs > 0 ? inPtrs : nullptr, outPtrs, frames);
+                plugin_->Process(inputs > 0 ? inPtrs : nullptr, outPtrs, frames, in.events,
+                                 std::min<std::uint32_t>(in.eventCount, rgsdaw::audio::kMaxBlockEvents));
             } else {
                 std::memset(out.samples[0], 0, frames * sizeof(float));
                 std::memset(out.samples[1], 0, frames * sizeof(float));
