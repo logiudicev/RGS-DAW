@@ -153,6 +153,8 @@ void Engine::SwapInNewGraph() noexcept {
 
 namespace {
 
+constexpr float kCentrePan = 0.70710678f; // the preview voice is centred: -3 dB each side
+
 // The built-in voice: a sine with a soft attack, a decay to a sustain level,
 // and a short release. Stateless: a sample depends only on how long ago the
 // note started, so graph swaps never glitch it.
@@ -412,6 +414,13 @@ void Engine::AddSend(RenderGraph& graph, SendNode& send, const float* srcL, cons
     send.appliedGain = send.gain;
 }
 
+void Engine::PreviewNote(float hz, float level, double seconds) noexcept {
+    previewHz_.store(hz, std::memory_order_relaxed);
+    previewLevel_.store(level, std::memory_order_relaxed);
+    previewSeconds_.store(seconds, std::memory_order_relaxed);
+    previewSerial_.fetch_add(1, std::memory_order_release);
+}
+
 void Engine::Seek(std::uint64_t frame) noexcept {
     seek_.store(frame == kNoSeek ? frame - 1 : frame, std::memory_order_release);
 }
@@ -475,6 +484,27 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
         position_.store(position, std::memory_order_relaxed);
     } else if (playing) {
         position_.store(position + frames, std::memory_order_relaxed);
+    }
+
+    // The preview note, if one is sounding.
+    if (const std::uint32_t serial = previewSerial_.load(std::memory_order_acquire); serial != previewSeen_) {
+        previewSeen_ = serial;
+        const double rate = current_ != nullptr ? current_->sampleRate : 48000.0;
+        previewNote_.start = 0;
+        previewNote_.end = static_cast<std::uint64_t>(std::max(0.01, previewSeconds_.load(std::memory_order_relaxed)) * rate);
+        previewNote_.hz = previewHz_.load(std::memory_order_relaxed);
+        previewNote_.level = previewLevel_.load(std::memory_order_relaxed);
+        previewPos_ = 0;
+    }
+    if (previewPos_ != ~std::uint64_t{0} && current_ != nullptr) {
+        const double rate = current_->sampleRate;
+        const auto stop = previewNote_.end + static_cast<std::uint64_t>(kVoiceReleaseSeconds * rate);
+        for (std::uint32_t i = 0; i < frames && previewPos_ < stop; ++i, ++previewPos_) {
+            const float v = VoiceSample(previewNote_, previewPos_, rate) * kCentrePan;
+            left[i] += v;
+            right[i] += v;
+        }
+        if (previewPos_ >= stop) previewPos_ = ~std::uint64_t{0};
     }
 
     // Master volume, ramped across the block.

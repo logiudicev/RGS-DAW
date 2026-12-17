@@ -57,6 +57,12 @@ public:
     // Piano Roll note selection.
     virtual void SelectAllNotes() {}
     virtual void ClearNoteSelection() {}
+    virtual void PianoCopy() {}
+    virtual void PianoCut() {}
+    virtual void PianoPaste() {}
+    virtual void PianoDuplicate() {}
+    virtual void PianoDelete() {}
+    virtual bool PianoHasSelection() const { return false; }
     // Skins (the choice is saved in user settings).
     virtual void NextSkin() {}
     virtual void PreviousSkin() {}

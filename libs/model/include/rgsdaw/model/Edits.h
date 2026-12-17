@@ -62,6 +62,20 @@ std::unique_ptr<Edit> MakeMoveNote(const Project& project, std::uint32_t pattern
                                    std::size_t index, int key, double start);
 std::unique_ptr<Edit> MakeSetNoteVelocity(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
                                           std::size_t index, float velocity);
+// Several notes of one channel at once (indices into its notes). SetNotes
+// replaces each indexed note (move, resize, velocity: the caller works out the
+// new notes); all must be valid or nothing changes. AddNotes appends (their
+// indices follow the existing notes). Duplicate copies the notes right after
+// themselves, shifted by their span rounded up to gridSteps.
+std::unique_ptr<Edit> MakeSetNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                   const std::vector<std::size_t>& indices, const std::vector<Note>& notes, std::string name,
+                                   std::string mergeKey = {});
+std::unique_ptr<Edit> MakeRemoveNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                      std::vector<std::size_t> indices);
+std::unique_ptr<Edit> MakeAddNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                   const std::vector<Note>& notes, std::string name, std::string mergeKey = {});
+std::unique_ptr<Edit> MakeDuplicateNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                         const std::vector<std::size_t>& indices, double gridSteps = 0.0);
 // Moves the given notes (indices into one channel) onto the pattern's scale.
 std::unique_ptr<Edit> MakeFitNotesToScale(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
                                           const std::vector<std::size_t>& indices);

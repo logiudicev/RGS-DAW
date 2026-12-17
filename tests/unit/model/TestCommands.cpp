@@ -312,7 +312,9 @@ TEST_CASE("the controller's Playlist commands use FL Studio's keys in the Playli
     }
     CHECK(c.Commands().FindByKey({static_cast<std::uint32_t>('b'), kModCtrl}, CommandScope::Playlist)->id == "playlist.duplicate");
     CHECK(c.Commands().FindByKey({static_cast<std::uint32_t>('v'), kModCtrl}, CommandScope::Playlist)->id == "playlist.paste");
-    CHECK(c.Commands().FindByKey({static_cast<std::uint32_t>('a'), kModCtrl})->id == "notes.select_all"); // outside the Playlist
+    CHECK(c.Commands().FindByKey({static_cast<std::uint32_t>('a'), kModCtrl}, CommandScope::PianoRoll)->id == "notes.select_all");
+    CHECK(c.Commands().FindByKey({static_cast<std::uint32_t>('b'), kModCtrl}, CommandScope::PianoRoll)->id == "notes.duplicate");
+    CHECK(c.Commands().FindByKey({0x7Fu, kModNone}, CommandScope::PianoRoll)->id == "notes.delete");
 }
 
 } // TEST_SUITE

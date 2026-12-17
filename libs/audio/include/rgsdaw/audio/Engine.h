@@ -50,6 +50,9 @@ public:
     bool IsPlaying() const noexcept { return playing_.load(std::memory_order_acquire); }
     bool IsRecording() const noexcept { return recording_.load(std::memory_order_acquire); }
     std::uint64_t PositionFrames() const noexcept { return position_.load(std::memory_order_relaxed); }
+    // Auditions a note on the built-in voice, through Master, playing or not
+    // (clicking a piano key or placing a note). A new one replaces the last.
+    void PreviewNote(float hz, float level, double seconds) noexcept;
     // Moves the playhead (playing or stopped); applied at the next block.
     void Seek(std::uint64_t frame) noexcept;
     // Output peaks since the previous call (resets them).
@@ -96,6 +99,14 @@ private:
     std::atomic<bool> rewind_{false};
     static constexpr std::uint64_t kNoSeek = ~std::uint64_t{0};
     std::atomic<std::uint64_t> seek_{kNoSeek};
+    // Preview note: UI writes the values, then bumps the serial (release).
+    std::atomic<float> previewHz_{440.0f};
+    std::atomic<float> previewLevel_{0.0f};
+    std::atomic<double> previewSeconds_{0.0};
+    std::atomic<std::uint32_t> previewSerial_{0};
+    std::uint32_t previewSeen_ = 0;          // audio thread
+    ScheduledNote previewNote_{};            // audio thread: start 0, end = length
+    std::uint64_t previewPos_ = ~std::uint64_t{0}; // audio thread: frames into the note, or none
     std::atomic<std::uint64_t> position_{0};
     std::atomic<float> peakLeft_{0.0f};
     std::atomic<float> peakRight_{0.0f};

@@ -291,10 +291,33 @@ void Controller::RegisterAll() {
             commands_.Add(std::move(c));
         }
     }
-    commands_.Add({"notes.select_all", "Select all notes in the Piano Roll", {{Letter('a'), kModCtrl}}, false, nullptr,
-                   [this] { services_.SelectAllNotes(); }});
-    commands_.Add({"notes.deselect", "Deselect notes", {{0x1Bu /* Escape */, kModNone}}, false, nullptr,
-                   [this] { services_.ClearNoteSelection(); }});
+    // Piano Roll editing, while it has focus.
+    {
+        auto hasNotes = [this] { return services_.PianoHasSelection(); };
+        struct P {
+            const char* id;
+            const char* title;
+            KeyChord key;
+            bool needsSelection;
+            void (AppServices::*fn)();
+        };
+        const P edits[] = {
+            {"notes.select_all", "Piano Roll: select all notes", {Letter('a'), kModCtrl}, false, &AppServices::SelectAllNotes},
+            {"notes.deselect", "Piano Roll: deselect notes", {0x1Bu /* Escape */, kModNone}, false, &AppServices::ClearNoteSelection},
+            {"notes.copy", "Piano Roll: copy notes", {Letter('c'), kModCtrl}, true, &AppServices::PianoCopy},
+            {"notes.cut", "Piano Roll: cut notes", {Letter('x'), kModCtrl}, true, &AppServices::PianoCut},
+            {"notes.paste", "Piano Roll: paste notes", {Letter('v'), kModCtrl}, false, &AppServices::PianoPaste},
+            {"notes.duplicate", "Piano Roll: duplicate notes after themselves", {Letter('b'), kModCtrl}, true, &AppServices::PianoDuplicate},
+            {"notes.delete", "Piano Roll: delete notes", {kKeyDelete, kModNone}, true, &AppServices::PianoDelete},
+        };
+        for (const P& e : edits) {
+            auto fn = e.fn;
+            Command c{e.id, e.title, {e.key}, false, e.needsSelection ? std::function<bool()>(hasNotes) : nullptr,
+                      [this, fn] { (services_.*fn)(); }};
+            c.scope = CommandScope::PianoRoll;
+            commands_.Add(std::move(c));
+        }
+    }
     commands_.Add({"view.skin_next", "Next skin", {}, true, nullptr, [this] { services_.NextSkin(); }});
     commands_.Add({"view.skin_previous", "Previous skin", {}, true, nullptr, [this] { services_.PreviousSkin(); }});
     commands_.Add({"view.skin_editor", "Skins: choose and edit", {{0x40000043u /* F10 */, kModNone}}, false, nullptr,

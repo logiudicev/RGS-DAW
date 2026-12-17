@@ -34,7 +34,7 @@ std::string ToLabel(const KeyChord& chord);
 // Where a command's keys apply. Playlist commands win while the Playlist has
 // focus (it was clicked last); global commands apply everywhere else, and
 // under a Playlist key that is disabled.
-enum class CommandScope : std::uint8_t { Global, Playlist };
+enum class CommandScope : std::uint8_t { Global, Playlist, PianoRoll };
 
 struct Command {
     std::string id;     // stable, dotted: "track.mute"

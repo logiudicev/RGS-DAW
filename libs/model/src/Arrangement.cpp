@@ -712,4 +712,72 @@ std::unique_ptr<Edit> MakeSetSendPreFader(const Project& project, std::uint32_t 
     return nullptr;
 }
 
+// --- Notes, several at once (the Piano Roll's selection) ------------------------------
+
+std::unique_ptr<Edit> MakeSetNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                   const std::vector<std::size_t>& indices, const std::vector<Note>& notes, std::string name,
+                                   std::string mergeKey) {
+    if (indices.size() != notes.size() || indices.empty()) return nullptr;
+    Project after = project;
+    PatternChannel* c = ChannelOf(after, patternId, trackId);
+    if (c == nullptr) return nullptr;
+    for (std::size_t k = 0; k < indices.size(); ++k) {
+        if (indices[k] >= c->notes.size() || !ValidNote(notes[k])) return nullptr; // all or nothing
+        c->notes[indices[k]] = notes[k];
+    }
+    return Snapshot(project, std::move(after), std::move(name), std::move(mergeKey));
+}
+
+std::unique_ptr<Edit> MakeRemoveNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                      std::vector<std::size_t> indices) {
+    Project after = project;
+    PatternChannel* c = ChannelOf(after, patternId, trackId);
+    if (c == nullptr) return nullptr;
+    std::sort(indices.begin(), indices.end());
+    indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+    std::size_t removed = 0;
+    for (auto it = indices.rbegin(); it != indices.rend(); ++it) { // back to front: indices stay valid
+        if (*it >= c->notes.size()) continue;
+        c->notes.erase(c->notes.begin() + static_cast<std::ptrdiff_t>(*it));
+        ++removed;
+    }
+    if (removed == 0) return nullptr;
+    return Snapshot(project, std::move(after), removed == 1 ? "Delete note" : "Delete " + std::to_string(removed) + " notes");
+}
+
+std::unique_ptr<Edit> MakeAddNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                   const std::vector<Note>& notes, std::string name, std::string mergeKey) {
+    if (notes.empty() || project.FindTrack(trackId) == nullptr) return nullptr;
+    for (const Note& n : notes) {
+        if (!ValidNote(n)) return nullptr;
+    }
+    Project after = project;
+    Pattern* p = after.FindPattern(patternId);
+    if (p == nullptr) return nullptr;
+    PatternChannel& c = p->Ensure(trackId);
+    c.notes.insert(c.notes.end(), notes.begin(), notes.end());
+    return Snapshot(project, std::move(after), std::move(name), std::move(mergeKey));
+}
+
+std::unique_ptr<Edit> MakeDuplicateNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                         const std::vector<std::size_t>& indices, double gridSteps) {
+    const Pattern* p = project.FindPattern(patternId);
+    const PatternChannel* c = p ? p->Find(trackId) : nullptr;
+    if (c == nullptr) return nullptr;
+    std::vector<Note> picked;
+    double start = 1e300, end = 0.0;
+    for (std::size_t i : indices) {
+        if (i >= c->notes.size()) continue;
+        picked.push_back(c->notes[i]);
+        start = std::min(start, c->notes[i].start);
+        end = std::max(end, c->notes[i].start + c->notes[i].length);
+    }
+    if (picked.empty()) return nullptr;
+    double span = end - start;
+    if (gridSteps > 0.0) span = std::ceil(span / gridSteps - 1e-9) * gridSteps;
+    for (Note& n : picked) n.start += span;
+    return MakeAddNotes(project, patternId, trackId, picked,
+                        picked.size() == 1 ? "Duplicate note" : "Duplicate " + std::to_string(picked.size()) + " notes");
+}
+
 } // namespace rgsdaw::model

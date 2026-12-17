@@ -168,6 +168,20 @@ TEST_CASE("swapping in a new graph mid-note doesn't click (the voice is stateles
     CHECK(step < 0.05f);
 }
 
+TEST_CASE("a preview note sounds while stopped, then ends after its length and release") {
+    Engine e;
+    e.SetGraph(Sequenced(std::make_shared<TrackSchedule>()));
+    e.PreviewNote(440.0f, 0.5f, 0.05); // 2400 frames
+    const auto out = Run(e, 9600);
+    CHECK(PeakIn(out, 100, 2300) > 0.1f);
+    const std::size_t end = 2400 + static_cast<std::size_t>(kVoiceReleaseSeconds * kRate) + 256;
+    CHECK(PeakIn(out, end, 9600) == 0.0f);
+    CHECK_FALSE(e.IsPlaying()); // previewing doesn't start the transport
+    // A second preview starts fresh.
+    e.PreviewNote(880.0f, 0.5f, 0.05);
+    CHECK(PeakIn(Run(e, 1024), 100, 1024) > 0.1f);
+}
+
 TEST_CASE("an armed input track still records while sequenced") {
     auto g = std::make_unique<RenderGraph>();
     g->sampleRate = kRate;

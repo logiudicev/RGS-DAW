@@ -103,6 +103,12 @@ private:
     void PlaylistDuplicate() override;
     void PlaylistDelete() override;
     bool PlaylistHasSelection() const override;
+    void PianoCopy() override;
+    void PianoCut() override;
+    void PianoPaste() override;
+    void PianoDuplicate() override;
+    void PianoDelete() override;
+    bool PianoHasSelection() const override;
     void SelectAllNotes() override;
     void ClearNoteSelection() override;
     void NextSkin() override;
@@ -340,6 +346,26 @@ private:
     bool pianoFold_ = false;
     bool pianoSnap_ = true;
     model::NoteSelection noteSel_;
+    // Piano Roll editing: the last frame's grid mapping, the time snap, and drags.
+    Snap pianoSnapTime_ = Snap::Step;
+    double pianoLastLength_ = 2.0;              // steps: new notes get the last length used
+    std::vector<model::Note> pianoClipboard_;
+    std::vector<int> pianoRows_;                // keys top to bottom
+    ui::Rect pianoGrid_{};
+    float pianoTop0_ = 0.0f, pianoRowH_ = 1.0f, pianoPxStep_ = 1.0f;
+    std::uint32_t pianoPattern_ = 0, pianoTrack_ = 0;
+    std::vector<std::size_t> pianoDragIdx_;
+    std::vector<model::Note> pianoDragOrig_;
+    std::size_t pianoDragAnchor_ = 0;
+    int pianoLastPreviewKey_ = -1;
+    std::uint32_t pianoGesture_ = 0;
+    enum class PianoBox { None, Select } pianoBox_ = PianoBox::None;
+    ui::Point pianoBoxA_{}, pianoBoxB_{};
+    int PianoRowAt(float y) const;               // index into pianoRows_, clamped
+    double PianoStepAt(float x, bool snap, bool floor) const;
+    void PreviewKey(int key, float velocity);
+    void PianoBeginDrag(std::size_t anchor);
+    void PianoDragTo(const ui::PointerEvent& e, bool resize);
     std::size_t pianoNoteCount_ = 0; // notes of the channel the Piano Roll shows
     float pianoScroll_ = -1.0f; // pixels from the top row; -1 = centre on the notes when next drawn
     std::uint64_t pianoViewKey_ = 0; // pattern / channel / fold the scroll belongs to

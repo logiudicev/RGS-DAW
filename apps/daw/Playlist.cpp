@@ -65,8 +65,10 @@ void DawApp::PlToggleSelected(std::uint32_t id) {
 }
 
 model::CommandScope DawApp::FocusScope() const {
-    const bool playlistOpen = layoutInput_.panels[static_cast<std::size_t>(PanelId::Playlist)];
-    return focusPanel_ == PanelId::Playlist && playlistOpen ? model::CommandScope::Playlist : model::CommandScope::Global;
+    if (!focusPanel_ || !layoutInput_.panels[static_cast<std::size_t>(*focusPanel_)]) return model::CommandScope::Global;
+    if (*focusPanel_ == PanelId::Playlist) return model::CommandScope::Playlist;
+    if (*focusPanel_ == PanelId::PianoRoll) return model::CommandScope::PianoRoll;
+    return model::CommandScope::Global;
 }
 
 void DawApp::SetPlaylistTool(int tool) {

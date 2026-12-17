@@ -28,6 +28,140 @@ bool IsBlackKey(int note) {
 std::string NoteName(int note) { return std::string(model::PitchClassName(note)) + std::to_string(note / 12 - 1); }
 } // namespace
 
+// --- Note editing helpers --------------------------------------------------------------
+
+int DawApp::PianoRowAt(float y) const {
+    if (pianoRows_.empty()) return 0;
+    const int row = static_cast<int>(std::floor((y - pianoTop0_) / std::max(pianoRowH_, 1.0f)));
+    return std::clamp(row, 0, static_cast<int>(pianoRows_.size()) - 1);
+}
+
+double DawApp::PianoStepAt(float x, bool snap, bool floor) const {
+    const double step = std::max(0.0, static_cast<double>((x - pianoGrid_.x) / std::max(pianoPxStep_, 0.01f)));
+    if (!snap) return step;
+    const std::uint32_t bpb = undo_.Document().timeSignature.beatsPerBar;
+    return SnapBeat(step / model::kStepsPerBeat, pianoSnapTime_, bpb, floor) * model::kStepsPerBeat;
+}
+
+void DawApp::PreviewKey(int key, float velocity) {
+    engine_.PreviewNote(NoteHz(key), kVoiceLevel * velocity, 0.25);
+}
+
+void DawApp::PianoBeginDrag(std::size_t anchor) {
+    const model::Pattern* pat = undo_.Document().FindPattern(pianoPattern_);
+    const model::PatternChannel* pc = pat ? pat->Find(pianoTrack_) : nullptr;
+    if (pc == nullptr || anchor >= pc->notes.size()) return;
+    if (!noteSel_.Contains(anchor)) noteSel_.Click(anchor, false);
+    pianoDragIdx_ = noteSel_.Indices();
+    pianoDragOrig_.clear();
+    for (std::size_t i : pianoDragIdx_) pianoDragOrig_.push_back(pc->notes[i]);
+    pianoDragAnchor_ = anchor;
+    pianoLastPreviewKey_ = pc->notes[anchor].key;
+    ++pianoGesture_;
+}
+
+void DawApp::PianoDragTo(const ui::PointerEvent& e, bool resize) {
+    if (pianoDragIdx_.empty()) return;
+    const auto at = std::find(pianoDragIdx_.begin(), pianoDragIdx_.end(), pianoDragAnchor_);
+    if (at == pianoDragIdx_.end()) return;
+    const model::Note anchor = pianoDragOrig_[static_cast<std::size_t>(at - pianoDragIdx_.begin())];
+    const bool snap = (e.mods & model::kModAlt) == 0;
+    const std::uint32_t bpb = undo_.Document().timeSignature.beatsPerBar;
+    const double grid = snap ? SnapBeats(pianoSnapTime_, bpb) * model::kStepsPerBeat : 0.0;
+    std::vector<model::Note> moved = pianoDragOrig_;
+    std::string name;
+    if (resize) {
+        // The grabbed note's end follows the mouse; the others change by the same amount.
+        double end = anchor.start + anchor.length + static_cast<double>(e.dx / pianoPxStep_);
+        if (grid > 0.0) end = std::round(end / grid) * grid;
+        const double minLen = grid > 0.0 ? grid : 0.25;
+        const double delta = end - (anchor.start + anchor.length);
+        for (model::Note& n : moved) n.length = std::max(minLen, n.length + delta);
+        pianoLastLength_ = std::max(minLen, anchor.length + delta);
+        name = moved.size() == 1 ? "Resize note" : "Resize " + std::to_string(moved.size()) + " notes";
+    } else {
+        // Time: the grabbed note's start lands on the grid; the group keeps its shape
+        // and stops at step 0. Pitch: whole rows (folded rows when folding).
+        double start = anchor.start + static_cast<double>(e.dx / pianoPxStep_);
+        if (grid > 0.0) start = std::round(start / grid) * grid;
+        double dStep = start - anchor.start;
+        double minStart = 1e300;
+        for (const model::Note& n : pianoDragOrig_) minStart = std::min(minStart, n.start);
+        dStep = std::max(dStep, -minStart);
+        const int dRow = PianoRowAt(e.position.y) - PianoRowAt(e.start.y);
+        const model::MusicalKey key = undo_.Document().KeyFor(pianoPattern_);
+        const bool toScale = pianoSnap_ && !pianoFold_ && key.scale != model::Scale::Chromatic;
+        for (model::Note& n : moved) {
+            n.start += dStep;
+            const auto row = std::find(pianoRows_.begin(), pianoRows_.end(), n.key);
+            if (row != pianoRows_.end()) {
+                const int idx = std::clamp(static_cast<int>(row - pianoRows_.begin()) + dRow, 0, static_cast<int>(pianoRows_.size()) - 1);
+                n.key = pianoRows_[static_cast<std::size_t>(idx)];
+            }
+            if (toScale && dRow != 0) n.key = model::SnapToScale(n.key, key);
+        }
+        name = moved.size() == 1 ? "Move note" : "Move " + std::to_string(moved.size()) + " notes";
+        const int anchorKey = moved[static_cast<std::size_t>(at - pianoDragIdx_.begin())].key;
+        if (anchorKey != pianoLastPreviewKey_) {
+            pianoLastPreviewKey_ = anchorKey;
+            PreviewKey(anchorKey, anchor.velocity);
+        }
+    }
+    undo_.Do(model::MakeSetNotes(undo_.Document(), pianoPattern_, pianoTrack_, pianoDragIdx_, moved, name,
+                                 "notes/" + std::to_string(pianoGesture_)),
+             true);
+    SyncWithDocument();
+}
+
+void DawApp::PianoCopy() {
+    pianoClipboard_.clear();
+    const model::Pattern* pat = undo_.Document().FindPattern(pianoPattern_);
+    const model::PatternChannel* pc = pat ? pat->Find(pianoTrack_) : nullptr;
+    if (pc == nullptr) return;
+    for (std::size_t i : noteSel_.Indices()) {
+        if (i < pc->notes.size()) pianoClipboard_.push_back(pc->notes[i]);
+    }
+    pluginNote_ = "Copied " + std::to_string(pianoClipboard_.size()) + (pianoClipboard_.size() == 1 ? " note" : " notes");
+    DamageAll();
+}
+
+void DawApp::PianoCut() {
+    PianoCopy();
+    PianoDelete();
+}
+
+void DawApp::PianoPaste() {
+    if (pianoClipboard_.empty() || pianoTrack_ == 0) return;
+    // Pasted where they were copied from (FL Studio), into the shown pattern and channel.
+    const std::size_t first = pianoNoteCount_;
+    undo_.Do(model::MakeAddNotes(undo_.Document(), pianoPattern_, pianoTrack_, pianoClipboard_,
+                                 pianoClipboard_.size() == 1 ? "Paste note" : "Paste " + std::to_string(pianoClipboard_.size()) + " notes"));
+    noteSel_.SyncTo(pianoPattern_, pianoTrack_, first + pianoClipboard_.size());
+    noteSel_.Clear();
+    for (std::size_t i = 0; i < pianoClipboard_.size(); ++i) noteSel_.Click(first + i, true);
+    SyncWithDocument();
+}
+
+void DawApp::PianoDuplicate() {
+    const std::size_t first = pianoNoteCount_;
+    const std::size_t count = noteSel_.Indices().size();
+    const std::uint32_t bpb = undo_.Document().timeSignature.beatsPerBar;
+    undo_.Do(model::MakeDuplicateNotes(undo_.Document(), pianoPattern_, pianoTrack_, noteSel_.Indices(),
+                                       SnapBeats(Snap::Beat, bpb) * model::kStepsPerBeat));
+    noteSel_.SyncTo(pianoPattern_, pianoTrack_, first + count);
+    noteSel_.Clear();
+    for (std::size_t i = 0; i < count; ++i) noteSel_.Click(first + i, true);
+    SyncWithDocument();
+}
+
+void DawApp::PianoDelete() {
+    undo_.Do(model::MakeRemoveNotes(undo_.Document(), pianoPattern_, pianoTrack_, noteSel_.Indices()));
+    noteSel_.Clear();
+    SyncWithDocument();
+}
+
+bool DawApp::PianoHasSelection() const { return !noteSel_.Empty(); }
+
 void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
     const float s = scale_;
     const model::Project& doc = undo_.Document();
@@ -89,6 +223,31 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
     };
     toggle(kWPianoSnap, "SNAP", pianoSnap_, [this] { pianoSnap_ = !pianoSnap_; }, "Snap new and moved notes to the scale");
     toggle(kWPianoFold, "FOLD", pianoFold_, [this] { pianoFold_ = !pianoFold_; }, "Show only the rows in the scale");
+    {
+        // Time grid for drawing, moving and resizing notes.
+        const std::string label = std::string("Grid: ") + SnapName(pianoSnapTime_);
+        const float w = std::round(smallBold_->Measure("Grid: 1/2 beat") + 20 * s);
+        const ui::Rect r{x, by, w, bh};
+        const ui::WidgetId id = ui::MakeWidgetId(kWPianoKeyButton, 1);
+        Interact(id, r, [this](const ui::PointerEvent& e) {
+            if (e.kind != ui::PointerEventKind::Click) return;
+            std::vector<PickerItem> items;
+            for (Snap sn : kAllSnaps) {
+                items.push_back({std::string("Grid: ") + SnapName(sn), sn == pianoSnapTime_ ? "current" : "", [this, sn] {
+                                     pianoSnapTime_ = sn;
+                                     DamageAll();
+                                 }});
+            }
+            picker_.Open("Note grid", std::move(items));
+            SDL_StartTextInput(window_);
+            DamageAll();
+        });
+        const ui::ControlState cs = pointer_.StateOf(id);
+        p.FillRound(r, 5 * s, cs == ui::ControlState::Pressed ? theme::Sk().wellPressed : (cs == ui::ControlState::Hover ? theme::Sk().wellHover : theme::Sk().well));
+        smallBold_->Draw(list_, {std::round(r.x + (r.w - smallBold_->Measure(label)) * 0.5f), CentredY(r, *smallBold_)}, label, theme::Sk().text);
+        if (cs == ui::ControlState::Hover) DrawTooltip(p, r, "Where notes snap in time (Alt while dragging: off)");
+        x = r.Right() + std::round(6 * s);
+    }
     const auto sel = controller_.SelectedTrack();
     // The selection belongs to the pattern and channel shown here.
     {
@@ -153,17 +312,97 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
     auto wheel = [this](const ui::PointerEvent& e) {
         if (e.kind == ui::PointerEventKind::Wheel) pianoScroll_ -= e.wheel * 3 * theme::Sk().pianoRowHeight * scale_;
     };
+    // Empty grid: click draws a note (with the last length used); drag draws one
+    // and places it; Ctrl+drag selects with a box.
     Interact(ui::MakeWidgetId(kWPianoGrid), grid, [this, wheel](const ui::PointerEvent& e) {
-        if (e.kind == ui::PointerEventKind::Click) noteSel_.Clear(); // click empty grid: deselect
         wheel(e);
+        const bool ctrl = (e.mods & model::kModCtrl) != 0;
+        auto draw = [this](ui::Point at, bool snap) -> std::optional<std::size_t> {
+            if (pianoTrack_ == 0 || pianoRows_.empty()) return std::nullopt;
+            int pitch = pianoRows_[static_cast<std::size_t>(PianoRowAt(at.y))];
+            const model::MusicalKey mk = undo_.Document().KeyFor(pianoPattern_);
+            if (pianoSnap_ && !pianoFold_ && mk.scale != model::Scale::Chromatic) pitch = model::SnapToScale(pitch, mk);
+            const model::Note note{pitch, PianoStepAt(at.x, snap, true), pianoLastLength_, 0.8f};
+            const std::size_t index = pianoNoteCount_;
+            undo_.Do(model::MakeAddNotes(undo_.Document(), pianoPattern_, pianoTrack_, {note}, "Add note " + NoteName(pitch)));
+            noteSel_.SyncTo(pianoPattern_, pianoTrack_, index + 1);
+            noteSel_.Click(index, false);
+            pianoNoteCount_ = index + 1;
+            PreviewKey(pitch, note.velocity);
+            SyncWithDocument();
+            return index;
+        };
+        const bool snap = (e.mods & model::kModAlt) == 0;
+        switch (e.kind) {
+        case ui::PointerEventKind::Click:
+            if (ctrl) break;
+            if (!noteSel_.Empty() && (e.mods & model::kModShift) == 0) {
+                noteSel_.Clear(); // the first click on empty space deselects, as in FL Studio
+                DamageAll();
+                break;
+            }
+            draw(e.position, snap);
+            break;
+        case ui::PointerEventKind::DragStart:
+            if (ctrl) {
+                pianoBox_ = PianoBox::Select;
+                pianoBoxA_ = e.start;
+                pianoBoxB_ = e.position;
+            } else if (const auto index = draw(e.start, snap)) {
+                PianoBeginDrag(*index);
+            }
+            break;
+        case ui::PointerEventKind::Drag:
+            if (pianoBox_ == PianoBox::Select) {
+                pianoBoxB_ = e.position;
+                DamageAll();
+            } else {
+                PianoDragTo(e, false);
+            }
+            break;
+        case ui::PointerEventKind::DragEnd:
+            if (pianoBox_ == PianoBox::Select) {
+                const int r0 = PianoRowAt(std::min(pianoBoxA_.y, pianoBoxB_.y)), r1 = PianoRowAt(std::max(pianoBoxA_.y, pianoBoxB_.y));
+                const double s0 = PianoStepAt(std::min(pianoBoxA_.x, pianoBoxB_.x), false, false);
+                const double s1 = PianoStepAt(std::max(pianoBoxA_.x, pianoBoxB_.x), false, false);
+                const model::Pattern* pt = undo_.Document().FindPattern(pianoPattern_);
+                const model::PatternChannel* pc = pt ? pt->Find(pianoTrack_) : nullptr;
+                if ((e.mods & model::kModShift) == 0) noteSel_.Clear();
+                if (pc != nullptr) {
+                    for (std::size_t i = 0; i < pc->notes.size(); ++i) {
+                        const model::Note& n = pc->notes[i];
+                        const auto row = std::find(pianoRows_.begin(), pianoRows_.end(), n.key);
+                        if (row == pianoRows_.end()) continue;
+                        const int ri = static_cast<int>(row - pianoRows_.begin());
+                        if (ri >= r0 && ri <= r1 && n.start < s1 && n.start + n.length > s0 && !noteSel_.Contains(i)) noteSel_.Click(i, true);
+                    }
+                }
+                pianoBox_ = PianoBox::None;
+                DamageAll();
+            }
+            pianoDragIdx_.clear();
+            break;
+        default: break;
+        }
     });
-    Interact(ui::MakeWidgetId(kWPianoKeys), keys, wheel);
+    // Keys: click to hear the note.
+    Interact(ui::MakeWidgetId(kWPianoKeys), keys, [this, wheel](const ui::PointerEvent& e) {
+        wheel(e);
+        if (e.kind == ui::PointerEventKind::Click && !pianoRows_.empty()) PreviewKey(pianoRows_[static_cast<std::size_t>(PianoRowAt(e.position.y))], 0.8f);
+    });
 
     const std::uint32_t steps = pat->lengthSteps;
     const float pxStep = std::max(std::round(10 * s), std::floor(grid.w / static_cast<float>(std::max<std::uint32_t>(steps, 16))));
     const std::array<bool, 12> inScale = model::ScalePitchClasses(key);
     const bool chromatic = key.scale == model::Scale::Chromatic;
     const float top0 = std::round(grid.y - pianoScroll_);
+    pianoRows_ = rows;
+    pianoGrid_ = grid;
+    pianoTop0_ = top0;
+    pianoRowH_ = rowH;
+    pianoPxStep_ = pxStep;
+    pianoPattern_ = patternId;
+    pianoTrack_ = sel ? *sel : 0;
 
     SetClip(grid);
     p.Fill(grid, theme::Sk().panelBody);
@@ -200,8 +439,28 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
             if (mine) {
                 const ui::WidgetId nid = ui::MakeWidgetId(kWPianoNote, static_cast<std::uint32_t>(ni));
                 Interact(nid, r, [this, ni, wheel](const ui::PointerEvent& e) {
-                    if (e.kind == ui::PointerEventKind::Click) noteSel_.Click(ni, (e.mods & model::kModShift) != 0);
-                    if (e.kind == ui::PointerEventKind::Wheel) wheel(e);
+                    switch (e.kind) {
+                    case ui::PointerEventKind::Click: {
+                        noteSel_.Click(ni, (e.mods & (model::kModShift | model::kModCtrl)) != 0);
+                        const model::Pattern* pt = undo_.Document().FindPattern(pianoPattern_);
+                        const model::PatternChannel* chan = pt ? pt->Find(pianoTrack_) : nullptr;
+                        if (chan != nullptr && ni < chan->notes.size()) {
+                            PreviewKey(chan->notes[ni].key, chan->notes[ni].velocity);
+                            pianoLastLength_ = chan->notes[ni].length; // FL: the next note gets this one's length
+                        }
+                        break;
+                    }
+                    case ui::PointerEventKind::RightClick:
+                        undo_.Do(model::MakeRemoveNotes(undo_.Document(), pianoPattern_, pianoTrack_, {ni}));
+                        noteSel_.Clear();
+                        SyncWithDocument();
+                        break;
+                    case ui::PointerEventKind::DragStart: PianoBeginDrag(ni); break;
+                    case ui::PointerEventKind::Drag: PianoDragTo(e, false); break;
+                    case ui::PointerEventKind::DragEnd: pianoDragIdx_.clear(); break;
+                    case ui::PointerEventKind::Wheel: wheel(e); break;
+                    default: break;
+                    }
                 });
                 const ui::ControlState ns = pointer_.StateOf(nid);
                 const ui::Color top = ns == ui::ControlState::Normal ? color : Brighten(color, 0.15f);
@@ -210,10 +469,27 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
                 if (r.w > smallBold_->Measure("C#0") + 8 * s) {
                     smallBold_->Draw(list_, {r.x + 3 * s, CentredY(r, *smallBold_)}, NoteName(note.key), theme::Sk().clipLabelText);
                 }
+                // Right edge: drag to change the length.
+                const ui::Rect edge{r.Right() - std::min(std::round(5 * s), r.w * 0.3f), r.y, std::round(7 * s), r.h};
+                const ui::WidgetId eid = ui::MakeWidgetId(kWPianoNote, 0x10000u + static_cast<std::uint32_t>(ni));
+                Interact(eid, edge, [this, ni](const ui::PointerEvent& e) {
+                    if (e.kind == ui::PointerEventKind::DragStart) PianoBeginDrag(ni);
+                    if (e.kind == ui::PointerEventKind::Drag) PianoDragTo(e, true);
+                    if (e.kind == ui::PointerEventKind::DragEnd) pianoDragIdx_.clear();
+                });
+                if (pointer_.StateOf(eid) != ui::ControlState::Normal) {
+                    p.Fill({r.Right() - std::round(2 * s), r.y, std::round(2 * s), r.h}, theme::Sk().text);
+                }
             } else {
                 p.FillRound(r, 3 * s, theme::WithAlpha(color, 60));
             }
         }
+    }
+    if (pianoBox_ == PianoBox::Select) {
+        const ui::Rect box{std::min(pianoBoxA_.x, pianoBoxB_.x), std::min(pianoBoxA_.y, pianoBoxB_.y), std::fabs(pianoBoxB_.x - pianoBoxA_.x),
+                           std::fabs(pianoBoxB_.y - pianoBoxA_.y)};
+        p.Fill(box, theme::WithAlpha(theme::Sk().accent, 28));
+        p.StrokeRound(box, 2 * s, line, theme::Sk().accent);
     }
     ClearClip();
 
@@ -241,6 +517,47 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
     p.Fill(vel, theme::Sk().panelHeader);
     p.Fill({body.x, vel.y, keysW, vel.h}, theme::Sk().panelHeader);
     smallBold_->Draw(list_, {body.x + std::round(8 * s), vel.y + std::round(6 * s)}, "VEL", theme::Sk().textFaint);
+    // Velocity: drag a stem up or down (all selected notes move together when it's one of them).
+    Interact(ui::MakeWidgetId(kWPianoGrid, 1), vel, [this, vel](const ui::PointerEvent& e) {
+        const model::Pattern* pt = undo_.Document().FindPattern(pianoPattern_);
+        const model::PatternChannel* pc = pt ? pt->Find(pianoTrack_) : nullptr;
+        if (pc == nullptr) return;
+        auto velocityAt = [&](float y) { return std::clamp(1.0f - (y - vel.y - 6 * scale_) / std::max(1.0f, vel.h - 10 * scale_), 0.05f, 1.0f); };
+        if (e.kind == ui::PointerEventKind::DragStart || e.kind == ui::PointerEventKind::Click) {
+            // The note whose stem is nearest the mouse.
+            std::optional<std::size_t> best;
+            float bestDx = 8 * scale_;
+            for (std::size_t i = 0; i < pc->notes.size(); ++i) {
+                const float nx = vel.x + static_cast<float>(pc->notes[i].start) * pianoPxStep_ + 3 * scale_;
+                const float dx = std::fabs(nx - e.start.x);
+                if (dx < bestDx) {
+                    bestDx = dx;
+                    best = i;
+                }
+            }
+            pianoDragIdx_.clear();
+            if (!best) return;
+            pianoDragIdx_ = noteSel_.Contains(*best) ? noteSel_.Indices() : std::vector<std::size_t>{*best};
+            ++pianoGesture_;
+        }
+        if (pianoDragIdx_.empty()) return;
+        if (e.kind == ui::PointerEventKind::Click || e.kind == ui::PointerEventKind::DragStart || e.kind == ui::PointerEventKind::Drag) {
+            const float v = std::round(velocityAt(e.position.y) * 100.0f) / 100.0f;
+            std::vector<model::Note> changed;
+            for (std::size_t i : pianoDragIdx_) {
+                if (i >= pc->notes.size()) return;
+                model::Note n = pc->notes[i];
+                n.velocity = v;
+                changed.push_back(n);
+            }
+            undo_.Do(model::MakeSetNotes(undo_.Document(), pianoPattern_, pianoTrack_, pianoDragIdx_, changed,
+                                         "Set velocity to " + std::to_string(static_cast<int>(std::lround(v * 100.0f))) + "%",
+                                         "vel/" + std::to_string(pianoGesture_)),
+                     true);
+            SyncWithDocument();
+        }
+        if (e.kind == ui::PointerEventKind::DragEnd || e.kind == ui::PointerEventKind::Click) pianoDragIdx_.clear();
+    });
     SetClip(vel);
     if (sel) {
         if (const model::PatternChannel* pc = pat->Find(*sel)) {
