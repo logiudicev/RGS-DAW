@@ -1,5 +1,7 @@
 #include "StemExport.h"
 
+#include "rgsdaw/songfile/Loudness.h"
+
 #include "SongSchedule.h"
 
 #include "rgsdaw/audio/Engine.h"
@@ -224,6 +226,26 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
             result.warnings.push_back(sec.name + " isn't a whole number of bars; the engine counts it as " + std::to_string(audio.barCount));
         }
         audio.tailSeconds = std::round(static_cast<double>(tailFrames) / fs * 1000.0) / 1000.0;
+        // Loudness of the section as it plays (every stem together), for the
+        // engine's level matching; sung bars from the vocal stem, which the
+        // engine keeps whole.
+        {
+            std::vector<const std::vector<float>*> lefts, rights;
+            for (const auto& [stem, rd] : renders) {
+                lefts.push_back(&rd.left);
+                rights.push_back(&rd.right);
+            }
+            if (auto loud = songfile::MeasureLoudness(lefts, rights, length, fs)) {
+                audio.loudness = songfile::Loudness{std::round(loud->integratedLufs * 10.0) / 10.0,
+                                                    std::round(loud->truePeakDbtp * 10.0) / 10.0};
+            }
+            const double framesPerBar = static_cast<double>(perBar) * 60.0 / project.tempo * fs;
+            for (const auto& [stem, rd] : renders) {
+                if (stem == songfile::StemBus::Vocals) {
+                    audio.vocalPhrases = songfile::DetectVocalPhrases(rd.left, rd.right, fs, framesPerBar, audio.barCount);
+                }
+            }
+        }
         const fs::path folder = staging / sectionId;
         fs::create_directories(folder, ec);
         for (auto& [stem, rd] : renders) {

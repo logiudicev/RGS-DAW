@@ -302,6 +302,25 @@ void DawApp::DrawExportWindow(ui::Painter& p) {
                 char tail[32];
                 std::snprintf(tail, sizeof tail, "%.2f s tail", audio.tailSeconds);
                 text("  " + sec.id.value + "  -  " + Plural(audio.barCount, "bar", "bars") + ", " + tail + "  -  " + stems, theme::Sk().text);
+                // What the engine will use: the section's level, and the sung
+                // bars it keeps whole (bars counted from 1, as on the Playlist).
+                std::string detail = "      ";
+                if (audio.loudness) {
+                    char loud[64];
+                    std::snprintf(loud, sizeof loud, "%.1f LUFS, peak %.1f dBTP", audio.loudness->integratedLufs, audio.loudness->truePeakDbtp);
+                    detail += loud;
+                } else {
+                    detail += "silent";
+                }
+                if (!audio.vocalPhrases.empty()) {
+                    detail += "  -  vocal phrases: bars ";
+                    for (std::size_t i = 0; i < audio.vocalPhrases.size(); ++i) {
+                        const songfile::VocalPhrase& ph = audio.vocalPhrases[i];
+                        detail += (i > 0 ? ", " : "") + std::to_string(ph.startBar + 1);
+                        if (ph.barCount > 1) detail += "-" + std::to_string(ph.startBar + ph.barCount);
+                    }
+                }
+                text(detail, theme::Sk().textDim);
             }
         } else {
             text(r.cancelled ? "Cancelled. The song folder is as it was." : "Didn't export: " + r.error, r.cancelled ? theme::Sk().textDim : theme::Sk().danger, true);

@@ -41,6 +41,11 @@ layout:
   which the live graph lets go of during the export; a 1 s silent pre-roll
   settles them. Renders run in fixed blocks, wait for plugins before each
   block, and drop the mix's latency from the front (ADR 0009).
+- **Loudness and vocal phrases** go in the manifest per section: integrated
+  loudness and true peak (BS.1770, the shared meter in libs/songfile) of all
+  its stems together, and the bars of the vocal stem that are sung (50 ms
+  windows within 30 dB of its loudest, at least 15% of a bar), grouped into
+  phrases. The export window shows both.
 - **All or nothing on disk:** stems render into `.stems-staging`, which
   replaces `stems/` only when everything rendered; `song.json` is written
   last, atomically. Cancelling or failing leaves the old export untouched.
@@ -50,5 +55,4 @@ layout:
 
 ## Not yet
 
-- Vocal phrases and loudness in the manifest (the importer measures loudness).
 - `music/library.json` (the engine side's song index).

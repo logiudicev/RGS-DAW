@@ -279,6 +279,14 @@ TEST_CASE("each section exports the stems that play in it, isolated, with tails,
     CHECK(verse.tailSeconds > 0.5);
     CHECK(verse.tailSeconds < 3.0);
     CHECK(chorus.tailSeconds < 0.3);
+    // Loudness, measured on the stems together; the verse (drums and bass)
+    // is louder than the chorus (bass alone). No vocals: no phrases.
+    REQUIRE(verse.loudness);
+    REQUIRE(chorus.loudness);
+    CHECK(verse.loudness->integratedLufs > chorus.loudness->integratedLufs);
+    CHECK(verse.loudness->integratedLufs < 0.0);
+    CHECK(verse.loudness->truePeakDbtp > verse.loudness->integratedLufs);
+    CHECK(verse.vocalPhrases.empty());
 
     // Files: the section's length plus its tail, every stem the same length.
     const std::size_t body = 8 * 24000; // 2 bars of 4 beats at 120 BPM
@@ -380,6 +388,47 @@ TEST_CASE("a note held over a section line sounds at the start of the next secti
     CHECK(ToneLevel(a->left, 6 * 24000 + 2000, 8 * 24000 - 2000, hz) > 0.02); // beats 6-8 in A
     CHECK(ToneLevel(b->left, 0, 2000, hz) > 0.02);                            // carried into B at once
     CHECK(ToneLevel(b->left, 2 * 24000 + 4000, 2 * 24000 + 10000, hz) < 0.002); // and over after beat 10
+}
+
+TEST_CASE("the vocal stem's sung bars become the section's vocal phrases") {
+    // A "voice" (a tone) routed to the Vocals stem, singing bars 1-2 and 4 of a
+    // 6-bar section, every step.
+    model::Project p;
+    p.name = "Sung";
+    p.tempo = 120.0;
+    model::Track voice;
+    voice.id = 1;
+    voice.name = "Voice";
+    voice.toneHz = 330.0f;
+    p.tracks = {voice};
+    p.nextTrackId = 2;
+    model::Pattern pat{1, "Line", 0, 16, std::nullopt, {}};
+    pat.Ensure(1).steps.assign(16, true);
+    p.patterns = {pat};
+    p.nextPatternId = 2;
+    for (const double bar : {1.0, 2.0, 4.0}) {
+        model::Clip cl;
+        cl.id = static_cast<std::uint32_t>(p.clips.size() + 1);
+        cl.startBeat = bar * 4.0;
+        cl.lengthBeats = 4.0;
+        cl.patternId = 1;
+        p.clips.push_back(cl);
+    }
+    p.nextClipId = 4;
+    p = Apply(p, model::MakeAddStemBuses(p));
+    p.tracks[0].outputBus = p.StemBusFor(songfile::StemBus::Vocals)->id;
+    p = Apply(p, model::MakeAddSection(p, {0, "Verse", songfile::SectionKind::Verse, {}, 0.0, 24.0}));
+    TempDir dir;
+    StemExportSettings settings;
+    settings.songFolder = dir.path / "sung";
+    const StemExportResult r = ExportStems(p, settings, Sources());
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const auto& audio = std::get<songfile::SectionAudio>(r.manifest.sections.at(0).source);
+    CHECK(audio.vocalPhrases == std::vector<songfile::VocalPhrase>{{1, 2}, {4, 1}});
+    // And they survive the manifest on disk.
+    const auto loaded = songfile::LoadSongFolder(settings.songFolder);
+    REQUIRE(loaded.manifest);
+    CHECK(std::get<songfile::SectionAudio>(loaded.manifest->sections.at(0).source).vocalPhrases == audio.vocalPhrases);
 }
 
 TEST_CASE("exporting again replaces the old stems; cancelling leaves them as they were") {
