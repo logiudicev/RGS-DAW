@@ -255,6 +255,10 @@ void Controller::RegisterAll() {
                    nullptr, [this] { services_.ZoomOut(); }});
     commands_.Add({"view.zoom_reset", "Reset zoom to 100%", {{Letter('0'), kModCtrl}}, false, nullptr,
                    [this] { services_.ZoomReset(); }});
+    commands_.Add({"view.skin_next", "Next skin", {}, true, nullptr, [this] { services_.NextSkin(); }});
+    commands_.Add({"view.skin_previous", "Previous skin", {}, true, nullptr, [this] { services_.PreviousSkin(); }});
+    commands_.Add({"view.skin_editor", "Skins: choose and edit", {{0x40000043u /* F10 */, kModNone}}, false, nullptr,
+                   [this] { services_.ToggleSkinEditor(); }});
     commands_.Add({"app.palette", "Command palette", {{Letter('k'), kModCtrl}, {Letter('p'), kModCtrl | kModShift}},
                    false, nullptr, [this] { services_.OpenPalette(); }});
     commands_.Add({"app.quit", "Quit RGS-DAW", {{Letter('q'), kModCtrl}}, false, nullptr,

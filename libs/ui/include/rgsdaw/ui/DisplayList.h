@@ -11,7 +11,7 @@
 namespace rgsdaw::ui {
 
 // Shape kinds evaluated in the fragment shader (see shaders/quad.frag).
-enum class ShapeKind : std::uint8_t { Atlas = 0, RoundRect = 1, Arc = 2, Line = 3, Shadow = 4 };
+enum class ShapeKind : std::uint8_t { Atlas = 0, RoundRect = 1, Arc = 2, Line = 3, Shadow = 4, Image = 5 };
 
 struct Vertex {
     float x, y;        // pixels, top-left origin
@@ -96,6 +96,24 @@ public:
         v(r.Right(), r.y, tr);
         v(r.Right(), r.Bottom(), br);
         v(r.x, r.Bottom(), bl);
+        indices_.insert(indices_.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    }
+
+    // An image layer (Renderer::SetImageLayer) drawn into `r` with rounded
+    // corners; uv0/uv1 are the image coordinates at the top-left and
+    // bottom-right corners (outside 0..1 the image repeats).
+    void AddImage(const Rect& r, float radius, int layer, Point uv0, Point uv1, Color tint) {
+        const auto base = static_cast<std::uint32_t>(vertices_.size());
+        const float k = static_cast<float>(ShapeKind::Image);
+        const Point c{r.x + r.w * 0.5f, r.y + r.h * 0.5f};
+        const float hw = r.w * 0.5f, hh = r.h * 0.5f, l = static_cast<float>(layer);
+        auto v = [&](float x, float y, float u, float w) {
+            vertices_.push_back({x, y, u, w, tint.r, tint.g, tint.b, tint.a, x - c.x, y - c.y, hw, hh, radius, l, k});
+        };
+        v(r.x, r.y, uv0.x, uv0.y);
+        v(r.Right(), r.y, uv1.x, uv0.y);
+        v(r.Right(), r.Bottom(), uv1.x, uv1.y);
+        v(r.x, r.Bottom(), uv0.x, uv1.y);
         indices_.insert(indices_.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
     }
 

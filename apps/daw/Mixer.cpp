@@ -19,17 +19,18 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
     const model::Project& doc = undo_.Document();
     const ui::ControlStyle st = Style();
     const float line = std::max(1.0f, std::round(s));
-    const float stripW = std::round(theme::kMixerStripWidth * s);
+    const float stripW = std::round(theme::Sk().mixerStripWidth * s);
     const float gap = std::round(3 * s);
     const float pad = std::round(6 * s);
     const std::size_t strips = doc.tracks.size() + 1;
     const float content = pad * 2 + static_cast<float>(strips) * (stripW + gap) - gap;
     mixerScroll_ = ui::ClampScroll(mixerScroll_, content, body.w);
     auto wheel = [this](const ui::PointerEvent& e) {
-        if (e.kind == ui::PointerEventKind::Wheel) mixerScroll_ -= e.wheel * theme::kMixerStripWidth * scale_;
+        if (e.kind == ui::PointerEventKind::Wheel) mixerScroll_ -= e.wheel * theme::Sk().mixerStripWidth * scale_;
     };
     Interact(ui::MakeWidgetId(kWMixerBack), body, wheel);
-    p.Fill(body, theme::kGap);
+    p.Fill(body, theme::Sk().gap);
+    DrawPanelImage(p, "mixer", body, 0.0f, "panels");
 
     std::vector<std::pair<float, float>> usedLabels; // label spans already drawn on the current strip
     auto LabelCollides = [&](float top) {
@@ -53,14 +54,14 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         // would touch the one above are left out (0 dB always shows).
         for (float db : {0.0f, 6.0f, -6.0f, -12.0f, -24.0f, -48.0f}) {
             const float y = std::round(ui::FaderCapCentreY(ui::GainDbToFader(db), fader, cap));
-            p.Fill({fader.x - std::round(4 * s), y, std::round(3 * s), line}, theme::kTextFaint);
+            p.Fill({fader.x - std::round(4 * s), y, std::round(3 * s), line}, theme::Sk().textFaint);
             const float labelTop = y - std::round(small_->LineHeight() * 0.5f);
             if (scaleW > smallBold_->Measure("-48") + 2 * s && !LabelCollides(labelTop)) {
                 usedLabels.push_back({labelTop, labelTop + small_->LineHeight()});
                 const std::string label = db > 0 ? "+" + std::to_string(static_cast<int>(db)) : std::to_string(static_cast<int>(db));
                 const float lw = small_->Measure(label);
                 small_->Draw(list_, {fader.x - std::round(6 * s) - lw, y - std::round(small_->LineHeight() * 0.5f)}, label,
-                             db == 0.0f ? theme::kTextDim : theme::kTextFaint);
+                             db == 0.0f ? theme::Sk().textDim : theme::Sk().textFaint);
             }
         }
         Interact(fid, fader.Inset(-std::round(3 * s)), std::move(handler));
@@ -96,17 +97,17 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
     {
         const ui::Rect strip{x, body.y + pad, stripW, body.h - 2 * pad};
         x += stripW + gap;
-        p.FillRound(strip, theme::kPanelRadius * s, theme::kPanelHeader);
+        p.FillRound(strip, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, theme::Sk().panelHeader);
         const ui::Rect name{strip.x, strip.y, strip.w, std::round(26 * s)};
-        p.FillRound({strip.x + 6 * s, strip.y + 5 * s, strip.w - 12 * s, std::round(3 * s)}, s, theme::kText);
+        p.FillRound({strip.x + 6 * s, strip.y + 5 * s, strip.w - 12 * s, std::round(3 * s)}, s, theme::Sk().text);
         const float nw = smallBold_->Measure("MASTER");
-        smallBold_->Draw(list_, {std::round(strip.x + (strip.w - nw) * 0.5f), name.y + std::round(10 * s)}, "MASTER", theme::kText);
+        smallBold_->Draw(list_, {std::round(strip.x + (strip.w - nw) * 0.5f), name.y + std::round(10 * s)}, "MASTER", theme::Sk().text);
         const float bottomH = std::round(36 * s);
         const ui::Rect area{strip.x + 6 * s, name.Bottom() + std::round(10 * s), strip.w - 12 * s,
                             strip.h - name.h - bottomH - std::round(14 * s)};
         const ui::Rect faderRect{area.x, area.y, area.w, area.h};
         drawFaderAndMeter(area, doc.masterGainDb, meterLeft_, meterRight_, std::max(masterPeakL_.Value(), masterPeakR_.Value()),
-                          theme::kText, ui::MakeWidgetId(kWMixerFader, 0),
+                          theme::Sk().text, ui::MakeWidgetId(kWMixerFader, 0),
                           faderHandler([this] { return undo_.Document().masterGainDb; }, [this](float db) { controller_.SetMasterGain(db); },
                                        [this] { RunControl("mixer.master_reset"); },
                                        [this](int d) { controller_.SetMasterGain(undo_.Document().masterGainDb + static_cast<float>(d)); },
@@ -114,10 +115,10 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
                           "Master " + GainText(doc.masterGainDb) + "  -  double-click for 0 dB");
         const std::string db = GainText(doc.masterGainDb);
         const float dw = small_->Measure(db);
-        small_->Draw(list_, {std::round(strip.x + (strip.w - dw) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::kTextDim);
+        small_->Draw(list_, {std::round(strip.x + (strip.w - dw) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::Sk().textDim);
         const char* out = "Output";
         const float ow = small_->Measure(out);
-        small_->Draw(list_, {std::round(strip.x + (strip.w - ow) * 0.5f), strip.Bottom() - std::round(18 * s)}, out, theme::kTextFaint);
+        small_->Draw(list_, {std::round(strip.x + (strip.w - ow) * 0.5f), strip.Bottom() - std::round(18 * s)}, out, theme::Sk().textFaint);
     }
 
     // Channel strips.
@@ -135,8 +136,8 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
             if (e.kind == ui::PointerEventKind::Click) controller_.Select(id);
             wheel(e);
         });
-        p.FillRound(strip, theme::kPanelRadius * s, selected ? theme::kRowSelected : theme::kPanelBody);
-        if (selected) p.FillRound({strip.x, strip.y + 6 * s, std::round(2 * s), strip.h - 12 * s}, s, theme::kAccent);
+        p.FillRound(strip, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, selected ? theme::Sk().rowSelected : theme::Sk().panelBody);
+        if (selected) p.FillRound({strip.x, strip.y + 6 * s, std::round(2 * s), strip.h - 12 * s}, s, theme::Sk().accent);
 
         // Colour bar and name.
         float y = strip.y + std::round(5 * s);
@@ -144,7 +145,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         y += std::round(7 * s);
         const std::string name = FitText(*smallBold_, track.name, strip.w - 10 * s);
         const float nw = smallBold_->Measure(name);
-        smallBold_->Draw(list_, {std::round(strip.x + (strip.w - nw) * 0.5f), y}, name, track.muted ? theme::kTextDim : theme::kText);
+        smallBold_->Draw(list_, {std::round(strip.x + (strip.w - nw) * 0.5f), y}, name, track.muted ? theme::Sk().textDim : theme::Sk().text);
         y += smallBold_->LineHeight() + std::round(6 * s);
 
         // What fits, by priority: the fader and readout always; then the
@@ -167,7 +168,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
             const ui::Rect slot{strip.x + 5 * s, y, strip.w - 10 * s, std::round(24 * s)};
             y = slot.Bottom() + std::round(8 * s);
             std::string_view control = "channel.plugin_slot";
-            ui::Color dot = theme::kTextFaint;
+            ui::Color dot = theme::Sk().textFaint;
             std::string label = "Empty";
 #if RGSDAW_HAVE_PLUGINS
             if (track.plugin) {
@@ -175,10 +176,10 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
                 if (auto it = pluginSlots_.find(id); it != pluginSlots_.end()) {
                     using State = plugins::RemotePlugin::State;
                     switch (it->second.remote->GetState()) {
-                    case State::Starting: dot = theme::kWarning; break;
-                    case State::Running: dot = theme::kGood; control = "channel.plugin_window"; break;
-                    case State::Crashed: dot = theme::kDanger; control = "channel.plugin_reload"; label += " (crashed)"; break;
-                    case State::Failed: dot = theme::kDanger; label += " (failed)"; break;
+                    case State::Starting: dot = theme::Sk().warning; break;
+                    case State::Running: dot = theme::Sk().good; control = "channel.plugin_window"; break;
+                    case State::Crashed: dot = theme::Sk().danger; control = "channel.plugin_reload"; label += " (crashed)"; break;
+                    case State::Failed: dot = theme::Sk().danger; label += " (failed)"; break;
                     }
                 }
             }
@@ -192,7 +193,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
             p.FillRound(slot, 4 * s, cs == ui::ControlState::Pressed ? st.wellPressed : (cs == ui::ControlState::Hover ? st.wellHover : st.well));
             p.Circle({slot.x + 8 * s, slot.y + slot.h * 0.5f}, 3 * s, dot);
             small_->Draw(list_, {slot.x + 15 * s, CentredY(slot, *small_)}, FitText(*small_, label, slot.w - 19 * s),
-                         track.plugin ? theme::kText : theme::kTextFaint);
+                         track.plugin ? theme::Sk().text : theme::Sk().textFaint);
             if (cs == ui::ControlState::Hover) {
                 DrawTooltip(p, slot, track.plugin ? "Click: open the window  -  right-click: remove" : "Click to add a plugin (P)");
             }
@@ -243,10 +244,10 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
                 ui::DrawToggle(p, *smallBold_, b, label, on, onColor, cs, enabled, bs);
                 if (cs == ui::ControlState::Hover) DrawTooltip(p, b, tip);
             };
-            button(kWMixerMute, "M", track.muted, theme::kWarning, true, "channel.mute_button", "Mute (M)");
-            button(kWMixerArm, "R", track.armed, theme::kDanger, isInput, "channel.arm_button",
+            button(kWMixerMute, "M", track.muted, theme::Sk().warning, true, "channel.mute_button", "Mute (M)");
+            button(kWMixerArm, "R", track.armed, theme::Sk().danger, isInput, "channel.arm_button",
                    isInput ? "Arm for recording (A)" : "Set an input to arm (S)");
-            button(kWMixerMonitor, "I", track.monitoring, theme::kGood, isInput, "channel.monitor_button",
+            button(kWMixerMonitor, "I", track.monitoring, theme::Sk().good, isInput, "channel.monitor_button",
                    isInput ? "Input monitoring (I)" : "Set an input to monitor (S)");
             y += bh + std::round(10 * s);
         }
@@ -277,10 +278,10 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         }
         const std::string db = GainText(track.gainDb);
         const float dw = small_->Measure(db);
-        small_->Draw(list_, {std::round(strip.x + (strip.w - dw) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::kTextDim);
+        small_->Draw(list_, {std::round(strip.x + (strip.w - dw) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::Sk().textDim);
         const char* route = "> Master";
         const float rw = small_->Measure(route);
-        small_->Draw(list_, {std::round(strip.x + (strip.w - rw) * 0.5f), strip.Bottom() - std::round(18 * s)}, route, theme::kTextFaint);
+        small_->Draw(list_, {std::round(strip.x + (strip.w - rw) * 0.5f), strip.Bottom() - std::round(18 * s)}, route, theme::Sk().textFaint);
     }
 
     if (content > body.w) {

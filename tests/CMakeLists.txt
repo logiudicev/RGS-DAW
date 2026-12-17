@@ -20,7 +20,10 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestUserSettings.cpp
     unit/model/TestScales.cpp
     unit/model/TestArrangement.cpp
-    unit/daw/TestMainLayout.cpp)
+    unit/daw/TestMainLayout.cpp
+    unit/daw/TestSkin.cpp
+    unit/daw/TestSkinImages.cpp
+    unit/daw/TestSkinEditorModel.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core
@@ -29,12 +32,14 @@ target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::audio
     rgsdaw::model
     rgsdaw::daw_layout
+    rgsdaw::daw_skin
     rgsdaw::doctest)
 
 rgsdaw_set_warnings(rgsdaw_unit_tests)
 
 set(RGSDAW_TEST_FONT "${PROJECT_SOURCE_DIR}/assets/fonts/Inter-Regular.ttf")
-target_compile_definitions(rgsdaw_unit_tests PRIVATE RGSDAW_TEST_FONT="${RGSDAW_TEST_FONT}")
+target_compile_definitions(rgsdaw_unit_tests PRIVATE RGSDAW_TEST_FONT="${RGSDAW_TEST_FONT}"
+                                                    RGSDAW_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 find_package(Threads REQUIRED)
 target_link_libraries(rgsdaw_unit_tests PRIVATE Threads::Threads)

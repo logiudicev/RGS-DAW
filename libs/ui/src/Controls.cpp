@@ -262,7 +262,7 @@ void DrawFader(Painter& p, const Rect& r, float value, Color color, ControlState
         const float cy = FaderCapCentreY(v, r, cap);
         p.FillRound({slot.x, cy, slot.w, slot.Bottom() - cy}, slotW * 0.5f, color);
         const Rect capRect{r.x, std::round(cy - cap * 0.5f), r.w, cap};
-        p.Shadow(capRect, s.radius, std::max(2.0f, cap * 0.25f), {0, 0, 0, 120}, std::max(1.0f, cap * 0.08f));
+        p.Shadow(capRect, s.radius, std::max(2.0f, cap * 0.25f), s.capShadow, std::max(1.0f, cap * 0.08f));
         p.FillRoundGradientV(capRect, s.radius, Lighter(face, 0.08f), Darker(face, 0.12f));
         p.Fill({capRect.x + std::round(capRect.w * 0.2f), std::round(cy - s.lineWidth * 0.5f), std::round(capRect.w * 0.6f),
                 s.lineWidth},
@@ -275,7 +275,7 @@ void DrawFader(Painter& p, const Rect& r, float value, Color color, ControlState
         const float cx = r.x + cap * 0.5f + v * travel;
         p.FillRound({slot.x, slot.y, cx - slot.x, slot.h}, slotH * 0.5f, color);
         const Rect capRect{std::round(cx - cap * 0.5f), r.y, cap, r.h};
-        p.Shadow(capRect, s.radius, std::max(2.0f, cap * 0.25f), {0, 0, 0, 120}, std::max(1.0f, cap * 0.08f));
+        p.Shadow(capRect, s.radius, std::max(2.0f, cap * 0.25f), s.capShadow, std::max(1.0f, cap * 0.08f));
         p.FillRoundGradientV(capRect, s.radius, Lighter(face, 0.08f), Darker(face, 0.12f));
         p.Fill({std::round(cx - s.lineWidth * 0.5f), capRect.y + std::round(capRect.h * 0.2f), s.lineWidth,
                 std::round(capRect.h * 0.6f)},

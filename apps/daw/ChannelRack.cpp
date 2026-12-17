@@ -17,15 +17,15 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
     const model::Pattern* pat = doc.FindPattern(controller_.SelectedPattern());
     if (pat == nullptr) return;
     const ui::ControlStyle st = Style();
-    const float rowH = std::round(theme::kRackRowHeight * s);
-    const float gap = std::round(theme::kRackRowGap * s);
+    const float rowH = std::round(theme::Sk().rackRowHeight * s);
+    const float gap = std::round(theme::Sk().rackRowGap * s);
     const float pad = std::round(8 * s);
     const float step = rowH + gap;
     const std::size_t rows = doc.tracks.size() + 1; // + the add-channel row
     const float content = pad * 2 + static_cast<float>(rows) * step - gap;
     rackScroll_ = ui::ClampScroll(rackScroll_, content, body.h);
     Interact(ui::MakeWidgetId(kWPanelBody, 1), body, [this](const ui::PointerEvent& e) {
-        if (e.kind == ui::PointerEventKind::Wheel) rackScroll_ -= e.wheel * std::round(2 * (theme::kRackRowHeight + theme::kRackRowGap) * scale_);
+        if (e.kind == ui::PointerEventKind::Wheel) rackScroll_ -= e.wheel * std::round(2 * (theme::Sk().rackRowHeight + theme::Sk().rackRowGap) * scale_);
     });
 
     // Column geometry.
@@ -59,11 +59,11 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
         const ui::WidgetId rowId = ui::MakeWidgetId(kWRackRow, id);
         Interact(rowId, row, [this, id](const ui::PointerEvent& e) {
             if (e.kind == ui::PointerEventKind::Click) controller_.Select(id);
-            if (e.kind == ui::PointerEventKind::Wheel) rackScroll_ -= e.wheel * std::round(2 * (theme::kRackRowHeight + theme::kRackRowGap) * scale_);
+            if (e.kind == ui::PointerEventKind::Wheel) rackScroll_ -= e.wheel * std::round(2 * (theme::Sk().rackRowHeight + theme::Sk().rackRowGap) * scale_);
         });
         const bool hover = pointer_.Hovered() == rowId;
-        p.FillRound(row, theme::kPanelRadius * s, selected ? theme::kRowSelected : (hover ? theme::kRowHover : theme::kRowAlt));
-        if (selected) p.FillRound({row.x, row.y + 3 * s, std::round(2 * s), row.h - 6 * s}, s, theme::kAccent);
+        p.FillRound(row, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, selected ? theme::Sk().rowSelected : (hover ? theme::Sk().rowHover : theme::Sk().rowAlt));
+        if (selected) p.FillRound({row.x, row.y + 3 * s, std::round(2 * s), row.h - 6 * s}, s, theme::Sk().accent);
         float x = row.x + std::round(6 * s);
         const float cy = row.y + row.h * 0.5f;
 
@@ -77,9 +77,9 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
             const ui::ControlState cs = pointer_.StateOf(lid);
             const bool on = !track.muted;
             const ui::Point c{box.x + box.w * 0.5f, box.y + box.h * 0.5f};
-            if (on) p.Circle(c, led * 0.5f + 2 * s, theme::WithAlpha(theme::kGood, cs == ui::ControlState::Hover ? 90 : 55)); // glow
-            p.Circle(c, led * 0.5f, on ? (cs == ui::ControlState::Pressed ? theme::kTextDim : theme::kGood)
-                                       : (cs == ui::ControlState::Normal ? theme::kLedOff : theme::kFaceHover));
+            if (on) p.Circle(c, led * 0.5f + 2 * s, theme::WithAlpha(theme::Sk().good, cs == ui::ControlState::Hover ? 90 : 55)); // glow
+            p.Circle(c, led * 0.5f, on ? (cs == ui::ControlState::Pressed ? theme::Sk().textDim : theme::Sk().good)
+                                       : (cs == ui::ControlState::Normal ? theme::Sk().ledOff : theme::Sk().faceHover));
             if (cs == ui::ControlState::Hover) DrawTooltip(p, box, track.muted ? "Unmute (M)" : "Mute (M)");
             x = box.Right() + std::round(8 * s);
         }
@@ -130,12 +130,12 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
                 if (e.kind == ui::PointerEventKind::DoubleClick) RunControl(hasEditor ? "channel.plugin_window" : "channel.plugin_slot", id);
             });
             const ui::ControlState cs = pointer_.StateOf(nid);
-            p.FillRound(nb, 5 * s, cs == ui::ControlState::Pressed ? theme::kFacePressed
-                                                                    : (cs == ui::ControlState::Hover ? theme::kFaceHover : theme::kFace));
+            p.FillRound(nb, 5 * s, cs == ui::ControlState::Pressed ? theme::Sk().facePressed
+                                                                    : (cs == ui::ControlState::Hover ? theme::Sk().faceHover : theme::Sk().face));
             p.FillRound({nb.x, nb.y, std::round(4 * s), nb.h}, 2 * s, track.muted ? theme::WithAlpha(color, 90) : color);
             const std::string label = track.plugin ? track.name + "  -  " + track.plugin->name : track.name;
             regular_->Draw(list_, {nb.x + std::round(11 * s), CentredY(nb, *regular_)}, FitText(*regular_, label, nb.w - 16 * s),
-                           track.muted ? theme::kTextDim : theme::kText);
+                           track.muted ? theme::Sk().textDim : theme::Sk().text);
             if (cs == ui::ControlState::Hover) {
                 DrawTooltip(p, nb, track.SourceLabel() + (hasEditor ? "  -  double-click for the plugin window" : "  -  double-click to add a plugin"));
             }
@@ -177,10 +177,10 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
                 const ui::Color c = track.muted ? theme::WithAlpha(color, 120) : color;
                 p.FillRoundGradientV(sb, 3 * s, cs == ui::ControlState::Hover ? ui::Color{std::uint8_t(std::min(255, c.r + 25)), std::uint8_t(std::min(255, c.g + 25)), std::uint8_t(std::min(255, c.b + 25)), c.a} : c,
                                      {std::uint8_t(c.r * 3 / 4), std::uint8_t(c.g * 3 / 4), std::uint8_t(c.b * 3 / 4), c.a});
-                p.Fill({sb.x + 2 * s, sb.y + std::round(2 * s), sb.w - 4 * s, std::max(1.0f, std::round(s))}, {255, 255, 255, 70}); // shine
+                p.Fill({sb.x + 2 * s, sb.y + std::round(2 * s), sb.w - 4 * s, std::max(1.0f, std::round(s))}, theme::Sk().stepShine); // shine
             } else {
-                const ui::Color off = ((i / 4) % 2 == 1) ? theme::kStepOffAlt : theme::kStepOff;
-                p.FillRound(sb, 3 * s, hot ? theme::kStepOffHover : off);
+                const ui::Color off = ((i / 4) % 2 == 1) ? theme::Sk().stepOffAlt : theme::Sk().stepOff;
+                p.FillRound(sb, 3 * s, hot ? theme::Sk().stepOffHover : off);
             }
         }
     }
@@ -194,12 +194,12 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
                 if (e.kind == ui::PointerEventKind::Click) RunControl("rack.add_channel");
             });
             const ui::ControlState cs = pointer_.StateOf(aid);
-            p.FillRound(row, theme::kPanelRadius * s, cs == ui::ControlState::Pressed ? theme::kWellPressed
-                                                                                       : (cs == ui::ControlState::Hover ? theme::kRowHover : theme::kPanelBody));
+            p.FillRound(row, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, cs == ui::ControlState::Pressed ? theme::Sk().wellPressed
+                                                                                       : (cs == ui::ControlState::Hover ? theme::Sk().rowHover : theme::Sk().panelBody));
             const float cx = row.x + std::round(14 * s);
             const float cy = row.y + row.h * 0.5f;
             const float a = 5 * s;
-            const ui::Color c = cs == ui::ControlState::Normal ? theme::kTextDim : theme::kText;
+            const ui::Color c = cs == ui::ControlState::Normal ? theme::Sk().textDim : theme::Sk().text;
             p.Line({cx - a, cy}, {cx + a, cy}, std::max(1.5f, 1.6f * s), c);
             p.Line({cx, cy - a}, {cx, cy + a}, std::max(1.5f, 1.6f * s), c);
             regular_->Draw(list_, {cx + std::round(14 * s), CentredY(row, *regular_)}, "Add channel", c);

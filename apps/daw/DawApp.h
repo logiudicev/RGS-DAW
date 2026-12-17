@@ -12,6 +12,9 @@
 
 #include "MainLayout.h"
 #include "Picker.h"
+#include "Skin.h"
+#include "SkinImages.h"
+#include "SkinEditorModel.h"
 
 #include "rgsdaw/audio/AudioDevice.h"
 #include "rgsdaw/audio/Engine.h"
@@ -88,6 +91,42 @@ private:
     void ZoomOut() override;
     void ZoomReset() override;
     void SetZoom(float zoom);
+    void NextSkin() override;
+    void PreviousSkin() override;
+    void ToggleSkinEditor() override;
+    // Makes the named skin active (live), saves the choice, and reports
+    // problems in the status bar. An unknown name falls back to Default.
+    void ApplySkin(const std::string& name, bool save);
+    // Makes `skin` active without saving the choice (live editing).
+    void ShowSkin(const Skin& skin);
+    void StepSkin(int delta);
+    // The skin editor (F10): a floating window over the app.
+    void DrawSkinEditor(ui::Painter& p);
+    void DrawSkinColorPicker(ui::Painter& p, const ui::Rect& r, ui::Color current, std::function<void(ui::Color)> set,
+                             std::function<ui::Color()> reset);
+    void SkinEditorApply();                 // shows the working skin live
+    void SkinEditorSave();
+    void SkinEditorSaveAs();
+    void SkinEditorSwitch(const std::string& name);
+    void SkinEditorRename();
+    void SkinEditorDelete();
+    void SkinEditorImport();
+    void SkinEditorExport();
+    void SkinEditorChooseSource(const std::string& slot);
+    void SkinEditorChooseFont(bool bold);
+    void SkinEditorUseImageFile(const std::string& slot, const std::filesystem::path& file);
+    // Asks for a file: the system dialog where there is one, else a path prompt.
+    // `done` runs on the UI thread with the chosen path.
+    void AskForFile(bool save, const std::string& title, const std::string& suggested,
+                    std::function<void(const std::string&)> done);
+    void PollFileDialog();
+    bool LoadSkinFonts(const Skin& skin, std::string& error);
+    // Builds and uploads the active skin's panel images (only those whose
+    // source or blur changed).
+    void UpdatePanelImages(const Skin& skin, const std::filesystem::path& folder);
+    // Draws the skin's image for `slot` (kSkinImageSlots) over `r`, if any;
+    // `fallback` is used when the slot has none ("panels" for the playlist).
+    void DrawPanelImage(ui::Painter& p, const char* slot, const ui::Rect& r, float radius, const char* fallback = nullptr);
 
     // Mouse: regions and handlers are rebuilt every frame while drawing.
     using Handler = std::function<void(const ui::PointerEvent&)>;
@@ -177,6 +216,36 @@ private:
     model::UserSettings settings_;
     std::filesystem::path settingsFile_;
     std::string settingsNote_;      // settings problems for the status bar
+    std::filesystem::path skinFolder_;
+    SkinLibrary skins_;
+    std::string skinNote_;          // skin problems for the status bar
+    std::string loadedFontRegular_, loadedFontBold_;
+    struct PanelImageState {
+        std::string key;      // source + blur it was built from
+        ImageLayer layer;     // metadata only; pixels are freed after upload
+        bool ready = false;
+    };
+    std::array<PanelImageState, kSkinImageSlots.size()> panelImages_{};
+    bool deferPanelImages_ = false;   // while a blur/source slider is dragged
+    struct SkinEditorState {
+        bool open = false;
+        SkinEditorModel model;
+        SkinEditorTab tab = SkinEditorTab::Colors;
+        int color = -1;               // selected colour (model order); -1 = accent
+        int imageSlot = 0;            // selected image slot
+        Hsv hsv;                      // of the colour being edited; keeps the hue on greys
+        ui::Color hsvFor{};
+        float offsetX = 0, offsetY = 0; // window position, logical px from centred
+        float dragFromX = 0, dragFromY = 0;
+        float listScroll = 0, skinScroll = 0;
+        float sliderStart = 0;
+        std::string confirm;          // an action waiting for a second click
+    } skinEditor_;
+    std::mutex fileDialogMutex_;
+    std::optional<std::string> fileDialogResult_; // path, or "" when the dialog failed
+    std::function<void(const std::string&)> fileDialogDone_;
+    std::string fileDialogTitle_, fileDialogSuggested_;
+    std::filesystem::path activeSkinFolder_;
     float displayScale_ = 1.0f;
     std::array<float, audio::kMaxTrackMeters * 2> trackLevels_{}; // displayed L/R per meter slot
     std::array<ui::PeakHold, audio::kMaxTrackMeters> trackPeaks_{};

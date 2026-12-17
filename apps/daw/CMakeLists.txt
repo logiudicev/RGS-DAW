@@ -7,16 +7,25 @@ target_include_directories(rgsdaw_daw_layout PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(rgsdaw_daw_layout PUBLIC rgsdaw::ui)
 rgsdaw_set_warnings(rgsdaw_daw_layout)
 
+# Skins: the runtime theme (colours, sizes, fonts, panel images), with
+# loading, saving, contrast checks and the premade skins. Tested.
+add_library(rgsdaw_daw_skin STATIC skin/Skin.cpp skin/PremadeSkins.cpp skin/SkinImages.cpp skin/SkinEditorModel.cpp Theme.cpp)
+add_library(rgsdaw::daw_skin ALIAS rgsdaw_daw_skin)
+target_include_directories(rgsdaw_daw_skin PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/skin" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(rgsdaw_daw_skin PUBLIC rgsdaw::ui PRIVATE nlohmann_json::nlohmann_json rgsdaw::stb)
+rgsdaw_set_warnings(rgsdaw_daw_skin)
+
 add_executable(rgs-daw
     main.cpp
     DawApp.cpp
     MainWindow.cpp
+    SkinEditor.cpp
     ChannelRack.cpp
     Playlist.cpp
     PianoRoll.cpp
     Mixer.cpp)
 
-target_link_libraries(rgs-daw PRIVATE rgsdaw::core rgsdaw::ui rgsdaw::audio rgsdaw::model rgsdaw::daw_layout)
+target_link_libraries(rgs-daw PRIVATE rgsdaw::core rgsdaw::ui rgsdaw::audio rgsdaw::model rgsdaw::daw_layout rgsdaw::daw_skin)
 rgsdaw_set_warnings(rgs-daw)
 set_target_properties(rgs-daw PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(TARGET rgsdaw::plugins)

@@ -26,6 +26,11 @@ struct Renderer::Impl {
     SDL_GPUGraphicsPipeline* pipeline = nullptr;
     SDL_GPUSampler* sampler = nullptr;
     SDL_GPUTexture* atlasTexture = nullptr;
+    SDL_GPUSampler* imageSampler = nullptr;
+    SDL_GPUTexture* imageTexture = nullptr;     // 2D array: 1x1x1 until a layer is set
+    bool imageFullSize = false;
+    std::vector<std::pair<int, std::vector<std::uint8_t>>> pendingImages;
+    SDL_GPUTransferBuffer* imageUpload = nullptr;
     int atlasSize = 0;
     std::uint32_t atlasGeneration = ~0u;
     SDL_GPUTexture* canvas = nullptr;
@@ -48,6 +53,9 @@ struct Renderer::Impl {
         if (indexBuffer) SDL_ReleaseGPUBuffer(device, indexBuffer);
         if (canvas) SDL_ReleaseGPUTexture(device, canvas);
         if (atlasTexture) SDL_ReleaseGPUTexture(device, atlasTexture);
+        if (imageTexture) SDL_ReleaseGPUTexture(device, imageTexture);
+        if (imageSampler) SDL_ReleaseGPUSampler(device, imageSampler);
+        if (imageUpload) SDL_ReleaseGPUTransferBuffer(device, imageUpload);
         if (sampler) SDL_ReleaseGPUSampler(device, sampler);
         if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
         if (window) SDL_ReleaseWindowFromGPUDevice(device, window);
@@ -70,7 +78,7 @@ struct Renderer::Impl {
             SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
                                           SDL_GPU_PRESENTMODE_VSYNC);
         }
-        return CreatePipeline(error) && CreateSampler(error);
+        return CreatePipeline(error) && CreateSampler(error) && CreateImages(error);
     }
 
     SDL_GPUShader* MakeShader(SDL_GPUShaderStage stage, std::uint32_t samplers, std::uint32_t uniforms) {
@@ -102,7 +110,7 @@ struct Renderer::Impl {
 
     bool CreatePipeline(std::string& error) {
         SDL_GPUShader* vs = MakeShader(SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-        SDL_GPUShader* fs = MakeShader(SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+        SDL_GPUShader* fs = MakeShader(SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0);
         if (vs == nullptr || fs == nullptr) {
             error = std::string("cannot create UI shaders: ") + SDL_GetError();
             if (vs) SDL_ReleaseGPUShader(device, vs);
@@ -221,6 +229,87 @@ struct Renderer::Impl {
         canvasHeight = height;
     }
 
+    SDL_GPUTexture* MakeImageTexture(int size, int layers) {
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D_ARRAY;
+        info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        info.width = static_cast<Uint32>(size);
+        info.height = static_cast<Uint32>(size);
+        info.layer_count_or_depth = static_cast<Uint32>(layers);
+        info.num_levels = 1;
+        return SDL_CreateGPUTexture(device, &info);
+    }
+
+    bool CreateImages(std::string& error) {
+        SDL_GPUSamplerCreateInfo info{};
+        info.min_filter = SDL_GPU_FILTER_LINEAR;
+        info.mag_filter = SDL_GPU_FILTER_LINEAR;
+        info.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+        info.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+        info.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+        info.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+        imageSampler = SDL_CreateGPUSampler(device, &info);
+        imageTexture = MakeImageTexture(1, 1);
+        if (imageSampler == nullptr || imageTexture == nullptr) {
+            error = std::string("cannot create image texture: ") + SDL_GetError();
+            return false;
+        }
+        return true;
+    }
+
+    // Uploads pending image layers in their own command buffer.
+    void UploadImages() {
+        if (pendingImages.empty()) return;
+        if (!imageFullSize) {
+            SDL_GPUTexture* full = MakeImageTexture(kImageLayerSize, kImageLayers);
+            if (full == nullptr) {
+                pendingImages.clear();
+                return;
+            }
+            SDL_ReleaseGPUTexture(device, imageTexture);
+            imageTexture = full;
+            imageFullSize = true;
+        }
+        constexpr Uint32 kLayerBytes = static_cast<Uint32>(kImageLayerSize) * kImageLayerSize * 4u;
+        if (imageUpload == nullptr) {
+            SDL_GPUTransferBufferCreateInfo t{};
+            t.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+            t.size = kLayerBytes;
+            imageUpload = SDL_CreateGPUTransferBuffer(device, &t);
+            if (imageUpload == nullptr) return;
+        }
+        for (auto& [layer, pixels] : pendingImages) {
+            auto* mapped = static_cast<std::uint8_t*>(SDL_MapGPUTransferBuffer(device, imageUpload, true));
+            if (mapped == nullptr) break;
+            std::memcpy(mapped, pixels.data(), kLayerBytes);
+            SDL_UnmapGPUTransferBuffer(device, imageUpload);
+            SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
+            if (cmd == nullptr) break;
+            SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
+            SDL_GPUTextureTransferInfo src{};
+            src.transfer_buffer = imageUpload;
+            src.pixels_per_row = static_cast<Uint32>(kImageLayerSize);
+            src.rows_per_layer = static_cast<Uint32>(kImageLayerSize);
+            SDL_GPUTextureRegion dst{};
+            dst.texture = imageTexture;
+            dst.layer = static_cast<Uint32>(layer);
+            dst.w = static_cast<Uint32>(kImageLayerSize);
+            dst.h = static_cast<Uint32>(kImageLayerSize);
+            dst.d = 1;
+            SDL_UploadToGPUTexture(copy, &src, &dst, false);
+            SDL_EndGPUCopyPass(copy);
+            SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+            if (fence != nullptr) {
+                SDL_WaitForGPUFences(device, true, &fence, 1); // the buffer is reused for the next layer
+                SDL_ReleaseGPUFence(device, fence);
+            }
+        }
+        pendingImages.clear();
+        SDL_ReleaseGPUTransferBuffer(device, imageUpload); // 4 MB, only needed while switching skins
+        imageUpload = nullptr;
+    }
+
     void EnsureAtlasTexture(int size) {
         if (atlasTexture != nullptr && atlasSize == size) {
             return;
@@ -261,6 +350,14 @@ std::unique_ptr<Renderer> Renderer::CreateOffscreen(std::string& error) {
     return std::unique_ptr<Renderer>(new Renderer(std::move(impl)));
 }
 
+void Renderer::SetImageLayer(int layer, std::vector<std::uint8_t> rgba) {
+    if (layer < 0 || layer >= kImageLayers) return;
+    if (rgba.size() != static_cast<std::size_t>(kImageLayerSize) * kImageLayerSize * 4u) return;
+    auto& pending = impl_->pendingImages;
+    pending.erase(std::remove_if(pending.begin(), pending.end(), [&](const auto& p) { return p.first == layer; }), pending.end());
+    pending.emplace_back(layer, std::move(rgba));
+}
+
 std::string Renderer::DriverName() const {
     const char* name = SDL_GetGPUDeviceDriver(impl_->device);
     return name != nullptr ? name : "unknown";
@@ -277,6 +374,7 @@ bool Renderer::Render(const DisplayList& list, GlyphAtlas& atlas, const std::vec
     }
     d.EnsureCanvas(width, height);
     d.EnsureAtlasTexture(atlas.Size());
+    d.UploadImages();
 
     // Upload sizes: vertices, indices, and any atlas rows that changed.
     const auto vertexBytes = static_cast<std::uint32_t>(list.Vertices().size() * sizeof(Vertex));
@@ -360,8 +458,8 @@ bool Renderer::Render(const DisplayList& list, GlyphAtlas& atlas, const std::vec
         SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
         const SDL_GPUBufferBinding ib{d.indexBuffer, 0};
         SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-        const SDL_GPUTextureSamplerBinding tex{d.atlasTexture, d.sampler};
-        SDL_BindGPUFragmentSamplers(pass, 0, &tex, 1);
+        const SDL_GPUTextureSamplerBinding tex[2] = {{d.atlasTexture, d.sampler}, {d.imageTexture, d.imageSampler}};
+        SDL_BindGPUFragmentSamplers(pass, 0, tex, 2);
         const ScreenUniforms uniforms{static_cast<float>(width), static_cast<float>(height), {0, 0}};
         SDL_PushGPUVertexUniformData(cmd, 0, &uniforms, sizeof(uniforms));
         // For each damaged area: one draw per clip range, scissored to

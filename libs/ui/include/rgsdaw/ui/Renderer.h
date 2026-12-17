@@ -18,6 +18,11 @@ struct SDL_Window;
 
 namespace rgsdaw::ui {
 
+// Panel images: up to kImageLayers square RGBA8 images of kImageLayerSize
+// pixels, drawn with Painter::Image.
+inline constexpr int kImageLayers = 6;
+inline constexpr int kImageLayerSize = 1024;
+
 class Renderer {
 public:
     // Window mode: claims the window for GPU presentation.
@@ -36,6 +41,12 @@ public:
     bool Render(const DisplayList& list, GlyphAtlas& atlas, const Rect& damage, int width, int height);
     // The same, redrawing only inside each of several separate areas.
     bool Render(const DisplayList& list, GlyphAtlas& atlas, const std::vector<Rect>& damage, int width, int height);
+
+    // Replaces image layer `layer` (0..kImageLayers-1) with `rgba`
+    // (kImageLayerSize^2 * 4 bytes). Uploaded with the next Render; the caller
+    // must damage whatever shows it. The image memory is only allocated once
+    // a layer is first set.
+    void SetImageLayer(int layer, std::vector<std::uint8_t> rgba);
 
     // Offscreen mode only: RGBA8 pixels of the canvas after the last Render.
     std::vector<std::uint8_t> ReadCanvas();

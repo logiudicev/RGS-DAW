@@ -21,6 +21,8 @@ enum WidgetKind : std::uint32_t {
     kWPianoGrid, kWPianoKeys, kWPianoKeyButton, kWPianoFold, kWPianoSnap, kWPianoFit,
     kWMixerStrip, kWMixerFader, kWMixerPan, kWMixerMute, kWMixerArm, kWMixerMonitor, kWMixerSlot, kWMixerBack,
     kWScroll, kWPickerRow, kWPickerBox, kWScrim, kWPalette,
+    kWSkinWindow, kWSkinTitle, kWSkinButton, kWSkinListRow, kWSkinTab, kWSkinRow, kWSkinSV, kWSkinHue, kWSkinAlpha,
+    kWSkinSlider, kWSkinScroll, kWSkinSwatch,
 };
 
 inline std::string PanText(float pan) {

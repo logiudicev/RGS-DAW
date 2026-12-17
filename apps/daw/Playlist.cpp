@@ -19,19 +19,13 @@
 
 namespace rgsdaw::app {
 
-namespace {
-ui::Color Darken(ui::Color c, float k) {
-    return {static_cast<std::uint8_t>(static_cast<float>(c.r) * k), static_cast<std::uint8_t>(static_cast<float>(c.g) * k),
-            static_cast<std::uint8_t>(static_cast<float>(c.b) * k), c.a};
-}
-} // namespace
 
 void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
     const float s = scale_;
     const model::Project& doc = undo_.Document();
-    const float headerW = std::min(std::round(theme::kPlaylistHeaderWidth * s), std::round(body.w * 0.3f));
-    const float rulerH = std::round(theme::kRulerHeight * s);
-    const float laneH = std::round(theme::kPlaylistLaneHeight * s);
+    const float headerW = std::min(std::round(theme::Sk().playlistHeaderWidth * s), std::round(body.w * 0.3f));
+    const float rulerH = std::round(theme::Sk().rulerHeight * s);
+    const float laneH = std::round(theme::Sk().playlistLaneHeight * s);
     const ui::Rect ruler{body.x + headerW, body.y, body.w - headerW, rulerH};
     const ui::Rect grid{body.x + headerW, body.y + rulerH, body.w - headerW, body.h - rulerH};
     const ui::Rect heads{body.x, body.y + rulerH, headerW, body.h - rulerH};
@@ -61,14 +55,14 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         } else if (e.mods & model::kModShift) {
             plScrollBeats_ = std::max(0.0, plScrollBeats_ - static_cast<double>(e.wheel * 4.0f * 24.0f / plPixelsPerBeat_));
         } else {
-            plScrollY_ -= e.wheel * std::round(theme::kPlaylistLaneHeight * scale_);
+            plScrollY_ -= e.wheel * std::round(theme::Sk().playlistLaneHeight * scale_);
         }
     };
 
     // Backgrounds.
-    p.Fill(heads, theme::kPanelHeader);
-    p.Fill(ruler, theme::kRuler);
-    p.Fill({body.x, body.y, headerW, rulerH}, theme::kRuler);
+    p.Fill(heads, theme::Sk().panelHeader);
+    p.Fill(ruler, theme::Sk().ruler);
+    p.Fill({body.x, body.y, headerW, rulerH}, theme::Sk().ruler);
 
     // Empty grid: click places the selected pattern.
     const ui::WidgetId gridId = ui::MakeWidgetId(kWPlaylistGrid);
@@ -102,24 +96,26 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
     const double lastBeat = xToBeat(grid.Right()) + 1.0;
     for (double bar = std::floor(firstBeat / perBar) * perBar; bar < lastBeat; bar += perBar) {
         if (static_cast<long long>(bar / perBar) % 2 == 1) {
-            p.Fill({beatToX(bar), grid.y, static_cast<float>(perBar) * ppb, grid.h}, theme::kBarShade);
+            p.Fill({beatToX(bar), grid.y, static_cast<float>(perBar) * ppb, grid.h}, theme::Sk().barShade);
         }
     }
+    // The skin's background picture goes over the bar shading, under the grid and clips.
+    DrawPanelImage(p, "playlist", grid, 0.0f, "panels");
     for (std::uint32_t lane = 0; lane < lanes; ++lane) {
         const float top = laneTop(lane);
         if (top > grid.Bottom() || top + laneH < grid.y) continue;
-        p.Fill({grid.x, top + laneH - std::max(1.0f, std::round(s)), grid.w, std::max(1.0f, std::round(s))}, theme::kGap);
+        p.Fill({grid.x, top + laneH - std::max(1.0f, std::round(s)), grid.w, std::max(1.0f, std::round(s))}, theme::Sk().gap);
     }
     // Vertical lines: beats (faint, when they're far enough apart), bars.
     const float line = std::max(1.0f, std::round(s));
     if (ppb >= 10 * s) {
         for (double b = firstBeat; b < lastBeat; b += 1.0) {
             if (std::fmod(b, perBar) == 0.0) continue;
-            p.Fill({std::round(beatToX(b)), grid.y, line, grid.h}, theme::kGridBeat);
+            p.Fill({std::round(beatToX(b)), grid.y, line, grid.h}, theme::Sk().gridBeat);
         }
     }
     for (double bar = std::floor(firstBeat / perBar) * perBar; bar < lastBeat; bar += perBar) {
-        p.Fill({std::round(beatToX(bar)), grid.y, line, grid.h}, theme::kGridBar);
+        p.Fill({std::round(beatToX(bar)), grid.y, line, grid.h}, theme::Sk().gridBar);
     }
     ClearClip();
 
@@ -132,11 +128,11 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         const auto n = static_cast<long long>(bar / perBar) + 1;
         const float x = std::round(beatToX(bar));
         if ((n - 1) % every != 0) {
-            p.Fill({x, ruler.Bottom() - 4 * s, line, 4 * s}, theme::kGridBeat);
+            p.Fill({x, ruler.Bottom() - 4 * s, line, 4 * s}, theme::Sk().gridBeat);
             continue;
         }
-        p.Fill({x, ruler.y + ruler.h * 0.45f, line, ruler.h * 0.55f}, theme::kGridBar);
-        smallBold_->Draw(list_, {x + 4 * s, CentredY(ruler, *smallBold_) - std::round(2 * s)}, std::to_string(n), theme::kTextDim);
+        p.Fill({x, ruler.y + ruler.h * 0.45f, line, ruler.h * 0.55f}, theme::Sk().gridBar);
+        smallBold_->Draw(list_, {x + 4 * s, CentredY(ruler, *smallBold_) - std::round(2 * s)}, std::to_string(n), theme::Sk().textDim);
     }
     ClearClip();
 
@@ -150,9 +146,9 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         Interact(lid, h, [wheel](const ui::PointerEvent& e) {
             if (e.kind == ui::PointerEventKind::Wheel) wheel(e);
         });
-        if (lane % 2 == 1) p.Fill(h, theme::kRowAlt);
-        p.Fill({h.x, h.Bottom() - line, h.w, line}, theme::kGap);
-        small_->Draw(list_, {h.x + std::round(10 * s), CentredY(h, *small_)}, "Track " + std::to_string(lane + 1), theme::kTextDim);
+        if (lane % 2 == 1) p.Fill(h, theme::Sk().rowAlt);
+        p.Fill({h.x, h.Bottom() - line, h.w, line}, theme::Sk().gap);
+        small_->Draw(list_, {h.x + std::round(10 * s), CentredY(h, *small_)}, "Track " + std::to_string(lane + 1), theme::Sk().textDim);
     }
     ClearClip();
 
@@ -166,7 +162,7 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         if (x1 < grid.x || x0 > grid.Right() || top > grid.Bottom() || top + laneH < grid.y) continue;
         const ui::Rect r{std::round(x0) + line, top + std::round(2 * s), std::max(4 * s, std::round(x1 - x0) - line), laneH - std::round(4 * s)};
         std::string name;
-        ui::Color color = theme::kFace;
+        ui::Color color = theme::Sk().face;
         const model::Pattern* pat = nullptr;
         const model::Track* owner = nullptr;
         if (clip.kind == model::ClipKind::Pattern) {
@@ -227,16 +223,16 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         const ui::ControlState cs = pointer_.StateOf(wid);
         // Body: a dark version of the colour; a solid title strip with the name.
         const float titleH = std::min(r.h, std::round(15 * s));
-        const ui::Color bodyC = Darken(color, cs == ui::ControlState::Hover ? 0.42f : 0.34f);
-        p.FillRound(r, theme::kClipRadius * s, bodyC);
-        p.FillRound({r.x, r.y, r.w, titleH + theme::kClipRadius * s}, theme::kClipRadius * s, color);
-        p.Fill({r.x, r.y + titleH, r.w, theme::kClipRadius * s}, bodyC);
+        const ui::Color bodyC = ClipBodyColor(theme::Sk(), color, cs == ui::ControlState::Hover);
+        p.FillRound(r, (theme::Sk().clipRadius * theme::Sk().radiusScale) * s, bodyC);
+        p.FillRound({r.x, r.y, r.w, titleH + (theme::Sk().clipRadius * theme::Sk().radiusScale) * s}, (theme::Sk().clipRadius * theme::Sk().radiusScale) * s, color);
+        p.Fill({r.x, r.y + titleH, r.w, (theme::Sk().clipRadius * theme::Sk().radiusScale) * s}, bodyC);
         if (r.w > 24 * s) {
             smallBold_->Draw(list_, {r.x + std::round(5 * s), std::round(r.y + (titleH - smallBold_->LineHeight()) * 0.5f)},
-                             FitText(*smallBold_, name, r.w - 10 * s), theme::kClipLabelText);
+                             FitText(*smallBold_, name, r.w - 10 * s), theme::Sk().clipLabelText);
         }
         const ui::Rect inner{r.x + 2 * s, r.y + titleH + 2 * s, r.w - 4 * s, r.h - titleH - 4 * s};
-        const ui::Color ink = theme::WithAlpha({255, 255, 255, 255}, 150);
+        const ui::Color ink = theme::Sk().clipContent;
         if (pat != nullptr && inner.h > 4 * s) {
             // Pattern preview: each channel's steps (and notes) repeated across the clip.
             const double patBeats = std::max(0.25, doc.PatternBeats(*pat));
@@ -303,7 +299,7 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                 }
             }
         }
-        if (selected) p.StrokeRound(r, theme::kClipRadius * s, std::round(1.5f * s), theme::kAccent);
+        if (selected) p.StrokeRound(r, (theme::Sk().clipRadius * theme::Sk().radiusScale) * s, std::round(1.5f * s), theme::Sk().accent);
 
         // Right edge: drag to resize.
         const ui::Rect edge{r.Right() - std::round(6 * s), r.y, std::round(8 * s), r.h};
@@ -327,7 +323,7 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
             }
         });
         if (pointer_.StateOf(eid) != ui::ControlState::Normal) {
-            p.Fill({r.Right() - std::round(3 * s), r.y + titleH, std::round(2 * s), r.h - titleH}, theme::kText);
+            p.Fill({r.Right() - std::round(3 * s), r.y + titleH, std::round(2 * s), r.h - titleH}, theme::Sk().text);
         }
     }
     ClearClip();
@@ -338,10 +334,10 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
     playheadX_ = hx;
     if (hx >= grid.x && hx <= grid.Right()) {
         SetClip({grid.x, body.y, grid.w, body.h});
-        p.Fill({hx, ruler.y, std::max(1.0f, std::round(1.5f * s)), body.h}, theme::kPlayhead);
+        p.Fill({hx, ruler.y, std::max(1.0f, std::round(1.5f * s)), body.h}, theme::Sk().playhead);
         const float a = std::round(5 * s);
-        p.Line({hx - a, ruler.y + 2 * s}, {hx + 1, ruler.y + a + 2 * s}, std::max(1.5f, 2 * s), theme::kPlayhead);
-        p.Line({hx + a + 1, ruler.y + 2 * s}, {hx + 1, ruler.y + a + 2 * s}, std::max(1.5f, 2 * s), theme::kPlayhead);
+        p.Line({hx - a, ruler.y + 2 * s}, {hx + 1, ruler.y + a + 2 * s}, std::max(1.5f, 2 * s), theme::Sk().playhead);
+        p.Line({hx + a + 1, ruler.y + 2 * s}, {hx + 1, ruler.y + a + 2 * s}, std::max(1.5f, 2 * s), theme::Sk().playhead);
         ClearClip();
     }
 
@@ -359,7 +355,7 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
     if (doc.clips.empty() && grid.w > 200 * s) {
         const char* hint = "Click to place the selected pattern  -  drag to move  -  right-click to delete";
         const float hw = small_->Measure(hint);
-        small_->Draw(list_, {std::round(grid.x + (grid.w - hw) * 0.5f), std::round(grid.y + grid.h * 0.5f)}, hint, theme::kTextFaint);
+        small_->Draw(list_, {std::round(grid.x + (grid.w - hw) * 0.5f), std::round(grid.y + grid.h * 0.5f)}, hint, theme::Sk().textFaint);
     }
 }
 

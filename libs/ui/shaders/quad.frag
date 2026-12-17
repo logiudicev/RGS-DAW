@@ -6,6 +6,8 @@
 //           (radians, clockwise from +x on screen; sweep >= 2*pi is a full ring)
 //   kind 3  line (capsule)    local = pixel - start; params = end - start (xy), half width, unused
 //   kind 4  soft shadow       local = pixel - centre; params = half w, half h, radius, blur
+//   kind 5  image             uv = image coordinates (repeat), colour = tint and opacity;
+//           local = pixel - centre; params = half w, half h, corner radius, image layer
 // Distances are in physical pixels, so edges are antialiased over one pixel.
 layout(location = 0) in vec2 inUv;
 layout(location = 1) in vec4 inColor;
@@ -16,6 +18,7 @@ layout(location = 0) out vec4 outColor;
 
 // SDL_GPU SPIR-V convention: fragment samplers live in set 2.
 layout(set = 2, binding = 0) uniform sampler2D atlas;
+layout(set = 2, binding = 1) uniform sampler2DArray images;
 
 const float kTwoPi = 6.28318530718;
 
@@ -47,9 +50,14 @@ void main() {
         float h = clamp(dot(inLocal, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
         float d = length(inLocal - ba * h) - inParams.z;
         coverage = clamp(0.5 - d, 0.0, 1.0);
-    } else {
+    } else if (inKind < 4.5) {
         float d = RoundRectDistance(inLocal, inParams.xy, inParams.z);
         coverage = 1.0 - smoothstep(-inParams.w * 0.5, inParams.w, d);
+    } else {
+        float d = RoundRectDistance(inLocal, inParams.xy, inParams.z);
+        vec4 texel = texture(images, vec3(inUv, inParams.w));
+        outColor = vec4(texel.rgb * inColor.rgb, texel.a * inColor.a * clamp(0.5 - d, 0.0, 1.0));
+        return;
     }
     outColor = vec4(inColor.rgb, inColor.a * coverage);
 }

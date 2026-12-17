@@ -93,4 +93,15 @@ add_library(rgsdaw_clap INTERFACE)
 add_library(rgsdaw::clap ALIAS rgsdaw_clap)
 target_include_directories(rgsdaw_clap SYSTEM INTERFACE "${clap_SOURCE_DIR}/include")
 
+# --- stb_image: PNG/JPG decoding for skin images (public domain / MIT) -------
+# Header-only; pinned to a commit since stb has no release tags.
+FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG        21866938dc8288aec83f31bb02e655a0d3847cd7
+    SOURCE_SUBDIR  rgsdaw-headers-only)
+FetchContent_MakeAvailable(stb)
+add_library(rgsdaw_stb INTERFACE)
+add_library(rgsdaw::stb ALIAS rgsdaw_stb)
+target_include_directories(rgsdaw_stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+
 unset(CMAKE_POLICY_VERSION_MINIMUM)

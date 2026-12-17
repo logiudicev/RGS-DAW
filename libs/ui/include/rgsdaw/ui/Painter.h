@@ -56,6 +56,8 @@ public:
     // A soft shadow under a rounded rect: blurred over `blur` px, moved down by `offsetY`.
     void Shadow(const Rect& r, float radius, float blur, Color c, float offsetY = 0.0f);
     void DrawIcon(Icon icon, const Rect& square, Color c);
+    // Draws image layer `layer` over `r` (see DisplayList::AddImage).
+    void Image(const Rect& r, float radius, int layer, Point uv0, Point uv1, Color tint);
 
     static Rect Snap(const Rect& r);
     DisplayList& List() noexcept { return list_; }

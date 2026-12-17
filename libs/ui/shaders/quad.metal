@@ -49,7 +49,9 @@ static float RoundRectDistance(float2 p, float2 halfSize, float radius) {
 
 fragment float4 quad_fragment(VertexOut in [[stage_in]],
                               texture2d<float> atlas [[texture(0)]],
-                              sampler atlasSampler [[sampler(0)]]) {
+                              sampler atlasSampler [[sampler(0)]],
+                              texture2d_array<float> images [[texture(1)]],
+                              sampler imageSampler [[sampler(1)]]) {
     float coverage;
     if (in.kind < 0.5) {
         coverage = atlas.sample(atlasSampler, in.uv).r;
@@ -72,9 +74,13 @@ fragment float4 quad_fragment(VertexOut in [[stage_in]],
         float h = clamp(dot(in.local, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
         float d = length(in.local - ba * h) - in.params.z;
         coverage = clamp(0.5 - d, 0.0, 1.0);
-    } else {
+    } else if (in.kind < 4.5) {
         float d = RoundRectDistance(in.local, in.params.xy, in.params.z);
         coverage = 1.0 - smoothstep(-in.params.w * 0.5, in.params.w, d);
+    } else {
+        float d = RoundRectDistance(in.local, in.params.xy, in.params.z);
+        float4 texel = images.sample(imageSampler, in.uv, uint(in.params.w + 0.5));
+        return float4(texel.rgb * in.color.rgb, texel.a * in.color.a * clamp(0.5 - d, 0.0, 1.0));
     }
     return float4(in.color.rgb, in.color.a * coverage);
 }

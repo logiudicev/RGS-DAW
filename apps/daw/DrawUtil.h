@@ -1,4 +1,5 @@
 #pragma once
+#include <filesystem>
 // Small drawing helpers shared by the app's panels.
 
 #include "rgsdaw/ui/Geometry.h"
@@ -8,6 +9,9 @@
 #include <string>
 
 namespace rgsdaw::app {
+
+// The app's bundled assets (fonts, skins), next to the executable.
+std::filesystem::path AssetsDir();
 
 // Shortens text with "..." so it fits in `width` pixels (whole UTF-8 characters).
 std::string FitText(ui::Font& font, const std::string& text, float width);

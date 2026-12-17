@@ -140,12 +140,12 @@ const std::vector<std::pair<float, float>>& DawApp::WaveformFor(const std::strin
 void DawApp::DrawFrame() {
     const float s = scale_;
     const ui::Point white = text_.Atlas().WhiteUv();
-    regular_->SetPixelSize(theme::kFontSize * s);
-    bold_->SetPixelSize(theme::kTitleFontSize * s);
-    small_->SetPixelSize(theme::kSmallFontSize * s);
-    smallBold_->SetPixelSize(theme::kSmallFontSize * s);
-    time_->SetPixelSize(theme::kTimeFontSize * s);
-    const float pad = std::round(theme::kPadding * s);
+    regular_->SetPixelSize(theme::Sk().fontSize * s);
+    bold_->SetPixelSize(theme::Sk().titleFontSize * s);
+    small_->SetPixelSize(theme::Sk().smallFontSize * s);
+    smallBold_->SetPixelSize(theme::Sk().smallFontSize * s);
+    time_->SetPixelSize(theme::Sk().timeFontSize * s);
+    const float pad = std::round(theme::Sk().padding * s);
 
     list_.Clear();
     hits_.Clear();
@@ -153,7 +153,7 @@ void DawApp::DrawFrame() {
     stepTargets_.clear();
     ui::Painter p(list_, sprites_, white);
     const MainLayout& l = CurrentLayout();
-    p.Fill({0, 0, static_cast<float>(pixelWidth_), static_cast<float>(pixelHeight_)}, theme::kGap);
+    p.Fill({0, 0, static_cast<float>(pixelWidth_), static_cast<float>(pixelHeight_)}, theme::Sk().gap);
 
     DrawToolbar(p, l);
 
@@ -166,7 +166,7 @@ void DawApp::DrawFrame() {
                 layoutInput_.browserWidth = std::max(kMinBrowserWidth, dragStartValue_ + e.dx / scale_);
             }
         });
-        if (pointer_.StateOf(sid) != ui::ControlState::Normal) p.Fill(l.browserSplitter, theme::kSplitterHover);
+        if (pointer_.StateOf(sid) != ui::ControlState::Normal) p.Fill(l.browserSplitter, theme::Sk().splitterHover);
     }
 
     for (const PanelRect& panel : l.panels) {
@@ -209,24 +209,28 @@ void DawApp::DrawFrame() {
                 layoutInput_.panelHeights[static_cast<std::size_t>(target)] = 0; // fit the channels
             }
         });
-        if (pointer_.StateOf(sid) != ui::ControlState::Normal) p.Fill(r, theme::kSplitterHover);
+        if (pointer_.StateOf(sid) != ui::ControlState::Normal) p.Fill(r, theme::Sk().splitterHover);
     }
     if (l.panels.empty()) {
-        p.Fill(l.workspace, theme::kPanelBody);
+        p.Fill(l.workspace, theme::Sk().panelBody);
         const char* msg = "All panels are closed";
         const float mw = bold_->Measure(msg);
         bold_->Draw(list_, {std::round(l.workspace.x + (l.workspace.w - mw) * 0.5f), std::round(l.workspace.y + l.workspace.h * 0.4f)},
-                    msg, theme::kTextDim);
+                    msg, theme::Sk().textDim);
         const std::string hint = "F5 Playlist   F6 Channel Rack   F7 Piano Roll   F9 Mixer";
         const float hw = small_->Measure(hint);
         small_->Draw(list_, {std::round(l.workspace.x + (l.workspace.w - hw) * 0.5f),
                              std::round(l.workspace.y + l.workspace.h * 0.4f + bold_->LineHeight() + 10 * s)},
-                     hint, theme::kTextFaint);
+                     hint, theme::Sk().textFaint);
     }
 
     DrawStatusBar(p, l.status);
 
     FlushTooltip(p);
+    if (skinEditor_.open) {
+        DrawSkinEditor(p);
+        FlushTooltip(p);
+    }
     if (picker_.IsOpen()) {
         DrawPicker(s, pad);
         FlushTooltip(p);
@@ -289,17 +293,18 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
     const ToolbarLayout& t = l.tools;
     const model::Project& doc = undo_.Document();
     const ui::ControlStyle st = Style();
-    p.Fill(l.toolbar, theme::kToolbar);
+    p.Fill(l.toolbar, theme::Sk().toolbar);
+    DrawPanelImage(p, "toolbar", l.toolbar, 0.0f);
 
     // Logo.
-    p.FillRound(t.logo, 7 * s, theme::kAccent);
+    p.FillRound(t.logo, 7 * s, theme::Sk().accent);
     const float rw = bold_->Measure("R");
-    bold_->Draw(list_, {std::round(t.logo.x + (t.logo.w - rw) * 0.5f), CentredY(t.logo, *bold_)}, "R", theme::kTextOnColor);
-    if (IsDirty()) p.Circle({t.logo.Right() - 1, t.logo.y + 1}, std::round(3.5f * s), theme::kText); // unsaved
+    bold_->Draw(list_, {std::round(t.logo.x + (t.logo.w - rw) * 0.5f), CentredY(t.logo, *bold_)}, "R", theme::Sk().textOnColor);
+    if (IsDirty()) p.Circle({t.logo.Right() - 1, t.logo.y + 1}, std::round(3.5f * s), theme::Sk().text); // unsaved
 
     // Pattern / song mode: a two-segment switch.
     {
-        p.FillRound(t.mode, 8 * s, theme::kWell);
+        p.FillRound(t.mode, 8 * s, theme::Sk().well);
         const ui::WidgetId id = ui::MakeWidgetId(kWMode);
         Interact(id, t.mode, [this](const ui::PointerEvent& e) {
             if (e.kind == ui::PointerEventKind::Click) RunControl("toolbar.mode_toggle");
@@ -309,12 +314,12 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
         const ui::Rect pat{t.mode.x + 3 * s, t.mode.y + 3 * s, half - 3 * s, t.mode.h - 6 * s};
         const ui::Rect song{t.mode.x + half, t.mode.y + 3 * s, t.mode.w - half - 3 * s, t.mode.h - 6 * s};
         const ui::Rect active = songMode_ ? song : pat;
-        p.FillRound(active, 6 * s, cs == ui::ControlState::Pressed ? theme::kFacePressed
-                                                                    : (cs == ui::ControlState::Hover ? theme::kFaceHover : theme::kFace));
+        p.FillRound(active, 6 * s, cs == ui::ControlState::Pressed ? theme::Sk().facePressed
+                                                                    : (cs == ui::ControlState::Hover ? theme::Sk().faceHover : theme::Sk().face));
         auto label = [&](const ui::Rect& r, const char* text, bool on) {
             const float w = smallBold_->Measure(text);
             smallBold_->Draw(list_, {std::round(r.x + (r.w - w) * 0.5f), CentredY(r, *smallBold_)}, text,
-                             on ? theme::kText : theme::kTextFaint);
+                             on ? theme::Sk().text : theme::Sk().textFaint);
         };
         label(pat, "PAT", !songMode_);
         label(song, "SONG", songMode_);
@@ -325,7 +330,7 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
     {
         const bool playing = engine_.IsPlaying();
         const bool recordingNow = engine_.IsRecording();
-        p.FillRound(t.transport, 10 * s, theme::kWell);
+        p.FillRound(t.transport, 10 * s, theme::Sk().well);
         const float inset = std::round(4 * s);
         const float bw = std::round(34 * s);
         const float bh = t.transport.h - 2 * inset;
@@ -342,20 +347,20 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
             if (active) {
                 p.FillRound(b, 7 * s, theme::WithAlpha(activeColor, cs == ui::ControlState::Pressed ? 70 : 44));
             } else if (cs != ui::ControlState::Normal) {
-                p.FillRound(b, 7 * s, cs == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+                p.FillRound(b, 7 * s, cs == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().cardHover);
             }
             const float off = cs == ui::ControlState::Pressed ? std::round(s) : 0.0f;
             p.DrawIcon(ic, {std::round(b.x + (b.w - icon) * 0.5f), std::round(b.y + (b.h - icon) * 0.5f + off), icon, icon},
-                       active ? activeColor : (cs == ui::ControlState::Hover ? theme::kText : idleColor));
+                       active ? activeColor : (cs == ui::ControlState::Hover ? theme::Sk().text : idleColor));
             if (cs == ui::ControlState::Hover) DrawTooltip(p, b, tip);
             bx += bw;
         };
-        button(kWStop, ui::Icon::Stop, !playing, theme::kText, theme::kTextDim,
+        button(kWStop, ui::Icon::Stop, !playing, theme::Sk().text, theme::Sk().textDim,
                [this] { if (engine_.IsPlaying()) RunControl("transport.play_button"); }, "Stop (Space)");
-        button(kWPlay, ui::Icon::Play, playing && !recordingNow, theme::kGood, theme::kTextDim,
+        button(kWPlay, ui::Icon::Play, playing && !recordingNow, theme::Sk().good, theme::Sk().textDim,
                [this] { if (!engine_.IsPlaying()) RunControl("transport.play_button"); }, "Play (Space)");
-        button(kWRecord, ui::Icon::Record, recordingNow, theme::kDanger,
-               CanRecord() ? theme::WithAlpha(theme::kDanger, 220) : theme::kTextFaint,
+        button(kWRecord, ui::Icon::Record, recordingNow, theme::Sk().danger,
+               CanRecord() ? theme::WithAlpha(theme::Sk().danger, 220) : theme::Sk().textFaint,
                [this] { RunControl("transport.record_button"); }, "Record armed channels (Ctrl+R)");
 
         // Clock.
@@ -376,12 +381,12 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
         const ui::ControlState clockState = pointer_.StateOf(clockId);
         if (clockState != ui::ControlState::Normal) {
             p.FillRound(t.clock.Inset(std::round(4 * s)), 6 * s,
-                        clockState == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+                        clockState == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().cardHover);
             DrawTooltip(p, t.clock, clockShowsBars_ ? "Bars:beats:ticks - click for min:sec" : "Min:sec - click for bars:beats:ticks");
         }
         const float cw = time_->Measure(clock);
         time_->Draw(list_, {std::round(t.clock.x + (t.clock.w - cw) * 0.5f), CentredY(t.clock, *time_)}, clock,
-                    recordingNow ? theme::kDanger : (playing ? theme::kText : theme::kTextDim));
+                    recordingNow ? theme::Sk().danger : (playing ? theme::Sk().text : theme::Sk().textDim));
         shownClockTenths_ = static_cast<std::uint64_t>(seconds * 30.0);
 
         // Tempo: drag up or down (Shift for 0.1 BPM), wheel nudges, double-click resets.
@@ -402,8 +407,8 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
         });
         const ui::ControlState tempoState = pointer_.StateOf(tempoId);
         p.FillRound(t.tempo, 6 * s,
-                    tempoState == ui::ControlState::Pressed ? theme::kWellPressed
-                                                            : (tempoState == ui::ControlState::Hover ? theme::kCardHover : theme::kPanelBody));
+                    tempoState == ui::ControlState::Pressed ? theme::Sk().wellPressed
+                                                            : (tempoState == ui::ControlState::Hover ? theme::Sk().cardHover : theme::Sk().panelBody));
         char bpm[32];
         if (std::fabs(doc.tempo - std::round(doc.tempo)) < 0.001) std::snprintf(bpm, sizeof(bpm), "%.0f", doc.tempo);
         else std::snprintf(bpm, sizeof(bpm), "%.1f", doc.tempo);
@@ -412,18 +417,18 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
         const float unitW = small_->Measure("BPM");
         const float tx = std::round(t.tempo.x + (t.tempo.w - (bpmW + 4 * s + unitW)) * 0.5f);
         const float rowY = std::round(t.tempo.y + (t.tempo.h - bold_->LineHeight() - small_->LineHeight() * 0.8f) * 0.5f);
-        bold_->Draw(list_, {tx, rowY}, bpm, theme::kText);
-        small_->Draw(list_, {tx + bpmW + std::round(4 * s), rowY + std::round(2 * s)}, "BPM", theme::kTextDim);
+        bold_->Draw(list_, {tx, rowY}, bpm, theme::Sk().text);
+        small_->Draw(list_, {tx + bpmW + std::round(4 * s), rowY + std::round(2 * s)}, "BPM", theme::Sk().textDim);
         const float sw = small_->Measure(sig);
         small_->Draw(list_, {std::round(t.tempo.x + (t.tempo.w - sw) * 0.5f), rowY + bold_->LineHeight() - std::round(3 * s)},
-                     sig, theme::kTextFaint);
+                     sig, theme::Sk().textFaint);
         if (tempoState == ui::ControlState::Hover) DrawTooltip(p, t.tempo, "Tempo: drag, wheel or Alt+Up/Down; double-click for 120");
     }
 
     // Pattern selector: arrows, colour, name (click for the list), new.
     if (!t.pattern.Empty()) {
         const model::Pattern* pat = doc.FindPattern(controller_.SelectedPattern());
-        p.FillRound(t.pattern, 8 * s, theme::kWell);
+        p.FillRound(t.pattern, 8 * s, theme::Sk().well);
         const float arrowW = std::round(22 * s);
         const ui::Rect prev{t.pattern.x, t.pattern.y, arrowW, t.pattern.h};
         const ui::Rect next{t.pattern.Right() - arrowW * 2, t.pattern.y, arrowW, t.pattern.h};
@@ -435,8 +440,8 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
                 if (e.kind == ui::PointerEventKind::Click) RunControl(control);
             });
             const ui::ControlState cs = pointer_.StateOf(id);
-            if (cs != ui::ControlState::Normal) p.FillRound(r.Inset(3 * s), 5 * s, cs == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
-            const ui::Color c = cs == ui::ControlState::Normal ? theme::kTextDim : theme::kText;
+            if (cs != ui::ControlState::Normal) p.FillRound(r.Inset(3 * s), 5 * s, cs == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().cardHover);
+            const ui::Color c = cs == ui::ControlState::Normal ? theme::Sk().textDim : theme::Sk().text;
             const float cx = r.x + r.w * 0.5f;
             const float cy = r.y + r.h * 0.5f;
             const float a = 4 * s;
@@ -468,12 +473,12 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
             SDL_StartTextInput(window_);
         });
         const ui::ControlState ns = pointer_.StateOf(nid);
-        if (ns != ui::ControlState::Normal) p.FillRound(name.Inset(3 * s), 5 * s, ns == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+        if (ns != ui::ControlState::Normal) p.FillRound(name.Inset(3 * s), 5 * s, ns == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().cardHover);
         if (pat != nullptr) {
             const ui::Color pc = theme::PaletteColor(pat->color);
             p.FillRound({name.x + 4 * s, std::round(name.y + (name.h - 14 * s) * 0.5f), std::round(4 * s), std::round(14 * s)}, 2 * s, pc);
             regular_->Draw(list_, {name.x + std::round(14 * s), CentredY(name, *regular_)},
-                           FitText(*regular_, pat->name, name.w - 18 * s), theme::kText);
+                           FitText(*regular_, pat->name, name.w - 18 * s), theme::Sk().text);
         }
     }
 
@@ -494,13 +499,13 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
                 if (e.kind == ui::PointerEventKind::Click) RunControl(control);
             });
             const ui::ControlState cs = pointer_.StateOf(id);
-            ui::Color back = open ? theme::kFace : theme::kWell;
-            if (cs == ui::ControlState::Hover) back = open ? theme::kFaceHover : theme::kCardHover;
-            if (cs == ui::ControlState::Pressed) back = theme::kWellPressed;
+            ui::Color back = open ? theme::Sk().face : theme::Sk().well;
+            if (cs == ui::ControlState::Hover) back = open ? theme::Sk().faceHover : theme::Sk().cardHover;
+            if (cs == ui::ControlState::Pressed) back = theme::Sk().wellPressed;
             p.FillRound(r, 6 * s, back);
             const float icon = std::min(r.w, r.h) - std::round(10 * s);
             DrawPanelIcon(p, views[i], {std::round(r.x + (r.w - icon) * 0.5f), std::round(r.y + (r.h - icon) * 0.5f), icon, icon},
-                          open ? theme::kText : theme::kTextFaint);
+                          open ? theme::Sk().text : theme::Sk().textFaint);
             if (cs == ui::ControlState::Hover) DrawTooltip(p, r, std::string(names[i]) + " (" + ViewKey(views[i]) + ")");
         }
     }
@@ -509,21 +514,21 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
     if (!t.cpu.Empty()) {
         char cpu[32];
         std::snprintf(cpu, sizeof(cpu), "%.0f%%", cpuPercent_);
-        smallBold_->Draw(list_, {t.cpu.x, std::round(t.cpu.y + 4 * s)}, "CPU", theme::kTextFaint);
+        smallBold_->Draw(list_, {t.cpu.x, std::round(t.cpu.y + 4 * s)}, "CPU", theme::Sk().textFaint);
         small_->Draw(list_, {t.cpu.x + smallBold_->Measure("CPU") + std::round(6 * s), std::round(t.cpu.y + 4 * s)}, cpu,
-                     theme::kTextDim);
+                     theme::Sk().textDim);
         const ui::Rect bar{t.cpu.x, std::round(t.cpu.Bottom() - 12 * s), t.cpu.w, std::round(4 * s)};
-        p.FillRound(bar, 2 * s, theme::kWell);
+        p.FillRound(bar, 2 * s, theme::Sk().well);
         const float frac = static_cast<float>(std::clamp(cpuPercent_ / 100.0, 0.0, 1.0));
         p.FillRound({bar.x, bar.y, std::max(bar.h, bar.w * frac), bar.h}, 2 * s,
-                    cpuPercent_ > 80 ? theme::kDanger : (cpuPercent_ > 50 ? theme::kWarning : theme::kGood));
+                    cpuPercent_ > 80 ? theme::Sk().danger : (cpuPercent_ > 50 ? theme::Sk().warning : theme::Sk().good));
     }
 
     // Master meter with its label.
     if (!t.meterLabel.Empty()) {
         const float lw2 = smallBold_->Measure("MASTER");
         smallBold_->Draw(list_, {std::round(t.meterLabel.Right() - lw2), CentredY(t.meterLabel, *smallBold_)}, "MASTER",
-                         theme::kTextDim);
+                         theme::Sk().textDim);
     }
     if (!t.meter.Empty()) {
         const float barH = std::floor((t.meter.h - line) * 0.5f);
@@ -536,14 +541,15 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
 
 void DawApp::DrawPanelChrome(ui::Painter& p, const PanelRect& panel) {
     const float s = scale_;
-    p.Fill(panel.frame, theme::kPanelBody);
-    p.Fill(panel.header, theme::kPanelHeader);
+    p.Fill(panel.frame, theme::Sk().panelBody);
+    if (panel.id != PanelId::Mixer && panel.id != PanelId::Playlist) DrawPanelImage(p, "panels", panel.body, 0.0f);
+    p.Fill(panel.header, theme::Sk().panelHeader);
     float x = panel.header.x + std::round(10 * s);
     const float icon = std::round(16 * s);
     const model::View view = ViewOf(panel.id);
-    DrawPanelIcon(p, view, {x, std::round(panel.header.y + (panel.header.h - icon) * 0.5f), icon, icon}, theme::kTextDim);
+    DrawPanelIcon(p, view, {x, std::round(panel.header.y + (panel.header.h - icon) * 0.5f), icon, icon}, theme::Sk().textDim);
     x += icon + std::round(8 * s);
-    x += smallBold_->Draw(list_, {x, CentredY(panel.header, *smallBold_)}, PanelTitle(panel.id), theme::kText) + std::round(10 * s);
+    x += smallBold_->Draw(list_, {x, CentredY(panel.header, *smallBold_)}, PanelTitle(panel.id), theme::Sk().text) + std::round(10 * s);
     // What the panel is showing.
     const model::Project& doc = undo_.Document();
     std::string info;
@@ -557,7 +563,7 @@ void DawApp::DrawPanelChrome(ui::Painter& p, const PanelRect& panel) {
     } else if (panel.id == PanelId::Playlist) {
         info = songMode_ ? "Song" : "Arrangement";
     }
-    small_->Draw(list_, {x, CentredY(panel.header, *small_)}, FitText(*small_, info, panel.header.w * 0.4f), theme::kTextDim);
+    small_->Draw(list_, {x, CentredY(panel.header, *small_)}, FitText(*small_, info, panel.header.w * 0.4f), theme::Sk().textDim);
 
     // Close button (toggles the panel, same as its key).
     const float cb = panel.header.h - std::round(8 * s);
@@ -567,10 +573,10 @@ void DawApp::DrawPanelChrome(ui::Painter& p, const PanelRect& panel) {
         if (e.kind == ui::PointerEventKind::Click) ToggleView(view);
     });
     const ui::ControlState cs = pointer_.StateOf(id);
-    if (cs != ui::ControlState::Normal) p.FillRound(close, 5 * s, cs == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+    if (cs != ui::ControlState::Normal) p.FillRound(close, 5 * s, cs == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().cardHover);
     const float a = std::round(4 * s);
     const ui::Point c{close.x + close.w * 0.5f, close.y + close.h * 0.5f};
-    const ui::Color xc = cs == ui::ControlState::Normal ? theme::kTextFaint : theme::kText;
+    const ui::Color xc = cs == ui::ControlState::Normal ? theme::Sk().textFaint : theme::Sk().text;
     p.Line({c.x - a, c.y - a}, {c.x + a, c.y + a}, std::max(1.5f, 1.5f * s), xc);
     p.Line({c.x - a, c.y + a}, {c.x + a, c.y - a}, std::max(1.5f, 1.5f * s), xc);
     if (cs == ui::ControlState::Hover) DrawTooltip(p, close, std::string("Close (") + ViewKey(view) + ")");
@@ -580,12 +586,13 @@ void DawApp::DrawPanelChrome(ui::Painter& p, const PanelRect& panel) {
 
 void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
     const float s = scale_;
-    p.Fill(r, theme::kBrowser);
-    const float rowH = std::round(theme::kBrowserRowHeight * s);
+    p.Fill(r, theme::Sk().browser);
+    DrawPanelImage(p, "browser", r, 0.0f);
+    const float rowH = std::round(theme::Sk().browserRowHeight * s);
     const float pad = std::round(10 * s);
     SetClip(r);
     Interact(ui::MakeWidgetId(kWBrowserBack), r, [this](const ui::PointerEvent& e) {
-        if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::kBrowserRowHeight * scale_);
+        if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::Sk().browserRowHeight * scale_);
     });
 
     // Gather the three sections.
@@ -603,7 +610,7 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
     for (const auto& folder : projectList_) {
         const std::string name = folder.filename().string();
         const bool current = folder == projectDir_;
-        sections[0].push_back({name, current ? "open" : "", current ? theme::kAccent : theme::kTextFaint,
+        sections[0].push_back({name, current ? "open" : "", current ? theme::Sk().accent : theme::Sk().textFaint,
                                [this, folder] {
                                    if (folder == projectDir_) return;
                                    if (ConfirmDiscard("browser.open:" + folder.string(), "open another project")) LoadFrom(folder);
@@ -622,7 +629,7 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         std::lock_guard lock(scanMutex_);
         for (const plugins::PluginInfo& pi : scanResult_.plugins) {
             model::PluginRef ref{pi.path, pi.id, pi.name};
-            sections[2].push_back({pi.name, plugins::FormatOf(pi.path), theme::kTextFaint,
+            sections[2].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
                                    [this, ref] {
                                        if (!controller_.SelectedTrack()) return;
                                        controller_.SetPluginForSelected(ref);
@@ -650,29 +657,29 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
                 browserOpen_[i] = !browserOpen_[i];
                 if (i == 0) projectListStale_ = true; // reopening refreshes the list
             }
-            if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::kBrowserRowHeight * scale_);
+            if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::Sk().browserRowHeight * scale_);
         });
         const ui::ControlState hs = pointer_.StateOf(hid);
-        if (hs != ui::ControlState::Normal) p.Fill(head, hs == ui::ControlState::Pressed ? theme::kWellPressed : theme::kRowHover);
+        if (hs != ui::ControlState::Normal) p.Fill(head, hs == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().rowHover);
         const float cx = head.x + pad + 4 * s;
         const float cy = head.y + head.h * 0.5f;
         const float a = 3.5f * s;
         const float lw = std::max(1.5f, 1.5f * s);
         if (browserOpen_[i]) {
-            p.Line({cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, lw, theme::kTextDim);
-            p.Line({cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}, lw, theme::kTextDim);
+            p.Line({cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, lw, theme::Sk().textDim);
+            p.Line({cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}, lw, theme::Sk().textDim);
         } else {
-            p.Line({cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, lw, theme::kTextDim);
-            p.Line({cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}, lw, theme::kTextDim);
+            p.Line({cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, lw, theme::Sk().textDim);
+            p.Line({cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}, lw, theme::Sk().textDim);
         }
         const float tx = head.x + pad + 16 * s;
-        const float tw = smallBold_->Draw(list_, {tx, CentredY(head, *smallBold_)}, titles[i], theme::kText);
-        small_->Draw(list_, {tx + tw + 8 * s, CentredY(head, *small_)}, std::to_string(sections[i].size()), theme::kTextFaint);
+        const float tw = smallBold_->Draw(list_, {tx, CentredY(head, *smallBold_)}, titles[i], theme::Sk().text);
+        small_->Draw(list_, {tx + tw + 8 * s, CentredY(head, *small_)}, std::to_string(sections[i].size()), theme::Sk().textFaint);
         y += rowH;
         if (!browserOpen_[i]) continue;
         if (sections[i].empty()) {
             const char* empty = i == 0 ? "No saved projects yet" : (i == 1 ? "No takes in this project" : "Scanning or none found");
-            small_->Draw(list_, {tx, CentredY({r.x, y, r.w, rowH}, *small_)}, empty, theme::kTextFaint);
+            small_->Draw(list_, {tx, CentredY({r.x, y, r.w, rowH}, *small_)}, empty, theme::Sk().textFaint);
             y += rowH;
             continue;
         }
@@ -685,16 +692,16 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
             const auto open = it.open;
             Interact(iid, row, [this, open](const ui::PointerEvent& e) {
                 if (e.kind == ui::PointerEventKind::Click && open) open();
-                if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::kBrowserRowHeight * scale_);
+                if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::Sk().browserRowHeight * scale_);
             });
             const ui::ControlState is = pointer_.StateOf(iid);
-            if (is != ui::ControlState::Normal) p.Fill(row, is == ui::ControlState::Pressed ? theme::kWellPressed : theme::kRowHover);
+            if (is != ui::ControlState::Normal) p.Fill(row, is == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().rowHover);
             p.Circle({tx + 3 * s, row.y + row.h * 0.5f}, 3 * s, it.dot);
             const float hintW = it.hint.empty() ? 0.0f : small_->Measure(it.hint);
             const float room = row.w - (tx + 14 * s - row.x) - pad - (hintW > 0 ? hintW + 8 * s : 0);
             regular_->Draw(list_, {tx + 14 * s, CentredY(row, *regular_)}, FitText(*regular_, it.title, room),
-                           is == ui::ControlState::Normal ? theme::kTextDim : theme::kText);
-            if (!it.hint.empty()) small_->Draw(list_, {row.Right() - pad - hintW, CentredY(row, *small_)}, it.hint, theme::kTextFaint);
+                           is == ui::ControlState::Normal ? theme::Sk().textDim : theme::Sk().text);
+            if (!it.hint.empty()) small_->Draw(list_, {row.Right() - pad - hintW, CentredY(row, *small_)}, it.hint, theme::Sk().textFaint);
             if (is == ui::ControlState::Hover) DrawTooltip(p, row, it.tip);
         }
     }
@@ -705,8 +712,9 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
 
 void DawApp::DrawStatusBar(ui::Painter& p, const ui::Rect& r) {
     const float s = scale_;
-    const float pad = std::round(theme::kPadding * s);
-    p.Fill(r, theme::kToolbar);
+    const float pad = std::round(theme::Sk().padding * s);
+    p.Fill(r, theme::Sk().toolbar);
+    DrawPanelImage(p, "statusBar", r, 0.0f, "toolbar");
     const float midY = r.y + r.h * 0.5f;
     const float textY = CentredY(r, *small_);
     std::string input = "No input";
@@ -717,13 +725,13 @@ void DawApp::DrawStatusBar(ui::Painter& p, const ui::Rect& r) {
     const std::string sep = "   \xC2\xB7   "; // middle dot
     const std::string right = input + sep + "GPU " + renderer_->DriverName();
     float rx = r.Right() - pad - small_->Measure(right);
-    small_->Draw(list_, {rx, textY}, right, theme::kTextFaint);
+    small_->Draw(list_, {rx, textY}, right, theme::Sk().textFaint);
     rx -= small_->Measure(sep);
-    small_->Draw(list_, {rx, textY}, sep, theme::kTextFaint);
+    small_->Draw(list_, {rx, textY}, sep, theme::Sk().textFaint);
     rx -= small_->Measure(audioStatus_);
     const float dot = std::round(6 * s);
-    small_->Draw(list_, {rx, textY}, audioStatus_, audioRunning_ ? theme::kTextDim : theme::kWarning);
-    p.Circle({rx - dot - std::round(4 * s), midY}, dot * 0.5f, audioRunning_ ? theme::kGood : theme::kWarning);
+    small_->Draw(list_, {rx, textY}, audioStatus_, audioRunning_ ? theme::Sk().textDim : theme::Sk().warning);
+    p.Circle({rx - dot - std::round(4 * s), midY}, dot * 0.5f, audioRunning_ ? theme::Sk().good : theme::Sk().warning);
     const float rightEdge = rx - dot - std::round(20 * s);
 
     float x = pad;
@@ -733,14 +741,15 @@ void DawApp::DrawStatusBar(ui::Painter& p, const ui::Rect& r) {
     Interact(pid, paletteHit, [this](const ui::PointerEvent& e) {
         if (e.kind == ui::PointerEventKind::Click) RunControl("app.palette_button");
     });
-    if (pointer_.StateOf(pid) != ui::ControlState::Normal) p.FillRound(paletteHit.Inset(3 * s), 4 * s, theme::kRowHover);
+    if (pointer_.StateOf(pid) != ui::ControlState::Normal) p.FillRound(paletteHit.Inset(3 * s), 4 * s, theme::Sk().rowHover);
     x += DrawKeycap(p, x, midY, "Ctrl K") + std::round(7 * s);
-    x += small_->Draw(list_, {x, textY}, "Commands", theme::kTextDim) + std::round(18 * s);
+    x += small_->Draw(list_, {x, textY}, "Commands", theme::Sk().textDim) + std::round(18 * s);
     std::string note = undo_.CanUndo() ? undo_.UndoName() : "Nothing to undo";
     if (!pluginNote_.empty()) note += sep + pluginNote_;
     if (!settingsNote_.empty()) note += sep + settingsNote_;
+    if (!skinNote_.empty()) note += sep + skinNote_;
     if (undo_.CanUndo()) x += DrawKeycap(p, x, midY, "Ctrl Z") + std::round(7 * s);
-    small_->Draw(list_, {x, textY}, FitText(*small_, note, rightEdge - x), undo_.CanUndo() ? theme::kTextDim : theme::kTextFaint);
+    small_->Draw(list_, {x, textY}, FitText(*small_, note, rightEdge - x), undo_.CanUndo() ? theme::Sk().textDim : theme::Sk().textFaint);
 }
 
 // --- Shared knob with a tooltip ----------------------------------------------------

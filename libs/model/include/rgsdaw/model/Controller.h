@@ -44,6 +44,10 @@ public:
     virtual void ZoomIn() {}
     virtual void ZoomOut() {}
     virtual void ZoomReset() {}
+    // Skins (the choice is saved in user settings).
+    virtual void NextSkin() {}
+    virtual void PreviousSkin() {}
+    virtual void ToggleSkinEditor() {}
     // Project files.
     virtual void NewProject() {}
     virtual void SaveProject() {}

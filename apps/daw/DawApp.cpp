@@ -21,12 +21,12 @@
 
 namespace rgsdaw::app {
 
-namespace {
-
 std::filesystem::path AssetsDir() {
     const char* base = SDL_GetBasePath(); // folder of the executable, owned by SDL
     return std::filesystem::path(base != nullptr ? base : "") / "assets";
 }
+
+namespace {
 
 float DbToLinear(float db) { return std::pow(10.0f, db / 20.0f); }
 
@@ -546,6 +546,11 @@ bool DawApp::Init(std::string& error) {
         settings_ = loaded.settings;
         if (!loaded.problems.empty()) settingsNote_ = "Settings: " + loaded.problems.front();
     }
+    loadedFontRegular_ = DefaultSkin().fontRegular;
+    loadedFontBold_ = DefaultSkin().fontBold;
+    skinFolder_ = DefaultSkinFolder();
+    skins_.Refresh(skinFolder_);
+    ApplySkin(settings_.skin, false);
     UpdateScale();
     SDL_StopTextInput(window_);
     SDL_ShowWindow(window_);
@@ -636,6 +641,124 @@ void DawApp::ZoomIn() { SetZoom(model::NextUiZoom(settings_.uiZoom)); }
 void DawApp::ZoomOut() { SetZoom(model::PreviousUiZoom(settings_.uiZoom)); }
 void DawApp::ZoomReset() { SetZoom(1.0f); }
 
+// --- Skins -------------------------------------------------------------------
+
+bool DawApp::LoadSkinFonts(const Skin& skin, std::string& error) {
+    if (skin.fontRegular == loadedFontRegular_ && skin.fontBold == loadedFontBold_) return true;
+    // A skin names font files; look next to the skins first, then in the bundled fonts.
+    auto find = [&](const std::string& name) -> std::filesystem::path {
+        std::error_code ec;
+        if (!skinFolder_.empty() && std::filesystem::exists(skinFolder_ / name, ec)) return skinFolder_ / name;
+        return AssetsDir() / "fonts" / name;
+    };
+    auto regular = text_.LoadFont(find(skin.fontRegular), error);
+    auto small = text_.LoadFont(find(skin.fontRegular), error);
+    auto bold = text_.LoadFont(find(skin.fontBold), error);
+    auto smallBold = text_.LoadFont(find(skin.fontBold), error);
+    auto time = text_.LoadFont(find(skin.fontBold), error);
+    if (!regular || !small || !bold || !smallBold || !time) return false;
+    regular_ = std::move(regular);
+    small_ = std::move(small);
+    bold_ = std::move(bold);
+    smallBold_ = std::move(smallBold);
+    time_ = std::move(time);
+    loadedFontRegular_ = skin.fontRegular;
+    loadedFontBold_ = skin.fontBold;
+    return true;
+}
+
+void DawApp::ShowSkin(const Skin& skin) {
+    Skin shown = skin;
+    std::string error;
+    if (!LoadSkinFonts(shown, error)) {
+        skinNote_ = "Skin fonts not found (" + error + "); keeping the current fonts";
+        shown.fontRegular = loadedFontRegular_;
+        shown.fontBold = loadedFontBold_;
+    }
+    theme::SetActive(shown);
+    UpdatePanelImages(shown, activeSkinFolder_);
+    DamageAll();
+}
+
+void DawApp::UpdatePanelImages(const Skin& skin, const std::filesystem::path& folder) {
+    for (std::size_t i = 0; i < kSkinImageSlots.size(); ++i) {
+        PanelImageState& st = panelImages_[i];
+        const auto it = skin.images.find(kSkinImageSlots[i]);
+        if (it == skin.images.end() || it->second.source.empty()) {
+            st.ready = false;
+            st.key.clear();
+            continue;
+        }
+        const std::string key = folder.string() + "|" + it->second.source + "|" + std::to_string(it->second.blur);
+        if (key == st.key) continue; // opacity, tint and scale apply at draw time
+        if (deferPanelImages_ && st.ready) continue; // rebuilt when the slider is let go
+        st.key = key;
+        std::string error;
+        ImageLayer layer = BuildImageLayer(it->second, folder, ui::kImageLayerSize, error);
+        if (layer.rgba.empty()) {
+            st.ready = false;
+            skinNote_ = std::string("Skin image for ") + kSkinImageSlots[i] + ": " + error;
+            continue;
+        }
+        renderer_->SetImageLayer(static_cast<int>(i), std::move(layer.rgba));
+        layer.rgba.clear();
+        st.layer = std::move(layer);
+        st.ready = true;
+    }
+}
+
+void DawApp::DrawPanelImage(ui::Painter& p, const char* slot, const ui::Rect& r, float radius, const char* fallback) {
+    for (const char* name : {slot, fallback}) {
+        if (name == nullptr) continue;
+        for (std::size_t i = 0; i < kSkinImageSlots.size(); ++i) {
+            if (std::string_view(kSkinImageSlots[i]) != name || !panelImages_[i].ready) continue;
+            const auto it = theme::Sk().images.find(name);
+            if (it == theme::Sk().images.end()) continue;
+            const PanelImage& img = it->second;
+            const ImageUv uv = PanelImageUv(panelImages_[i].layer, img, r.x, r.y, r.w, r.h, scale_);
+            const auto alpha = static_cast<std::uint8_t>(std::lround(std::clamp(img.opacity, 0.0f, 1.0f) * (img.tint.a / 255.0f) * 255.0f));
+            p.Image(r, radius, static_cast<int>(i), {uv.u0, uv.v0}, {uv.u1, uv.v1}, theme::WithAlpha(img.tint, alpha));
+            return;
+        }
+    }
+}
+
+void DawApp::ApplySkin(const std::string& name, bool save) {
+    skinNote_.clear();
+    const SkinLibrary::Entry* entry = skins_.Find(name);
+    if (entry == nullptr) {
+        if (!name.empty() && name != "Default") skinNote_ = "Skin \"" + name + "\" not found; using Default";
+        entry = skins_.Find("Default");
+    }
+    if (!entry->problems.empty()) {
+        skinNote_ = "Skin " + entry->skin.name + ": " + entry->problems.front();
+        if (entry->problems.size() > 1) skinNote_ += " (+" + std::to_string(entry->problems.size() - 1) + " more)";
+    }
+    activeSkinFolder_ = entry->file.empty() ? AssetsDir() / "skins" : entry->file.parent_path();
+    ShowSkin(entry->skin);
+    if (save && settings_.skin != entry->skin.name) {
+        settings_.skin = entry->skin.name;
+        std::string error;
+        if (!model::SaveUserSettings(settingsFile_, settings_, error)) settingsNote_ = "Settings not saved: " + error;
+    }
+    if (save) pluginNote_ = "Skin: " + entry->skin.name;
+}
+
+void DawApp::StepSkin(int delta) {
+    const auto& all = skins_.All();
+    if (all.empty()) return;
+    int index = 0;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (all[i].skin.name == theme::Sk().name) index = static_cast<int>(i);
+    }
+    const int n = static_cast<int>(all.size());
+    index = ((index + delta) % n + n) % n;
+    ApplySkin(all[static_cast<std::size_t>(index)].skin.name, true);
+}
+
+void DawApp::NextSkin() { StepSkin(1); }
+void DawApp::PreviousSkin() { StepSkin(-1); }
+
 // --- Mouse -------------------------------------------------------------------
 
 ui::Point DawApp::ToPixels(float x, float y) const {
@@ -722,25 +845,26 @@ void DawApp::RunControl(std::string_view control, std::optional<std::uint32_t> t
 
 ui::ControlStyle DawApp::Style() const {
     ui::ControlStyle st;
-    st.well = theme::kWell;
-    st.wellHover = theme::kWellHover;
-    st.wellPressed = theme::kWellPressed;
-    st.face = theme::kFace;
-    st.faceHover = theme::kFaceHover;
-    st.facePressed = theme::kFacePressed;
-    st.textOn = theme::kTextOnColor;
-    st.textDim = theme::kTextDim;
-    st.textOff = theme::kTextOffControl;
-    st.tick = theme::kTick;
-    st.meterLow = theme::kMeterLow;
-    st.meterMid = theme::kMeterHigh;
-    st.meterHigh = theme::kMeterClip;
-    st.meterPeak = theme::kMeterPeakLine;
-    st.meterBack = theme::kMeterBack;
-    st.scrollThumb = theme::kScrollThumb;
-    st.scrollThumbHover = theme::kScrollThumbHover;
-    st.scrollThumbPressed = theme::kScrollThumbPressed;
-    st.radius = std::round(theme::kControlRadius * scale_);
+    st.well = theme::Sk().well;
+    st.wellHover = theme::Sk().wellHover;
+    st.wellPressed = theme::Sk().wellPressed;
+    st.face = theme::Sk().face;
+    st.faceHover = theme::Sk().faceHover;
+    st.facePressed = theme::Sk().facePressed;
+    st.textOn = theme::Sk().textOnColor;
+    st.textDim = theme::Sk().textDim;
+    st.textOff = theme::Sk().textOffControl;
+    st.tick = theme::Sk().tick;
+    st.meterLow = theme::Sk().meterLow;
+    st.meterMid = theme::Sk().meterHigh;
+    st.meterHigh = theme::Sk().meterClip;
+    st.meterPeak = theme::Sk().meterPeakLine;
+    st.meterBack = theme::Sk().meterBack;
+    st.scrollThumb = theme::Sk().scrollThumb;
+    st.scrollThumbHover = theme::Sk().scrollThumbHover;
+    st.scrollThumbPressed = theme::Sk().scrollThumbPressed;
+    st.capShadow = theme::WithAlpha(theme::Sk().shadow, 120);
+    st.radius = std::round((theme::Sk().controlRadius * theme::Sk().radiusScale) * scale_);
     st.lineWidth = std::max(1.0f, std::round(scale_));
     return st;
 }
@@ -771,6 +895,10 @@ void DawApp::HandlePickerKey(const SDL_Event& event) {
 void DawApp::HandleKey(const SDL_Event& event) {
     if (picker_.IsOpen()) {
         HandlePickerKey(event);
+        return;
+    }
+    if (skinEditor_.open && event.key.key == SDLK_ESCAPE) {
+        ToggleSkinEditor();
         return;
     }
     const model::KeyChord chord = ToChord(event.key);
@@ -825,6 +953,7 @@ void DawApp::HandleEvent(const SDL_Event& event) {
         break;
     default:
         if (event.type == wakeEvent_) {
+            PollFileDialog();
             // A plugin loaded or crashed, or the scan found more plugins.
             if (picker_.IsOpen() && pluginPickerTrack_) {
                 picker_.ReplaceItems(PluginPickerItems(*pluginPickerTrack_));
@@ -889,7 +1018,7 @@ void DawApp::UpdateMeter(double now) {
         damage_.Add(CurrentLayout().tools.transport);
         // Playhead: only the strip between where it was drawn and where it is now.
         if (const PanelRect* pl = layout_.Find(PanelId::Playlist); pl && playheadX_ >= 0.0f) {
-            const float headerW = std::min(std::round(theme::kPlaylistHeaderWidth * scale_), std::round(pl->body.w * 0.3f));
+            const float headerW = std::min(std::round(theme::Sk().playlistHeaderWidth * scale_), std::round(pl->body.w * 0.3f));
             const float ppb = std::max(2.0f, plPixelsPerBeat_ * scale_);
             const float headX = pl->body.x + headerW + static_cast<float>((PlayheadBeats() - plScrollBeats_) * static_cast<double>(ppb));
             const float margin = std::round(8 * scale_);
@@ -907,9 +1036,9 @@ float DawApp::DrawKeycap(ui::Painter& p, float x, float centreY, const std::stri
     const float h = std::round(18 * s);
     const float w = std::round(smallBold_->Measure(key) + 12 * s);
     const ui::Rect box{x, std::round(centreY - h * 0.5f), w, h};
-    p.FillRound(box, 4 * s, theme::kWell);
-    p.StrokeRound(box, 4 * s, std::max(1.0f, std::round(s)), theme::kBorder);
-    smallBold_->Draw(list_, {std::round(box.x + 6 * s), CentredY(box, *smallBold_)}, key, theme::kTextDim);
+    p.FillRound(box, 4 * s, theme::Sk().well);
+    p.StrokeRound(box, 4 * s, std::max(1.0f, std::round(s)), theme::Sk().border);
+    smallBold_->Draw(list_, {std::round(box.x + 6 * s), CentredY(box, *smallBold_)}, key, theme::Sk().textDim);
     return w;
 }
 
@@ -932,9 +1061,9 @@ void DawApp::FlushTooltip(ui::Painter& p) {
     float y = std::round(anchor.y - h - 6 * s);
     if (y < 0) y = std::round(anchor.Bottom() + 6 * s);
     const ui::Rect box{x, y, w, h};
-    p.Shadow(box, 5 * s, std::round(8 * s), theme::kShadow, std::round(2 * s));
-    p.FillRound(box, 5 * s, theme::kTooltip);
-    small_->Draw(list_, {x + padX, CentredY(box, *small_)}, text, theme::kText);
+    p.Shadow(box, 5 * s, std::round(8 * s), theme::Sk().shadow, std::round(2 * s));
+    p.FillRound(box, 5 * s, theme::Sk().tooltip);
+    small_->Draw(list_, {x + padX, CentredY(box, *small_)}, text, theme::Sk().text);
 }
 
 void DawApp::DrawPicker(float s, float pad) {
@@ -942,7 +1071,7 @@ void DawApp::DrawPicker(float s, float pad) {
     const float w = static_cast<float>(pixelWidth_);
     const float h = static_cast<float>(pixelHeight_);
     const float line = std::max(1.0f, std::round(s));
-    p.Fill({0, 0, w, h}, theme::kScrim);
+    p.Fill({0, 0, w, h}, theme::Sk().scrim);
     // Modal: the scrim covers everything behind the popup; clicking it closes the popup.
     Interact(ui::MakeWidgetId(kWScrim), {0, 0, w, h}, [this](const ui::PointerEvent& e) {
         if (e.kind != ui::PointerEventKind::Click) return;
@@ -960,24 +1089,24 @@ void DawApp::DrawPicker(float s, float pad) {
     const float boxH = std::round(8 * s) + inputH + std::round(8 * s) + listH + std::round(8 * s) + footerH;
     const ui::Rect box{std::round((w - boxW) * 0.5f), std::round(h * 0.12f), boxW, boxH};
     const float radius = 12 * s;
-    p.Shadow(box, radius, std::round(24 * s), theme::kShadow, std::round(8 * s));
-    p.FillRound(box, radius, theme::kCard);
+    p.Shadow(box, radius, std::round(24 * s), theme::Sk().shadow, std::round(8 * s));
+    p.FillRound(box, radius, theme::Sk().card);
     Interact(ui::MakeWidgetId(kWPickerBox), box, [this](const ui::PointerEvent& e) {
         if (e.kind == ui::PointerEventKind::Wheel) picker_.Move(e.wheel > 0 ? -1 : 1);
     });
-    p.StrokeRound(box, radius, line, theme::kBorder);
+    p.StrokeRound(box, radius, line, theme::Sk().border);
 
     // Search field.
     const ui::Rect input{box.x + std::round(8 * s), box.y + std::round(8 * s), box.w - std::round(16 * s), inputH};
-    p.FillRound(input, 8 * s, theme::kWell);
-    p.StrokeRound(input, 8 * s, line, theme::kAccentSoft);
+    p.FillRound(input, 8 * s, theme::Sk().well);
+    p.StrokeRound(input, 8 * s, line, theme::Sk().accentSoft);
     const float textY = CentredY(input, *regular_);
     const std::string& query = picker_.Query();
     const float textX = input.x + std::round(14 * s);
-    const float typed = query.empty() ? 0.0f : regular_->Draw(list_, {textX, textY}, query, theme::kText);
-    if (query.empty()) regular_->Draw(list_, {textX, textY}, picker_.Prompt() + "...", theme::kTextFaint);
+    const float typed = query.empty() ? 0.0f : regular_->Draw(list_, {textX, textY}, query, theme::Sk().text);
+    if (query.empty()) regular_->Draw(list_, {textX, textY}, picker_.Prompt() + "...", theme::Sk().textFaint);
     p.Fill({textX + typed + 1, input.y + std::round(11 * s), std::max(1.0f, std::round(1.5f * s)), input.h - std::round(22 * s)},
-           theme::kAccent); // caret
+           theme::Sk().accent); // caret
 
     // Rows; scroll so the selected one is visible.
     const auto selected = static_cast<std::size_t>(picker_.Selected());
@@ -1002,38 +1131,38 @@ void DawApp::DrawPicker(float s, float pad) {
         }
         const ui::ControlState rs = pointer_.StateOf(rowId);
         if (isSel) {
-            p.FillRound(row, 6 * s, rs == ui::ControlState::Pressed ? theme::WithAlpha(theme::kAccent, 90) : theme::kSelection);
+            p.FillRound(row, 6 * s, rs == ui::ControlState::Pressed ? theme::WithAlpha(theme::Sk().accent, 90) : theme::Sk().selection);
         } else if (rs != ui::ControlState::Normal) {
-            p.FillRound(row, 6 * s, rs == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+            p.FillRound(row, 6 * s, rs == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().cardHover);
         }
         const float rowTextY = CentredY(row, *regular_);
         const std::string hint = item.hint.empty() ? std::string() : FitText(*small_, item.hint, row.w * 0.42f);
         const float hintW = hint.empty() ? 0.0f : small_->Measure(hint);
         const float titleRoom = row.w - 2 * pad - (hint.empty() ? 0.0f : hintW + 2 * pad);
         regular_->Draw(list_, {row.x + pad, rowTextY}, FitText(*regular_, item.title, titleRoom),
-                       item.choose || isSel ? theme::kText : theme::kTextDim);
+                       item.choose || isSel ? theme::Sk().text : theme::Sk().textDim);
         if (!hint.empty()) {
             small_->Draw(list_, {row.Right() - pad - hintW, CentredY(row, *small_)}, hint,
-                         isSel ? theme::kTextDim : theme::kTextFaint);
+                         isSel ? theme::Sk().textDim : theme::Sk().textFaint);
         }
         y += rowH;
     }
     if (rows == 0) {
         const char* hint = picker_.IsTextPrompt() ? "Type a name" : "No matches";
         regular_->Draw(list_, {box.x + pad + std::round(8 * s), CentredY({box.x, y, box.w, rowH}, *regular_)}, hint,
-                       theme::kTextFaint);
+                       theme::Sk().textFaint);
         y += rowH;
     }
 
     // Footer: key hints.
     y += std::round(8 * s);
-    p.Fill({box.x, y, box.w, line}, theme::kBorderSoft);
+    p.Fill({box.x, y, box.w, line}, theme::Sk().borderSoft);
     const float midY = y + footerH * 0.5f;
     float x = box.x + pad + std::round(4 * s);
     const float textY2 = std::round(midY - small_->LineHeight() * 0.5f);
     auto hintPair = [&](const char* key, const char* label) {
         x += DrawKeycap(p, x, midY, key) + std::round(6 * s);
-        x += small_->Draw(list_, {x, textY2}, label, theme::kTextFaint) + std::round(16 * s);
+        x += small_->Draw(list_, {x, textY2}, label, theme::Sk().textFaint) + std::round(16 * s);
     };
     if (!picker_.IsTextPrompt()) hintPair("Up/Down", "move");
     hintPair("Enter", picker_.IsTextPrompt() ? "confirm" : "choose");

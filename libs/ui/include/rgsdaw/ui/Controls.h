@@ -153,6 +153,7 @@ struct ControlStyle {
     Color tick;                           // pointers, grip lines, centre marks
     Color meterLow, meterMid, meterHigh, meterPeak, meterBack;
     Color scrollThumb, scrollThumbHover, scrollThumbPressed;
+    Color capShadow{0, 0, 0, 120};        // under fader caps
     float radius = 4.0f;                  // button corner radius, already scaled
     float lineWidth = 1.0f;               // already scaled
 };

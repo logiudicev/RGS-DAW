@@ -199,6 +199,44 @@ int main() {
         Expect(Near(At(mp, kW, 30, 24), 0, 0, 0), "multi-area: between them is untouched");
     }
 
+    // Frame 7: images. Layer 2 holds a checkerboard of 512-pixel squares
+    // (left half red, right half green), drawn twice across with
+    // repeat, tinted, half transparent, and with rounded corners.
+    {
+        std::vector<std::uint8_t> checker(static_cast<std::size_t>(kImageLayerSize) * kImageLayerSize * 4u);
+        for (int y = 0; y < kImageLayerSize; ++y) {
+            for (int x = 0; x < kImageLayerSize; ++x) {
+                const std::size_t i = static_cast<std::size_t>((y * kImageLayerSize + x) * 4);
+                const bool left = x < kImageLayerSize / 2;
+                checker[i] = left ? 255 : 0;
+                checker[i + 1] = left ? 0 : 255;
+                checker[i + 2] = 0;
+                checker[i + 3] = 255;
+            }
+        }
+        renderer->SetImageLayer(2, checker);
+        DisplayList img;
+        img.AddRect({0, 0, kW, kH}, {0, 0, 0, 255}, white);
+        ShapeSprites sprites(text.Atlas());
+        Painter p(img, sprites, white);
+        // 64 px wide showing u 0..2: red 0-15, green 16-31, red 32-47, green 48-63.
+        p.Image({0, 0, 64, 24}, 0.0f, 2, {0, 0}, {2, 1}, {255, 255, 255, 255});
+        // Tint blue-free white at half opacity over black: red becomes ~128.
+        p.Image({0, 24, 32, 24}, 0.0f, 2, {0, 0}, {0.5f, 1}, {255, 255, 255, 128});
+        // Rounded: radius 12 cuts the corner.
+        p.Image({32, 24, 32, 24}, 12.0f, 2, {0, 0}, {0.5f, 1}, {255, 255, 255, 255});
+        Expect(renderer->Render(img, text.Atlas(), {0, 0, kW, kH}, kW, kH), "image frame renders");
+        auto ip = renderer->ReadCanvas();
+        Expect(Near(At(ip, kW, 8, 10), 255, 0, 0), "image: first tile, red half");
+        Expect(Near(At(ip, kW, 24, 10), 0, 255, 0), "image: first tile, green half");
+        Expect(Near(At(ip, kW, 40, 10), 255, 0, 0), "image: repeats past u = 1");
+        Expect(Near(At(ip, kW, 56, 10), 0, 255, 0), "image: second tile, green half");
+        const Pixel half = At(ip, kW, 16, 36);
+        Expect(half.r > 118 && half.r < 138 && half.g < 6, "image: opacity blends over what's below");
+        Expect(Near(At(ip, kW, 33, 25), 0, 0, 0), "image: rounded corner is cut");
+        Expect(Near(At(ip, kW, 48, 36), 255, 0, 0), "image: inside the rounded rect is drawn");
+    }
+
     renderer.reset();
     SDL_Quit();
     std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILURES");

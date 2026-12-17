@@ -161,6 +161,11 @@ void Painter::Shadow(const Rect& r, float radius, float blur, Color c, float off
     list_.AddShape(box, centre, ShapeKind::Shadow, {body.w * 0.5f, body.h * 0.5f, rr, b}, c, c, c, c);
 }
 
+void Painter::Image(const Rect& r, float radius, int layer, Point uv0, Point uv1, Color tint) {
+    if (r.w <= 0 || r.h <= 0 || tint.a == 0) return;
+    list_.AddImage(r, std::clamp(radius, 0.0f, std::min(r.w, r.h) * 0.5f), layer, uv0, uv1, tint);
+}
+
 void Painter::DrawIcon(Icon icon, const Rect& square, Color c) {
     const Rect s = Snap(square);
     const int size = static_cast<int>(std::min(s.w, s.h));
