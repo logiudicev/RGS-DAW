@@ -91,6 +91,7 @@ struct TrackNode {
 
 struct RenderGraph {
     double sampleRate = 48000.0;
+    float masterGain = 1.0f;             // linear, applied after the track mix (ramped)
     std::uint32_t maxBlockFrames = 1024; // scratch size; longer device blocks are split
     std::vector<TrackNode> tracks;
     std::vector<float> scratchLeft;      // sized maxBlockFrames by Prepare()

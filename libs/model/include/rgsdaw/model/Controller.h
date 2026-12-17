@@ -14,6 +14,9 @@
 
 namespace rgsdaw::model {
 
+// Panels of the main window (FL Studio's layout).
+enum class View : std::uint8_t { Browser, ChannelRack, PianoRoll, Playlist, Mixer };
+
 // What the controller needs from the rest of the app. The app implements it;
 // tests use a fake.
 class AppServices {
@@ -34,6 +37,9 @@ public:
     virtual bool CanRecord() const { return false; }
     virtual void ChooseInputDevice() {}
     virtual bool HasAudioInput() const { return false; }
+    // Panels and song/pattern mode.
+    virtual void ToggleView(View view) { (void)view; }
+    virtual void ToggleSongMode() {}
     // UI zoom (saved in user settings).
     virtual void ZoomIn() {}
     virtual void ZoomOut() {}
@@ -56,6 +62,9 @@ public:
     std::optional<std::uint32_t> SelectedTrack() const noexcept { return selected_; }
     void Select(std::optional<std::uint32_t> trackId) noexcept { selected_ = trackId; }
 
+    // The pattern the Channel Rack and Piano Roll show (UI state).
+    std::uint32_t SelectedPattern() const noexcept { return selectedPattern_; }
+    void SelectPattern(std::uint32_t patternId);
     // Keeps the selection valid after undo/redo removed or restored tracks.
     void FixSelection();
 
@@ -71,6 +80,10 @@ public:
     void SetPan(std::uint32_t trackId, float pan);
     // Tempo drags use the same edit as the tempo keys; a drag is one undo step.
     void SetTempo(double bpm);
+    void SetMasterGain(float gainDb);
+    // Channel Rack steps in the selected pattern. A drag that paints several
+    // steps passes the same paintKey and is one undo step.
+    void SetStep(std::uint32_t trackId, std::uint32_t step, bool on, const std::string& paintKey = {});
 
 private:
     void RegisterAll();
@@ -80,6 +93,7 @@ private:
     AppServices& services_;
     CommandRegistry commands_;
     std::optional<std::uint32_t> selected_;
+    std::uint32_t selectedPattern_ = 1;
 };
 
 } // namespace rgsdaw::model

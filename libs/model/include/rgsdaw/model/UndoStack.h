@@ -17,7 +17,9 @@ public:
     explicit UndoStack(Project initial = {}, std::size_t maxSteps = 1000);
 
     const Project& Document() const noexcept { return project_; }
-    // Bumped on every change (do, undo, redo); cheap "did anything change?" check.
+    // Changes on every change (do, undo, redo); cheap "did anything change?"
+    // check. Unique across all undo stacks, so replacing the stack (opening a
+    // project) always looks like a change to anyone comparing versions.
     std::uint64_t Version() const noexcept { return version_; }
 
     // Applies the edit and records it. A null edit does nothing.
@@ -36,18 +38,19 @@ public:
     // folder it lives in, so this is not an undo step.
     void SetProjectName(std::string name) {
         project_.name = std::move(name);
-        ++version_;
+        version_ = NextVersion();
     }
 
     // Stops the next Do from merging into the current last step.
     void BreakMerge() noexcept { mergeOpen_ = false; }
 
 private:
+    static std::uint64_t NextVersion() noexcept;
     Project project_;
     std::vector<std::unique_ptr<Edit>> done_;
     std::vector<std::unique_ptr<Edit>> undone_;
     std::size_t maxSteps_;
-    std::uint64_t version_ = 0;
+    std::uint64_t version_ = NextVersion();
     bool mergeOpen_ = false;
 };
 

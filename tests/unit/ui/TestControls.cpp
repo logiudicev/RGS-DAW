@@ -139,6 +139,19 @@ TEST_CASE("the wheel goes to the widget under the mouse") {
     CHECK(ev.size() == 1);
 }
 
+TEST_CASE("right click goes to the widget under the mouse, not during a left press") {
+    const HitMap h = TwoButtons();
+    Pointer ptr;
+    std::vector<PointerEvent> ev;
+    ptr.RightClick({70, 15}, h, ev);
+    REQUIRE(ev.size() == 1);
+    CHECK(ev[0].kind == PointerEventKind::RightClick);
+    CHECK(ev[0].id == kB);
+    ptr.Down({20, 15}, 0, h, ev);
+    ptr.RightClick({70, 15}, h, ev);
+    CHECK(ev.size() == 1);
+}
+
 TEST_CASE("knob drag: up raises, down lowers, clamped, fine mode is ten times slower") {
     CHECK(KnobDragValue(0.5f, -100.0f, 200.0f) == doctest::Approx(1.0f));
     CHECK(KnobDragValue(0.5f, 50.0f, 200.0f) == doctest::Approx(0.25f));

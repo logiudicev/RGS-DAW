@@ -279,6 +279,22 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
         position_.store(position + frames, std::memory_order_relaxed);
     }
 
+    // Master volume, ramped across the block.
+    if (current_ != nullptr && frames > 0) {
+        const float target = current_->masterGain;
+        const float start = appliedMasterGain_ < 0.0f ? target : appliedMasterGain_;
+        if (start != 1.0f || target != 1.0f) {
+            const float step = (target - start) / static_cast<float>(frames);
+            float g = start;
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                g += step;
+                left[i] *= g;
+                right[i] *= g;
+            }
+        }
+        appliedMasterGain_ = target;
+    }
+
     float peakL = 0.0f;
     float peakR = 0.0f;
     for (std::uint32_t i = 0; i < frames; ++i) {

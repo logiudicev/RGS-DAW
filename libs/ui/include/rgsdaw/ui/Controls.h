@@ -50,7 +50,7 @@ private:
 
 enum class ControlState : std::uint8_t { Normal, Hover, Pressed };
 
-enum class PointerEventKind : std::uint8_t { Click, DoubleClick, DragStart, Drag, DragEnd, Wheel };
+enum class PointerEventKind : std::uint8_t { Click, DoubleClick, DragStart, Drag, DragEnd, Wheel, RightClick };
 
 struct PointerEvent {
     PointerEventKind kind = PointerEventKind::Click;
@@ -75,6 +75,9 @@ public:
     bool Down(Point p, std::uint64_t timeMs, const HitMap& hits, std::vector<PointerEvent>& out, std::uint8_t mods = 0);
     bool Up(Point p, const HitMap& hits, std::vector<PointerEvent>& out, std::uint8_t mods = 0);
     void Wheel(Point p, float steps, const HitMap& hits, std::vector<PointerEvent>& out, std::uint8_t mods = 0);
+    // A right-button press: goes straight to the widget under the mouse (FL
+    // Studio deletes with it). Ignored while the left button is held.
+    void RightClick(Point p, const HitMap& hits, std::vector<PointerEvent>& out, std::uint8_t mods = 0);
     // The mouse left the window.
     bool Leave();
 

@@ -1,0 +1,758 @@
+// The main window: toolbar, browser, the panel stack and the status bar.
+// The panels themselves are drawn in ChannelRack.cpp, Playlist.cpp,
+// PianoRoll.cpp and Mixer.cpp.
+
+#include "DawApp.h"
+#include "DrawUtil.h"
+#include "Theme.h"
+#include "WidgetIds.h"
+
+#include "rgsdaw/model/Edits.h"
+#include "rgsdaw/model/ProjectFile.h"
+#include "rgsdaw/model/Timing.h"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+
+namespace rgsdaw::app {
+
+namespace {
+
+std::size_t PanelIndex(model::View v) {
+    switch (v) {
+    case model::View::ChannelRack: return static_cast<std::size_t>(PanelId::ChannelRack);
+    case model::View::PianoRoll: return static_cast<std::size_t>(PanelId::PianoRoll);
+    case model::View::Playlist: return static_cast<std::size_t>(PanelId::Playlist);
+    case model::View::Mixer: return static_cast<std::size_t>(PanelId::Mixer);
+    case model::View::Browser: break;
+    }
+    return 0;
+}
+
+model::View ViewOf(PanelId id) {
+    switch (id) {
+    case PanelId::ChannelRack: return model::View::ChannelRack;
+    case PanelId::PianoRoll: return model::View::PianoRoll;
+    case PanelId::Playlist: return model::View::Playlist;
+    case PanelId::Mixer: return model::View::Mixer;
+    }
+    return model::View::Playlist;
+}
+
+const char* PanelTitle(PanelId id) {
+    switch (id) {
+    case PanelId::ChannelRack: return "Channel Rack";
+    case PanelId::PianoRoll: return "Piano Roll";
+    case PanelId::Playlist: return "Playlist";
+    case PanelId::Mixer: return "Mixer";
+    }
+    return "";
+}
+
+const char* ViewKey(model::View v) {
+    switch (v) {
+    case model::View::Browser: return "Alt+F8";
+    case model::View::ChannelRack: return "F6";
+    case model::View::PianoRoll: return "F7";
+    case model::View::Playlist: return "F5";
+    case model::View::Mixer: return "F9";
+    }
+    return "";
+}
+
+} // namespace
+
+// --- Layout and view state -------------------------------------------------------
+
+const MainLayout& DawApp::CurrentLayout() {
+    layoutInput_.width = static_cast<float>(pixelWidth_);
+    layoutInput_.height = static_cast<float>(pixelHeight_);
+    layoutInput_.scale = scale_;
+    layoutInput_.channels = undo_.Document().tracks.size() + 1; // + the add-channel row
+    layout_ = ComputeMainLayout(layoutInput_);
+    return layout_;
+}
+
+void DawApp::ToggleView(model::View view) {
+    if (view == model::View::Browser) {
+        layoutInput_.browser = !layoutInput_.browser;
+    } else {
+        auto& open = layoutInput_.panels[PanelIndex(view)];
+        open = !open;
+    }
+    DamageAll();
+}
+
+void DawApp::ToggleSongMode() {
+    songMode_ = !songMode_;
+    pluginNote_ = songMode_ ? "Song mode: the Playlist plays" : "Pattern mode: the selected pattern loops";
+    DamageAll();
+}
+
+double DawApp::PlayheadBeats() const {
+    const double rate = device_ ? device_->SampleRate() : 48000.0;
+    return model::FramesToBeats(engine_.PositionFrames(), undo_.Document().tempo, rate);
+}
+
+void DawApp::UpdateCpu(double now) {
+    // Process CPU time over wall time, sampled at most once a second.
+    const double proc = static_cast<double>(std::clock()) / CLOCKS_PER_SEC;
+    if (cpuLastWall_ > 0.0 && now - cpuLastWall_ >= 1.0) {
+        const double before = cpuPercent_;
+        cpuPercent_ = std::clamp((proc - cpuLastProc_) / (now - cpuLastWall_) * 100.0, 0.0, 999.0);
+        if (std::lround(before) != std::lround(cpuPercent_)) damage_.Add(CurrentLayout().tools.cpu);
+    }
+    if (cpuLastWall_ <= 0.0 || now - cpuLastWall_ >= 1.0) {
+        cpuLastWall_ = now;
+        cpuLastProc_ = proc;
+    }
+}
+
+const std::vector<std::pair<float, float>>& DawApp::WaveformFor(const std::string& takeFile) {
+    if (auto it = waveforms_.find(takeFile); it != waveforms_.end()) return it->second;
+    std::vector<std::pair<float, float>> peaks;
+    if (auto clip = TakeClip(takeFile)) {
+        // 2048 buckets cover any take; drawing picks the buckets under each pixel.
+        const std::size_t frames = clip->Frames();
+        const std::size_t buckets = std::min<std::size_t>(2048, std::max<std::size_t>(frames, 1));
+        peaks.resize(buckets, {0.0f, 0.0f});
+        for (std::size_t b = 0; b < buckets; ++b) {
+            const std::size_t a = b * frames / buckets;
+            const std::size_t e = std::max(a + 1, (b + 1) * frames / buckets);
+            float lo = 0.0f;
+            float hi = 0.0f;
+            for (std::size_t i = a; i < e && i < frames; ++i) {
+                const float v = clip->IsMono() ? clip->left[i] : 0.5f * (clip->left[i] + clip->right[i]);
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+            peaks[b] = {lo, hi};
+        }
+    }
+    return waveforms_[takeFile] = std::move(peaks);
+}
+
+// --- Frame ----------------------------------------------------------------------
+
+void DawApp::DrawFrame() {
+    const float s = scale_;
+    const ui::Point white = text_.Atlas().WhiteUv();
+    regular_->SetPixelSize(theme::kFontSize * s);
+    bold_->SetPixelSize(theme::kTitleFontSize * s);
+    small_->SetPixelSize(theme::kSmallFontSize * s);
+    smallBold_->SetPixelSize(theme::kSmallFontSize * s);
+    time_->SetPixelSize(theme::kTimeFontSize * s);
+    const float pad = std::round(theme::kPadding * s);
+
+    list_.Clear();
+    hits_.Clear();
+    handlers_.clear();
+    stepTargets_.clear();
+    ui::Painter p(list_, sprites_, white);
+    const MainLayout& l = CurrentLayout();
+    p.Fill({0, 0, static_cast<float>(pixelWidth_), static_cast<float>(pixelHeight_)}, theme::kGap);
+
+    DrawToolbar(p, l);
+
+    if (layoutInput_.browser) {
+        DrawBrowser(p, l.browser);
+        const ui::WidgetId sid = ui::MakeWidgetId(kWBrowserSplitter);
+        Interact(sid, l.browserSplitter, [this](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::DragStart) dragStartValue_ = layoutInput_.browserWidth;
+            if (e.kind == ui::PointerEventKind::Drag) {
+                layoutInput_.browserWidth = std::max(kMinBrowserWidth, dragStartValue_ + e.dx / scale_);
+            }
+        });
+        if (pointer_.StateOf(sid) != ui::ControlState::Normal) p.Fill(l.browserSplitter, theme::kSplitterHover);
+    }
+
+    for (const PanelRect& panel : l.panels) {
+        DrawPanelChrome(p, panel);
+        SetClip(panel.body);
+        switch (panel.id) {
+        case PanelId::ChannelRack: DrawChannelRack(p, panel.body); break;
+        case PanelId::PianoRoll: DrawPianoRoll(p, panel.body); break;
+        case PanelId::Playlist: DrawPlaylist(p, panel.body); break;
+        case PanelId::Mixer: DrawMixer(p, panel.body); break;
+        }
+        ClearClip();
+    }
+    for (const auto& [id, r] : l.splitters) {
+        const PanelId above = id;
+        const ui::WidgetId sid = ui::MakeWidgetId(kWPanelSplitter, static_cast<std::uint32_t>(above));
+        const PanelRect* panel = l.Find(above);
+        const float startH = panel ? panel->frame.h : 0.0f;
+        // Dragging a splitter resizes the panel above it, unless that is the
+        // Playlist (which flexes): then it resizes the panel below.
+        PanelId target = above;
+        float sign = 1.0f;
+        if (above == PanelId::Playlist) {
+            for (std::size_t i = 0; i + 1 < l.panels.size(); ++i) {
+                if (l.panels[i].id == above) {
+                    target = l.panels[i + 1].id;
+                    sign = -1.0f;
+                }
+            }
+        }
+        const PanelRect* tp = l.Find(target);
+        const float targetStart = tp ? tp->frame.h : startH;
+        Interact(sid, r.Inset(-std::round(2 * s)), [this, target, sign, targetStart](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::DragStart) dragStartValue_ = targetStart / scale_;
+            if (e.kind == ui::PointerEventKind::Drag) {
+                layoutInput_.panelHeights[static_cast<std::size_t>(target)] =
+                    std::max(kPanelHeaderHeight + kMinPanelBody, dragStartValue_ + sign * e.dy / scale_);
+            }
+            if (e.kind == ui::PointerEventKind::DoubleClick && target == PanelId::ChannelRack) {
+                layoutInput_.panelHeights[static_cast<std::size_t>(target)] = 0; // fit the channels
+            }
+        });
+        if (pointer_.StateOf(sid) != ui::ControlState::Normal) p.Fill(r, theme::kSplitterHover);
+    }
+    if (l.panels.empty()) {
+        p.Fill(l.workspace, theme::kPanelBody);
+        const char* msg = "All panels are closed";
+        const float mw = bold_->Measure(msg);
+        bold_->Draw(list_, {std::round(l.workspace.x + (l.workspace.w - mw) * 0.5f), std::round(l.workspace.y + l.workspace.h * 0.4f)},
+                    msg, theme::kTextDim);
+        const std::string hint = "F5 Playlist   F6 Channel Rack   F7 Piano Roll   F9 Mixer";
+        const float hw = small_->Measure(hint);
+        small_->Draw(list_, {std::round(l.workspace.x + (l.workspace.w - hw) * 0.5f),
+                             std::round(l.workspace.y + l.workspace.h * 0.4f + bold_->LineHeight() + 10 * s)},
+                     hint, theme::kTextFaint);
+    }
+
+    DrawStatusBar(p, l.status);
+
+    FlushTooltip(p);
+    if (picker_.IsOpen()) {
+        DrawPicker(s, pad);
+        FlushTooltip(p);
+    }
+
+    if (renderer_->Render(list_, text_.Atlas(), damage_.Rects(), pixelWidth_, pixelHeight_)) {
+        ++framesDrawn_;
+    }
+    damage_.Clear();
+}
+
+// --- Toolbar --------------------------------------------------------------------
+
+void DawApp::DrawPanelIcon(ui::Painter& p, model::View view, const ui::Rect& r, ui::Color c) {
+    const float s = scale_;
+    const float lw = std::max(1.0f, std::round(1.5f * s));
+    const float x = r.x, y = r.y, w = r.w, h = r.h;
+    switch (view) {
+    case model::View::Browser: // a list
+        for (int i = 0; i < 3; ++i) {
+            const float yy = std::round(y + h * (0.28f + 0.22f * static_cast<float>(i)));
+            p.Circle({x + w * 0.22f, yy}, 1.4f * s, c);
+            p.Line({x + w * 0.36f, yy}, {x + w * 0.82f, yy}, lw, c);
+        }
+        break;
+    case model::View::ChannelRack: // rows of steps
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 4; ++col) {
+                const bool on = (row + col) % 3 == 0;
+                const ui::Rect cell{std::round(x + w * (0.16f + 0.18f * static_cast<float>(col))),
+                                    std::round(y + h * (0.22f + 0.2f * static_cast<float>(row))), std::round(w * 0.13f),
+                                    std::round(h * 0.14f)};
+                p.FillRound(cell, s, on ? c : theme::WithAlpha(c, 70));
+            }
+        }
+        break;
+    case model::View::PianoRoll: // notes on a grid
+        p.FillRound({x + w * 0.16f, y + h * 0.26f, w * 0.3f, h * 0.12f}, s, c);
+        p.FillRound({x + w * 0.4f, y + h * 0.46f, w * 0.26f, h * 0.12f}, s, c);
+        p.FillRound({x + w * 0.58f, y + h * 0.66f, w * 0.28f, h * 0.12f}, s, c);
+        break;
+    case model::View::Playlist: // clips on lanes
+        p.FillRound({x + w * 0.14f, y + h * 0.24f, w * 0.42f, h * 0.18f}, 1.5f * s, c);
+        p.FillRound({x + w * 0.44f, y + h * 0.56f, w * 0.42f, h * 0.18f}, 1.5f * s, theme::WithAlpha(c, 160));
+        break;
+    case model::View::Mixer: // three faders
+        for (int i = 0; i < 3; ++i) {
+            const float fx = std::round(x + w * (0.28f + 0.22f * static_cast<float>(i)));
+            p.Line({fx, y + h * 0.2f}, {fx, y + h * 0.8f}, lw, theme::WithAlpha(c, 120));
+            const float cap = y + h * (i == 1 ? 0.35f : (i == 0 ? 0.55f : 0.65f));
+            p.FillRound({fx - w * 0.08f, cap - h * 0.05f, w * 0.16f, h * 0.1f}, s, c);
+        }
+        break;
+    }
+}
+
+void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
+    const float s = scale_;
+    const float line = std::max(1.0f, std::round(s));
+    const ToolbarLayout& t = l.tools;
+    const model::Project& doc = undo_.Document();
+    const ui::ControlStyle st = Style();
+    p.Fill(l.toolbar, theme::kToolbar);
+
+    // Logo.
+    p.FillRound(t.logo, 7 * s, theme::kAccent);
+    const float rw = bold_->Measure("R");
+    bold_->Draw(list_, {std::round(t.logo.x + (t.logo.w - rw) * 0.5f), CentredY(t.logo, *bold_)}, "R", theme::kTextOnColor);
+    if (IsDirty()) p.Circle({t.logo.Right() - 1, t.logo.y + 1}, std::round(3.5f * s), theme::kText); // unsaved
+
+    // Pattern / song mode: a two-segment switch.
+    {
+        p.FillRound(t.mode, 8 * s, theme::kWell);
+        const ui::WidgetId id = ui::MakeWidgetId(kWMode);
+        Interact(id, t.mode, [this](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) RunControl("toolbar.mode_toggle");
+        });
+        const ui::ControlState cs = pointer_.StateOf(id);
+        const float half = std::round(t.mode.w * 0.5f);
+        const ui::Rect pat{t.mode.x + 3 * s, t.mode.y + 3 * s, half - 3 * s, t.mode.h - 6 * s};
+        const ui::Rect song{t.mode.x + half, t.mode.y + 3 * s, t.mode.w - half - 3 * s, t.mode.h - 6 * s};
+        const ui::Rect active = songMode_ ? song : pat;
+        p.FillRound(active, 6 * s, cs == ui::ControlState::Pressed ? theme::kFacePressed
+                                                                    : (cs == ui::ControlState::Hover ? theme::kFaceHover : theme::kFace));
+        auto label = [&](const ui::Rect& r, const char* text, bool on) {
+            const float w = smallBold_->Measure(text);
+            smallBold_->Draw(list_, {std::round(r.x + (r.w - w) * 0.5f), CentredY(r, *smallBold_)}, text,
+                             on ? theme::kText : theme::kTextFaint);
+        };
+        label(pat, "PAT", !songMode_);
+        label(song, "SONG", songMode_);
+        if (cs == ui::ControlState::Hover) DrawTooltip(p, t.mode, "Pattern or song mode (L)");
+    }
+
+    // Transport: stop, play, record, then the clock and the tempo.
+    {
+        const bool playing = engine_.IsPlaying();
+        const bool recordingNow = engine_.IsRecording();
+        p.FillRound(t.transport, 10 * s, theme::kWell);
+        const float inset = std::round(4 * s);
+        const float bw = std::round(34 * s);
+        const float bh = t.transport.h - 2 * inset;
+        const float icon = std::round(16 * s);
+        float bx = t.transport.x + inset;
+        auto button = [&](std::uint32_t kind, ui::Icon ic, bool active, ui::Color activeColor, ui::Color idleColor,
+                          std::function<void()> action, const char* tip) {
+            const ui::Rect b{bx, t.transport.y + inset, bw, bh};
+            const ui::WidgetId wid = ui::MakeWidgetId(kind);
+            Interact(wid, b, [action](const ui::PointerEvent& e) {
+                if (e.kind == ui::PointerEventKind::Click) action();
+            });
+            const ui::ControlState cs = pointer_.StateOf(wid);
+            if (active) {
+                p.FillRound(b, 7 * s, theme::WithAlpha(activeColor, cs == ui::ControlState::Pressed ? 70 : 44));
+            } else if (cs != ui::ControlState::Normal) {
+                p.FillRound(b, 7 * s, cs == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+            }
+            const float off = cs == ui::ControlState::Pressed ? std::round(s) : 0.0f;
+            p.DrawIcon(ic, {std::round(b.x + (b.w - icon) * 0.5f), std::round(b.y + (b.h - icon) * 0.5f + off), icon, icon},
+                       active ? activeColor : (cs == ui::ControlState::Hover ? theme::kText : idleColor));
+            if (cs == ui::ControlState::Hover) DrawTooltip(p, b, tip);
+            bx += bw;
+        };
+        button(kWStop, ui::Icon::Stop, !playing, theme::kText, theme::kTextDim,
+               [this] { if (engine_.IsPlaying()) RunControl("transport.play_button"); }, "Stop (Space)");
+        button(kWPlay, ui::Icon::Play, playing && !recordingNow, theme::kGood, theme::kTextDim,
+               [this] { if (!engine_.IsPlaying()) RunControl("transport.play_button"); }, "Play (Space)");
+        button(kWRecord, ui::Icon::Record, recordingNow, theme::kDanger,
+               CanRecord() ? theme::WithAlpha(theme::kDanger, 220) : theme::kTextFaint,
+               [this] { RunControl("transport.record_button"); }, "Record armed channels (Ctrl+R)");
+
+        // Clock.
+        const double rate = device_ ? device_->SampleRate() : 48000.0;
+        const std::uint64_t frames = engine_.PositionFrames();
+        const double seconds = static_cast<double>(frames) / rate;
+        std::string clock;
+        if (clockShowsBars_) {
+            clock = model::FormatBarsBeatsTicks(model::ToBarsBeatsTicks(model::FramesToBeats(frames, doc.tempo, rate), doc.timeSignature));
+        } else {
+            clock = model::FormatMinutesSeconds(seconds);
+            clock.pop_back(); // centiseconds are enough on screen
+        }
+        const ui::WidgetId clockId = ui::MakeWidgetId(kWClock);
+        Interact(clockId, t.clock, [this](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) clockShowsBars_ = !clockShowsBars_;
+        });
+        const ui::ControlState clockState = pointer_.StateOf(clockId);
+        if (clockState != ui::ControlState::Normal) {
+            p.FillRound(t.clock.Inset(std::round(4 * s)), 6 * s,
+                        clockState == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+            DrawTooltip(p, t.clock, clockShowsBars_ ? "Bars:beats:ticks - click for min:sec" : "Min:sec - click for bars:beats:ticks");
+        }
+        const float cw = time_->Measure(clock);
+        time_->Draw(list_, {std::round(t.clock.x + (t.clock.w - cw) * 0.5f), CentredY(t.clock, *time_)}, clock,
+                    recordingNow ? theme::kDanger : (playing ? theme::kText : theme::kTextDim));
+        shownClockTenths_ = static_cast<std::uint64_t>(seconds * 30.0);
+
+        // Tempo: drag up or down (Shift for 0.1 BPM), wheel nudges, double-click resets.
+        const ui::WidgetId tempoId = ui::MakeWidgetId(kWTempo);
+        Interact(tempoId, t.tempo, [this](const ui::PointerEvent& e) {
+            switch (e.kind) {
+            case ui::PointerEventKind::DragStart: dragStartValue_ = static_cast<float>(undo_.Document().tempo); break;
+            case ui::PointerEventKind::Drag: {
+                const double step = (e.mods & model::kModShift) ? 0.1 : 1.0;
+                const double bpm = static_cast<double>(dragStartValue_) - static_cast<double>(e.dy) / (4.0 * static_cast<double>(scale_)) * step;
+                controller_.SetTempo(std::round(bpm / step) * step);
+                break;
+            }
+            case ui::PointerEventKind::Wheel: RunControl(e.wheel > 0 ? "song.tempo_wheel_up" : "song.tempo_wheel_down"); break;
+            case ui::PointerEventKind::DoubleClick: controller_.Commands().Run("song.tempo_reset"); break;
+            default: break;
+            }
+        });
+        const ui::ControlState tempoState = pointer_.StateOf(tempoId);
+        p.FillRound(t.tempo, 6 * s,
+                    tempoState == ui::ControlState::Pressed ? theme::kWellPressed
+                                                            : (tempoState == ui::ControlState::Hover ? theme::kCardHover : theme::kPanelBody));
+        char bpm[32];
+        if (std::fabs(doc.tempo - std::round(doc.tempo)) < 0.001) std::snprintf(bpm, sizeof(bpm), "%.0f", doc.tempo);
+        else std::snprintf(bpm, sizeof(bpm), "%.1f", doc.tempo);
+        const std::string sig = std::to_string(doc.timeSignature.beatsPerBar) + "/" + std::to_string(doc.timeSignature.beatUnit);
+        const float bpmW = bold_->Measure(bpm);
+        const float unitW = small_->Measure("BPM");
+        const float tx = std::round(t.tempo.x + (t.tempo.w - (bpmW + 4 * s + unitW)) * 0.5f);
+        const float rowY = std::round(t.tempo.y + (t.tempo.h - bold_->LineHeight() - small_->LineHeight() * 0.8f) * 0.5f);
+        bold_->Draw(list_, {tx, rowY}, bpm, theme::kText);
+        small_->Draw(list_, {tx + bpmW + std::round(4 * s), rowY + std::round(2 * s)}, "BPM", theme::kTextDim);
+        const float sw = small_->Measure(sig);
+        small_->Draw(list_, {std::round(t.tempo.x + (t.tempo.w - sw) * 0.5f), rowY + bold_->LineHeight() - std::round(3 * s)},
+                     sig, theme::kTextFaint);
+        if (tempoState == ui::ControlState::Hover) DrawTooltip(p, t.tempo, "Tempo: drag, wheel or Alt+Up/Down; double-click for 120");
+    }
+
+    // Pattern selector: arrows, colour, name (click for the list), new.
+    if (!t.pattern.Empty()) {
+        const model::Pattern* pat = doc.FindPattern(controller_.SelectedPattern());
+        p.FillRound(t.pattern, 8 * s, theme::kWell);
+        const float arrowW = std::round(22 * s);
+        const ui::Rect prev{t.pattern.x, t.pattern.y, arrowW, t.pattern.h};
+        const ui::Rect next{t.pattern.Right() - arrowW * 2, t.pattern.y, arrowW, t.pattern.h};
+        const ui::Rect add{t.pattern.Right() - arrowW, t.pattern.y, arrowW, t.pattern.h};
+        const ui::Rect name{prev.Right(), t.pattern.y, next.x - prev.Right(), t.pattern.h};
+        auto arrow = [&](std::uint32_t kind, const ui::Rect& r, std::string_view control, int dir, const char* tip) {
+            const ui::WidgetId id = ui::MakeWidgetId(kind);
+            Interact(id, r, [this, control](const ui::PointerEvent& e) {
+                if (e.kind == ui::PointerEventKind::Click) RunControl(control);
+            });
+            const ui::ControlState cs = pointer_.StateOf(id);
+            if (cs != ui::ControlState::Normal) p.FillRound(r.Inset(3 * s), 5 * s, cs == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+            const ui::Color c = cs == ui::ControlState::Normal ? theme::kTextDim : theme::kText;
+            const float cx = r.x + r.w * 0.5f;
+            const float cy = r.y + r.h * 0.5f;
+            const float a = 4 * s;
+            const float lw = std::max(1.5f, 1.6f * s);
+            if (dir == 0) { // plus
+                p.Line({cx - a, cy}, {cx + a, cy}, lw, c);
+                p.Line({cx, cy - a}, {cx, cy + a}, lw, c);
+            } else {
+                const float d = static_cast<float>(dir) * a * 0.6f;
+                p.Line({cx - d, cy - a}, {cx + d, cy}, lw, c);
+                p.Line({cx + d, cy}, {cx - d, cy + a}, lw, c);
+            }
+            if (cs == ui::ControlState::Hover) DrawTooltip(p, r, tip);
+        };
+        arrow(kWPatternPrev, prev, "toolbar.pattern_previous", -1, "Previous pattern (Page Up)");
+        arrow(kWPatternNext, next, "toolbar.pattern_next", 1, "Next pattern (Page Down)");
+        arrow(kWPatternNew, add, "toolbar.pattern_new", 0, "New pattern (F4)");
+        const ui::WidgetId nid = ui::MakeWidgetId(kWPatternName);
+        Interact(nid, name, [this](const ui::PointerEvent& e) {
+            if (e.kind != ui::PointerEventKind::Click) return;
+            std::vector<PickerItem> items;
+            for (const model::Pattern& pp : undo_.Document().patterns) {
+                const std::uint32_t pid = pp.id;
+                items.push_back({pp.name, pp.id == controller_.SelectedPattern() ? "current" : "",
+                                 [this, pid] { controller_.SelectPattern(pid); }});
+            }
+            items.push_back({"New pattern", "F4", [this] { RunControl("toolbar.pattern_new"); }});
+            picker_.Open("Choose a pattern", std::move(items));
+            SDL_StartTextInput(window_);
+        });
+        const ui::ControlState ns = pointer_.StateOf(nid);
+        if (ns != ui::ControlState::Normal) p.FillRound(name.Inset(3 * s), 5 * s, ns == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+        if (pat != nullptr) {
+            const ui::Color pc = theme::PaletteColor(pat->color);
+            p.FillRound({name.x + 4 * s, std::round(name.y + (name.h - 14 * s) * 0.5f), std::round(4 * s), std::round(14 * s)}, 2 * s, pc);
+            regular_->Draw(list_, {name.x + std::round(14 * s), CentredY(name, *regular_)},
+                           FitText(*regular_, pat->name, name.w - 18 * s), theme::kText);
+        }
+    }
+
+    // Panel buttons, lit when the panel is open.
+    {
+        const model::View views[5] = {model::View::Browser, model::View::ChannelRack, model::View::PianoRoll,
+                                      model::View::Playlist, model::View::Mixer};
+        const char* controls[5] = {"toolbar.browser_button", "toolbar.channel_rack_button", "toolbar.piano_roll_button",
+                                   "toolbar.playlist_button", "toolbar.mixer_button"};
+        const char* names[5] = {"Browser", "Channel Rack", "Piano Roll", "Playlist", "Mixer"};
+        for (std::size_t i = 0; i < 5; ++i) {
+            const ui::Rect& r = t.panelButtons[i];
+            if (r.Empty()) continue;
+            const bool open = i == 0 ? layoutInput_.browser : layoutInput_.panels[PanelIndex(views[i])];
+            const ui::WidgetId id = ui::MakeWidgetId(kWPanelButton, static_cast<std::uint32_t>(i));
+            const std::string_view control = controls[i];
+            Interact(id, r, [this, control](const ui::PointerEvent& e) {
+                if (e.kind == ui::PointerEventKind::Click) RunControl(control);
+            });
+            const ui::ControlState cs = pointer_.StateOf(id);
+            ui::Color back = open ? theme::kFace : theme::kWell;
+            if (cs == ui::ControlState::Hover) back = open ? theme::kFaceHover : theme::kCardHover;
+            if (cs == ui::ControlState::Pressed) back = theme::kWellPressed;
+            p.FillRound(r, 6 * s, back);
+            const float icon = std::min(r.w, r.h) - std::round(10 * s);
+            DrawPanelIcon(p, views[i], {std::round(r.x + (r.w - icon) * 0.5f), std::round(r.y + (r.h - icon) * 0.5f), icon, icon},
+                          open ? theme::kText : theme::kTextFaint);
+            if (cs == ui::ControlState::Hover) DrawTooltip(p, r, std::string(names[i]) + " (" + ViewKey(views[i]) + ")");
+        }
+    }
+
+    // CPU.
+    if (!t.cpu.Empty()) {
+        char cpu[32];
+        std::snprintf(cpu, sizeof(cpu), "%.0f%%", cpuPercent_);
+        smallBold_->Draw(list_, {t.cpu.x, std::round(t.cpu.y + 4 * s)}, "CPU", theme::kTextFaint);
+        small_->Draw(list_, {t.cpu.x + smallBold_->Measure("CPU") + std::round(6 * s), std::round(t.cpu.y + 4 * s)}, cpu,
+                     theme::kTextDim);
+        const ui::Rect bar{t.cpu.x, std::round(t.cpu.Bottom() - 12 * s), t.cpu.w, std::round(4 * s)};
+        p.FillRound(bar, 2 * s, theme::kWell);
+        const float frac = static_cast<float>(std::clamp(cpuPercent_ / 100.0, 0.0, 1.0));
+        p.FillRound({bar.x, bar.y, std::max(bar.h, bar.w * frac), bar.h}, 2 * s,
+                    cpuPercent_ > 80 ? theme::kDanger : (cpuPercent_ > 50 ? theme::kWarning : theme::kGood));
+    }
+
+    // Master meter with its label.
+    if (!t.meterLabel.Empty()) {
+        const float lw2 = smallBold_->Measure("MASTER");
+        smallBold_->Draw(list_, {std::round(t.meterLabel.Right() - lw2), CentredY(t.meterLabel, *smallBold_)}, "MASTER",
+                         theme::kTextDim);
+    }
+    if (!t.meter.Empty()) {
+        const float barH = std::floor((t.meter.h - line) * 0.5f);
+        ui::DrawMeter(p, {t.meter.x, t.meter.y, t.meter.w, barH}, meterLeft_, masterPeakL_.Value(), st, false);
+        ui::DrawMeter(p, {t.meter.x, t.meter.y + barH + line, t.meter.w, barH}, meterRight_, masterPeakR_.Value(), st, false);
+    }
+}
+
+// --- Panel chrome -----------------------------------------------------------------
+
+void DawApp::DrawPanelChrome(ui::Painter& p, const PanelRect& panel) {
+    const float s = scale_;
+    p.Fill(panel.frame, theme::kPanelBody);
+    p.Fill(panel.header, theme::kPanelHeader);
+    float x = panel.header.x + std::round(10 * s);
+    const float icon = std::round(16 * s);
+    const model::View view = ViewOf(panel.id);
+    DrawPanelIcon(p, view, {x, std::round(panel.header.y + (panel.header.h - icon) * 0.5f), icon, icon}, theme::kTextDim);
+    x += icon + std::round(8 * s);
+    x += smallBold_->Draw(list_, {x, CentredY(panel.header, *smallBold_)}, PanelTitle(panel.id), theme::kText) + std::round(10 * s);
+    // What the panel is showing.
+    const model::Project& doc = undo_.Document();
+    std::string info;
+    if (panel.id == PanelId::ChannelRack || panel.id == PanelId::PianoRoll) {
+        if (const model::Pattern* pat = doc.FindPattern(controller_.SelectedPattern())) info = pat->name;
+        if (panel.id == PanelId::PianoRoll) {
+            if (const auto sel = controller_.SelectedTrack()) {
+                if (const model::Track* tr = doc.FindTrack(*sel)) info += "  -  " + tr->name;
+            }
+        }
+    } else if (panel.id == PanelId::Playlist) {
+        info = songMode_ ? "Song" : "Arrangement";
+    }
+    small_->Draw(list_, {x, CentredY(panel.header, *small_)}, FitText(*small_, info, panel.header.w * 0.4f), theme::kTextDim);
+
+    // Close button (toggles the panel, same as its key).
+    const float cb = panel.header.h - std::round(8 * s);
+    const ui::Rect close{panel.header.Right() - cb - std::round(6 * s), panel.header.y + std::round(4 * s), cb, cb};
+    const ui::WidgetId id = ui::MakeWidgetId(kWPanelClose, static_cast<std::uint32_t>(panel.id));
+    Interact(id, close, [this, view](const ui::PointerEvent& e) {
+        if (e.kind == ui::PointerEventKind::Click) ToggleView(view);
+    });
+    const ui::ControlState cs = pointer_.StateOf(id);
+    if (cs != ui::ControlState::Normal) p.FillRound(close, 5 * s, cs == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+    const float a = std::round(4 * s);
+    const ui::Point c{close.x + close.w * 0.5f, close.y + close.h * 0.5f};
+    const ui::Color xc = cs == ui::ControlState::Normal ? theme::kTextFaint : theme::kText;
+    p.Line({c.x - a, c.y - a}, {c.x + a, c.y + a}, std::max(1.5f, 1.5f * s), xc);
+    p.Line({c.x - a, c.y + a}, {c.x + a, c.y - a}, std::max(1.5f, 1.5f * s), xc);
+    if (cs == ui::ControlState::Hover) DrawTooltip(p, close, std::string("Close (") + ViewKey(view) + ")");
+}
+
+// --- Browser ----------------------------------------------------------------------
+
+void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
+    const float s = scale_;
+    p.Fill(r, theme::kBrowser);
+    const float rowH = std::round(theme::kBrowserRowHeight * s);
+    const float pad = std::round(10 * s);
+    SetClip(r);
+    Interact(ui::MakeWidgetId(kWBrowserBack), r, [this](const ui::PointerEvent& e) {
+        if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::kBrowserRowHeight * scale_);
+    });
+
+    // Gather the three sections.
+    struct Item {
+        std::string title, hint;
+        ui::Color dot;
+        std::function<void()> open;
+        std::string tip;
+    };
+    std::vector<Item> sections[3];
+    if (projectListStale_) {
+        projectList_ = model::ListProjects(model::DefaultProjectsRoot()); // disk: only when something changed
+        projectListStale_ = false;
+    }
+    for (const auto& folder : projectList_) {
+        const std::string name = folder.filename().string();
+        const bool current = folder == projectDir_;
+        sections[0].push_back({name, current ? "open" : "", current ? theme::kAccent : theme::kTextFaint,
+                               [this, folder] {
+                                   if (folder == projectDir_) return;
+                                   if (ConfirmDiscard("browser.open:" + folder.string(), "open another project")) LoadFrom(folder);
+                               },
+                               current ? "The open project" : "Open " + name});
+    }
+    for (const model::Track& t : undo_.Document().tracks) {
+        if (!t.take) continue;
+        const std::uint32_t id = t.id;
+        const std::string file = std::filesystem::path(*t.take).filename().string();
+        sections[1].push_back({file, t.name, theme::PaletteColor(t.color), [this, id] { controller_.Select(id); },
+                               "Take of " + t.name + " - click to select the channel"});
+    }
+#if RGSDAW_HAVE_PLUGINS
+    {
+        std::lock_guard lock(scanMutex_);
+        for (const plugins::PluginInfo& pi : scanResult_.plugins) {
+            model::PluginRef ref{pi.path, pi.id, pi.name};
+            sections[2].push_back({pi.name, plugins::FormatOf(pi.path), theme::kTextFaint,
+                                   [this, ref] {
+                                       if (!controller_.SelectedTrack()) return;
+                                       controller_.SetPluginForSelected(ref);
+                                   },
+                                   "Add " + pi.name + " to the selected channel"});
+        }
+    }
+#endif
+    const char* titles[3] = {"Projects", "Takes", "Plugins"};
+
+    // Content height, then clamp the scroll.
+    float content = 0;
+    for (std::size_t i = 0; i < 3; ++i) {
+        content += rowH;
+        if (browserOpen_[i]) content += rowH * static_cast<float>(std::max<std::size_t>(sections[i].size(), 1));
+    }
+    browserScroll_ = ui::ClampScroll(browserScroll_, content + pad, r.h);
+    float y = r.y + std::round(4 * s) - browserScroll_;
+    for (std::size_t i = 0; i < 3; ++i) {
+        // Section header with a chevron and a count.
+        const ui::Rect head{r.x, y, r.w, rowH};
+        const ui::WidgetId hid = ui::MakeWidgetId(kWBrowserSection, static_cast<std::uint32_t>(i));
+        Interact(hid, head, [this, i](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) {
+                browserOpen_[i] = !browserOpen_[i];
+                if (i == 0) projectListStale_ = true; // reopening refreshes the list
+            }
+            if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::kBrowserRowHeight * scale_);
+        });
+        const ui::ControlState hs = pointer_.StateOf(hid);
+        if (hs != ui::ControlState::Normal) p.Fill(head, hs == ui::ControlState::Pressed ? theme::kWellPressed : theme::kRowHover);
+        const float cx = head.x + pad + 4 * s;
+        const float cy = head.y + head.h * 0.5f;
+        const float a = 3.5f * s;
+        const float lw = std::max(1.5f, 1.5f * s);
+        if (browserOpen_[i]) {
+            p.Line({cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, lw, theme::kTextDim);
+            p.Line({cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}, lw, theme::kTextDim);
+        } else {
+            p.Line({cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, lw, theme::kTextDim);
+            p.Line({cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}, lw, theme::kTextDim);
+        }
+        const float tx = head.x + pad + 16 * s;
+        const float tw = smallBold_->Draw(list_, {tx, CentredY(head, *smallBold_)}, titles[i], theme::kText);
+        small_->Draw(list_, {tx + tw + 8 * s, CentredY(head, *small_)}, std::to_string(sections[i].size()), theme::kTextFaint);
+        y += rowH;
+        if (!browserOpen_[i]) continue;
+        if (sections[i].empty()) {
+            const char* empty = i == 0 ? "No saved projects yet" : (i == 1 ? "No takes in this project" : "Scanning or none found");
+            small_->Draw(list_, {tx, CentredY({r.x, y, r.w, rowH}, *small_)}, empty, theme::kTextFaint);
+            y += rowH;
+            continue;
+        }
+        for (std::size_t k = 0; k < sections[i].size(); ++k) {
+            const Item& it = sections[i][k];
+            const ui::Rect row{r.x, y, r.w, rowH};
+            y += rowH;
+            if (row.Bottom() < r.y || row.y > r.Bottom()) continue;
+            const ui::WidgetId iid = ui::MakeWidgetId(kWBrowserItem, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(k));
+            const auto open = it.open;
+            Interact(iid, row, [this, open](const ui::PointerEvent& e) {
+                if (e.kind == ui::PointerEventKind::Click && open) open();
+                if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::kBrowserRowHeight * scale_);
+            });
+            const ui::ControlState is = pointer_.StateOf(iid);
+            if (is != ui::ControlState::Normal) p.Fill(row, is == ui::ControlState::Pressed ? theme::kWellPressed : theme::kRowHover);
+            p.Circle({tx + 3 * s, row.y + row.h * 0.5f}, 3 * s, it.dot);
+            const float hintW = it.hint.empty() ? 0.0f : small_->Measure(it.hint);
+            const float room = row.w - (tx + 14 * s - row.x) - pad - (hintW > 0 ? hintW + 8 * s : 0);
+            regular_->Draw(list_, {tx + 14 * s, CentredY(row, *regular_)}, FitText(*regular_, it.title, room),
+                           is == ui::ControlState::Normal ? theme::kTextDim : theme::kText);
+            if (!it.hint.empty()) small_->Draw(list_, {row.Right() - pad - hintW, CentredY(row, *small_)}, it.hint, theme::kTextFaint);
+            if (is == ui::ControlState::Hover) DrawTooltip(p, row, it.tip);
+        }
+    }
+    ClearClip();
+}
+
+// --- Status bar -------------------------------------------------------------------
+
+void DawApp::DrawStatusBar(ui::Painter& p, const ui::Rect& r) {
+    const float s = scale_;
+    const float pad = std::round(theme::kPadding * s);
+    p.Fill(r, theme::kToolbar);
+    const float midY = r.y + r.h * 0.5f;
+    const float textY = CentredY(r, *small_);
+    std::string input = "No input";
+    if (device_) {
+        const std::string selected = device_->SelectedInputDevice();
+        input = "In: " + (selected.empty() ? std::string("none") : selected) + " (" + std::to_string(device_->InputChannels()) + ")";
+    }
+    const std::string sep = "   \xC2\xB7   "; // middle dot
+    const std::string right = input + sep + "GPU " + renderer_->DriverName();
+    float rx = r.Right() - pad - small_->Measure(right);
+    small_->Draw(list_, {rx, textY}, right, theme::kTextFaint);
+    rx -= small_->Measure(sep);
+    small_->Draw(list_, {rx, textY}, sep, theme::kTextFaint);
+    rx -= small_->Measure(audioStatus_);
+    const float dot = std::round(6 * s);
+    small_->Draw(list_, {rx, textY}, audioStatus_, audioRunning_ ? theme::kTextDim : theme::kWarning);
+    p.Circle({rx - dot - std::round(4 * s), midY}, dot * 0.5f, audioRunning_ ? theme::kGood : theme::kWarning);
+    const float rightEdge = rx - dot - std::round(20 * s);
+
+    float x = pad;
+    const ui::WidgetId pid = ui::MakeWidgetId(kWPalette);
+    const float capW = smallBold_->Measure("Ctrl K") + std::round(12 * s);
+    const ui::Rect paletteHit{x - 4 * s, r.y, capW + small_->Measure("Commands") + 16 * s, r.h};
+    Interact(pid, paletteHit, [this](const ui::PointerEvent& e) {
+        if (e.kind == ui::PointerEventKind::Click) RunControl("app.palette_button");
+    });
+    if (pointer_.StateOf(pid) != ui::ControlState::Normal) p.FillRound(paletteHit.Inset(3 * s), 4 * s, theme::kRowHover);
+    x += DrawKeycap(p, x, midY, "Ctrl K") + std::round(7 * s);
+    x += small_->Draw(list_, {x, textY}, "Commands", theme::kTextDim) + std::round(18 * s);
+    std::string note = undo_.CanUndo() ? undo_.UndoName() : "Nothing to undo";
+    if (!pluginNote_.empty()) note += sep + pluginNote_;
+    if (!settingsNote_.empty()) note += sep + settingsNote_;
+    if (undo_.CanUndo()) x += DrawKeycap(p, x, midY, "Ctrl Z") + std::round(7 * s);
+    small_->Draw(list_, {x, textY}, FitText(*small_, note, rightEdge - x), undo_.CanUndo() ? theme::kTextDim : theme::kTextFaint);
+}
+
+// --- Shared knob with a tooltip ----------------------------------------------------
+
+void DawApp::DrawLabelledKnob(ui::Painter& p, ui::WidgetId id, ui::Point centre, float radius, float value, bool bipolar,
+                              ui::Color color, const std::string& tip, std::function<void(const ui::PointerEvent&)> handler) {
+    const float s = scale_;
+    const ui::Rect hit{centre.x - radius - 3 * s, centre.y - radius - 3 * s, 2 * radius + 6 * s, 2 * radius + 6 * s};
+    Interact(id, hit, std::move(handler));
+    const ui::ControlState cs = pointer_.StateOf(id);
+    ui::DrawKnob(p, centre, radius, value, bipolar, color, cs, Style());
+    if (cs != ui::ControlState::Normal) DrawTooltip(p, hit, tip);
+}
+
+} // namespace rgsdaw::app

@@ -50,6 +50,11 @@ std::unique_ptr<Edit> MakeRenamePattern(const Project& project, std::uint32_t pa
 std::unique_ptr<Edit> MakeSetPatternLength(const Project& project, std::uint32_t patternId, std::uint32_t steps);
 std::unique_ptr<Edit> MakeToggleStep(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
                                      std::uint32_t step);
+// Sets one step on or off. Edits with the same non-empty paintKey merge, so a
+// drag that paints across steps is one undo step.
+std::unique_ptr<Edit> MakeSetStep(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                  std::uint32_t step, bool on, std::string paintKey = {});
+std::unique_ptr<Edit> MakeSetMasterGain(const Project& project, float gainDb);
 std::unique_ptr<Edit> MakeAddNote(const Project& project, std::uint32_t patternId, std::uint32_t trackId, Note note);
 std::unique_ptr<Edit> MakeRemoveNote(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
                                      std::size_t index);

@@ -185,6 +185,20 @@ int main() {
         Expect(Near(At(cp, kW, 44, 34), 255, 0, 0), "clip: drawing after ClearClip is not clipped");
     }
 
+    // Frame 6: two separate damaged areas: both are redrawn, the space between is not.
+    {
+        DisplayList black;
+        black.AddRect({0, 0, kW, kH}, {0, 0, 0, 255}, white);
+        renderer->Render(black, text.Atlas(), {0, 0, kW, kH}, kW, kH);
+        DisplayList blue;
+        blue.AddRect({0, 0, kW, kH}, {0, 0, 255, 255}, white);
+        Expect(renderer->Render(blue, text.Atlas(), std::vector<Rect>{{0, 0, 8, 8}, {50, 40, 8, 8}}, kW, kH), "multi-area frame renders");
+        auto mp = renderer->ReadCanvas();
+        Expect(Near(At(mp, kW, 2, 2), 0, 0, 255), "multi-area: the first area is redrawn");
+        Expect(Near(At(mp, kW, 54, 44), 0, 0, 255), "multi-area: the second area is redrawn");
+        Expect(Near(At(mp, kW, 30, 24), 0, 0, 0), "multi-area: between them is untouched");
+    }
+
     renderer.reset();
     SDL_Quit();
     std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILURES");

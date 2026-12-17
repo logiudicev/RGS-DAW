@@ -3,6 +3,8 @@
 // in physical pixels. Scale converts between them (2.0 on a 200% screen).
 
 #include <algorithm>
+#include <cstddef>
+#include <vector>
 #include <cstdint>
 
 namespace rgsdaw::ui {
@@ -61,16 +63,51 @@ struct Color {
 
 // Collects the areas that changed since the last frame. An empty tracker
 // means nothing is drawn at all, which keeps idle CPU and GPU near zero.
+// The areas that need redrawing this frame. Separate areas stay separate (a
+// clock at the top and a meter at the bottom don't repaint everything in
+// between); overlapping or touching areas merge. Past kMaxRects the areas
+// collapse into one bounding box.
 class DamageTracker {
 public:
-    void Add(const Rect& area) noexcept { bounds_ = Union(bounds_, area); }
-    void AddAll(float pixelWidth, float pixelHeight) noexcept { Add({0, 0, pixelWidth, pixelHeight}); }
-    bool Empty() const noexcept { return bounds_.Empty(); }
-    Rect Bounds() const noexcept { return bounds_; }
-    void Clear() noexcept { bounds_ = {}; }
+    static constexpr std::size_t kMaxRects = 8;
+
+    void Add(const Rect& area) {
+        if (area.Empty()) return;
+        Rect merged = area;
+        // Absorb every rect that overlaps or touches, repeating until none do.
+        bool again = true;
+        while (again) {
+            again = false;
+            for (std::size_t i = 0; i < rects_.size(); ++i) {
+                if (Touches(rects_[i], merged)) {
+                    merged = Union(merged, rects_[i]);
+                    rects_.erase(rects_.begin() + static_cast<std::ptrdiff_t>(i));
+                    again = true;
+                    break;
+                }
+            }
+        }
+        rects_.push_back(merged);
+        if (rects_.size() > kMaxRects) {
+            const Rect all = Bounds();
+            rects_.assign(1, all);
+        }
+    }
+    void AddAll(float pixelWidth, float pixelHeight) { Add({0, 0, pixelWidth, pixelHeight}); }
+    bool Empty() const noexcept { return rects_.empty(); }
+    Rect Bounds() const noexcept {
+        Rect b{};
+        for (const Rect& r : rects_) b = Union(b, r);
+        return b;
+    }
+    const std::vector<Rect>& Rects() const noexcept { return rects_; }
+    void Clear() noexcept { rects_.clear(); }
 
 private:
-    Rect bounds_{};
+    static bool Touches(const Rect& a, const Rect& b) noexcept {
+        return a.x <= b.Right() + 1 && b.x <= a.Right() + 1 && a.y <= b.Bottom() + 1 && b.y <= a.Bottom() + 1;
+    }
+    std::vector<Rect> rects_;
 };
 
 } // namespace rgsdaw::ui

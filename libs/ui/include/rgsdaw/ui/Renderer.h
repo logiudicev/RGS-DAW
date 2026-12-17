@@ -34,6 +34,8 @@ public:
     // a resize means the caller must pass full-window damage.
     // Returns false if the frame was skipped (e.g. minimised window).
     bool Render(const DisplayList& list, GlyphAtlas& atlas, const Rect& damage, int width, int height);
+    // The same, redrawing only inside each of several separate areas.
+    bool Render(const DisplayList& list, GlyphAtlas& atlas, const std::vector<Rect>& damage, int width, int height);
 
     // Offscreen mode only: RGBA8 pixels of the canvas after the last Render.
     std::vector<std::uint8_t> ReadCanvas();

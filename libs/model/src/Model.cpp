@@ -3,6 +3,7 @@
 #include "rgsdaw/model/UndoStack.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 
@@ -313,6 +314,11 @@ std::unique_ptr<Edit> MakeSetTake(const Project& project, std::uint32_t trackId,
 
 // --- UndoStack ---------------------------------------------------------------
 
+std::uint64_t UndoStack::NextVersion() noexcept {
+    static std::atomic<std::uint64_t> counter{1};
+    return counter.fetch_add(1, std::memory_order_relaxed);
+}
+
 UndoStack::UndoStack(Project initial, std::size_t maxSteps)
     : project_(std::move(initial)), maxSteps_(std::max<std::size_t>(maxSteps, 1)) {}
 
@@ -321,7 +327,7 @@ void UndoStack::Do(std::unique_ptr<Edit> edit, bool allowMerge) {
         return;
     }
     edit->Apply(project_);
-    ++version_;
+    version_ = NextVersion();
     undone_.clear();
     if (allowMerge && mergeOpen_ && !done_.empty() && done_.back()->MergeWith(*edit)) {
         return;
@@ -338,7 +344,7 @@ bool UndoStack::Undo() {
     done_.back()->Revert(project_);
     undone_.push_back(std::move(done_.back()));
     done_.pop_back();
-    ++version_;
+    version_ = NextVersion();
     mergeOpen_ = false;
     return true;
 }
@@ -348,7 +354,7 @@ bool UndoStack::Redo() {
     undone_.back()->Apply(project_);
     done_.push_back(std::move(undone_.back()));
     undone_.pop_back();
-    ++version_;
+    version_ = NextVersion();
     mergeOpen_ = false;
     return true;
 }

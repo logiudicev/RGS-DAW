@@ -124,6 +124,19 @@ TEST_CASE("track meters report each track's post-fader peak in its slot") {
     CHECK(engine.ReadTrackMeter(3).peakLeft > 0.0f);
 }
 
+TEST_CASE("master gain scales the whole mix and the master meter") {
+    Engine engine;
+    auto graph = OneTrack(440, 0.5f, 1.0f, false);
+    graph->masterGain = 0.5f;
+    engine.SetGraph(std::move(graph));
+    engine.Play();
+    const auto samples = Render(engine, 20, 512);
+    CHECK(static_cast<double>(Peak(samples, 512)) == doctest::Approx(0.25 * kCentre).epsilon(0.02));
+    engine.ReadMeter();
+    Render(engine, 2, 512);
+    CHECK(static_cast<double>(engine.ReadMeter().peakLeft) == doctest::Approx(0.25 * kCentre).epsilon(0.02));
+}
+
 TEST_CASE("mute ramps to silence without a click") {
     Engine engine;
     engine.SetGraph(OneTrack(220, 0.5f, 1.0f, false));

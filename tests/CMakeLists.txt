@@ -19,7 +19,8 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestProjectFile.cpp
     unit/model/TestUserSettings.cpp
     unit/model/TestScales.cpp
-    unit/model/TestArrangement.cpp)
+    unit/model/TestArrangement.cpp
+    unit/daw/TestMainLayout.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core
@@ -27,6 +28,7 @@ target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::ui
     rgsdaw::audio
     rgsdaw::model
+    rgsdaw::daw_layout
     rgsdaw::doctest)
 
 rgsdaw_set_warnings(rgsdaw_unit_tests)

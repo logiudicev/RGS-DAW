@@ -79,6 +79,7 @@ private:
     std::unique_ptr<RenderGraph> pending_;                // UI side: waiting for queue space
 
     RenderGraph* current_ = nullptr; // owned by the audio thread while active
+    float appliedMasterGain_ = -1.0f; // audio thread: master gain applied last block
     std::atomic<bool> playing_{false};
     std::atomic<bool> recording_{false};
     std::atomic<bool> rewind_{false};

@@ -101,6 +101,7 @@ struct Project {
     std::vector<Track> tracks; // the Channel Rack's channels
     std::uint32_t nextTrackId = 1;
     double tempo = 120.0;
+    float masterGainDb = 0.0f;
     TimeSignature timeSignature;
     MusicalKey key;
     std::vector<Pattern> patterns{Pattern{1, "Pattern 1", 0, 16, std::nullopt, {}}};

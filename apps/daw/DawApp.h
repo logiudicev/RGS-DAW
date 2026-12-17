@@ -10,6 +10,7 @@
 // the command palette and any future menus run the same commands, and every
 // project change is an undoable edit.
 
+#include "MainLayout.h"
 #include "Picker.h"
 
 #include "rgsdaw/audio/AudioDevice.h"
@@ -133,14 +134,27 @@ private:
     void DrawFrame();
     void DrawPicker(float s, float pad);
 
-    struct Layout {
-        ui::Rect header, transport, time, tempo, meter, tracks, status;
-        float trackHeight = 0, trackGap = 0;
-    };
+
     // Small UI pieces shared by the track rows, status bar and picker.
     float DrawKeycap(ui::Painter& p, float x, float centreY, const std::string& key);
-    void DrawTrackRow(ui::Painter& p, const model::Track& track, const ui::Rect& row);
-    Layout ComputeLayout() const;
+    // Main window (MainWindow.cpp) and its panels (one file each).
+    const MainLayout& CurrentLayout();
+    void ToggleView(model::View view) override;
+    void ToggleSongMode() override;
+    void DrawToolbar(ui::Painter& p, const MainLayout& l);
+    void DrawPanelIcon(ui::Painter& p, model::View view, const ui::Rect& r, ui::Color c);
+    void DrawBrowser(ui::Painter& p, const ui::Rect& r);
+    void DrawPanelChrome(ui::Painter& p, const PanelRect& panel);
+    void DrawChannelRack(ui::Painter& p, const ui::Rect& body);
+    void DrawPlaylist(ui::Painter& p, const ui::Rect& body);
+    void DrawPianoRoll(ui::Painter& p, const ui::Rect& body);
+    void DrawMixer(ui::Painter& p, const ui::Rect& body);
+    void DrawStatusBar(ui::Painter& p, const ui::Rect& r);
+    void DrawLabelledKnob(ui::Painter& p, ui::WidgetId id, ui::Point centre, float radius, float value, bool bipolar,
+                          ui::Color color, const std::string& tip, std::function<void(const ui::PointerEvent&)> handler);
+    const std::vector<std::pair<float, float>>& WaveformFor(const std::string& takeFile);
+    void UpdateCpu(double now);
+    double PlayheadBeats() const;
 
     AppOptions options_;
     SDL_Window* window_ = nullptr;
@@ -168,6 +182,37 @@ private:
     std::array<ui::PeakHold, audio::kMaxTrackMeters> trackPeaks_{};
     ui::PeakHold masterPeakL_, masterPeakR_;
     bool clockShowsBars_ = true; // FL default: bars:beats:ticks
+    LayoutInput layoutInput_;
+    MainLayout layout_;
+    bool songMode_ = false;
+    // Browser
+    std::array<bool, 3> browserOpen_{true, true, true}; // projects, takes, plugins
+    float browserScroll_ = 0.0f;
+    std::vector<std::filesystem::path> projectList_;
+    bool projectListStale_ = true;
+    // Channel Rack
+    float rackScroll_ = 0.0f;
+    std::uint32_t paintSession_ = 0;
+    std::unordered_map<ui::WidgetId, std::pair<std::uint32_t, std::uint32_t>> stepTargets_; // step widget -> track, step
+    bool paintValue_ = true;
+    // Playlist
+    double plScrollBeats_ = 0.0;
+    float plScrollY_ = 0.0f;
+    float plPixelsPerBeat_ = 24.0f; // logical
+    std::optional<std::uint32_t> selectedClip_;
+    float playheadX_ = -1.0f; // where the playhead was last drawn (pixels), -1 = not drawn
+    double dragClipBeat_ = 0.0;
+    std::uint32_t dragClipLane_ = 0;
+    // Piano Roll
+    bool pianoFold_ = false;
+    bool pianoSnap_ = true;
+    float pianoScroll_ = -1.0f; // pixels from the top row; -1 = centre on C5 when first shown
+    // Mixer
+    float mixerScroll_ = 0.0f;
+    std::map<std::string, std::vector<std::pair<float, float>>> waveforms_; // take file -> min/max per bucket
+    double cpuPercent_ = 0.0;
+    double cpuLastWall_ = 0.0;
+    double cpuLastProc_ = 0.0;
     std::uint64_t shownClockTenths_ = ~0ull; // transport clock as last drawn, in 0.1 s
     ui::DamageTracker damage_;
 

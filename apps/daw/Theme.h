@@ -24,6 +24,37 @@ inline constexpr ui::Color kBorder{44, 47, 55, 255};
 inline constexpr ui::Color kBorderSoft{36, 38, 45, 255};
 inline constexpr ui::Color kHighlight{255, 255, 255, 10};  // 1 px top sheen on cards
 
+// Main window panels: separated by shade, not borders.
+inline constexpr ui::Color kToolbar{24, 25, 30, 255};
+inline constexpr ui::Color kBrowser{19, 20, 24, 255};
+inline constexpr ui::Color kPanelHeader{30, 32, 38, 255};
+inline constexpr ui::Color kPanelBody{22, 23, 28, 255};
+inline constexpr ui::Color kGap{11, 12, 14, 255};            // splitters and gutters
+inline constexpr ui::Color kSplitterHover{58, 62, 72, 255};
+inline constexpr ui::Color kRowAlt{26, 27, 33, 255};         // alternating rows
+inline constexpr ui::Color kRowSelected{36, 39, 47, 255};
+inline constexpr ui::Color kRowHover{30, 32, 38, 255};
+// Grids (Playlist, Piano Roll).
+inline constexpr ui::Color kGridBar{58, 62, 72, 255};
+inline constexpr ui::Color kGridBeat{38, 41, 48, 255};
+inline constexpr ui::Color kGridStep{30, 32, 38, 255};
+inline constexpr ui::Color kBarShade{25, 26, 31, 255};       // every other bar
+inline constexpr ui::Color kRuler{28, 30, 35, 255};
+inline constexpr ui::Color kPlayhead{120, 230, 160, 255};
+// Channel Rack steps.
+inline constexpr ui::Color kStepOff{44, 47, 55, 255};
+inline constexpr ui::Color kStepOffAlt{56, 50, 50, 255};     // every other group of four
+inline constexpr ui::Color kStepOffHover{66, 70, 80, 255};
+inline constexpr ui::Color kLedOff{40, 43, 50, 255};
+// Piano Roll.
+inline constexpr ui::Color kKeyWhite{214, 217, 224, 255};
+inline constexpr ui::Color kKeyBlack{36, 38, 44, 255};
+inline constexpr ui::Color kKeyRootLabel{60, 62, 70, 255};
+inline constexpr ui::Color kRowBlackKey{19, 20, 24, 255};
+inline constexpr ui::Color kRowOutOfScale{14, 14, 17, 255};
+inline constexpr ui::Color kRowRoot{38, 30, 28, 255};
+inline constexpr ui::Color kClipLabelText{14, 15, 18, 255};
+
 // Controls.
 inline constexpr ui::Color kWellHover{24, 26, 31, 255};
 inline constexpr ui::Color kWellPressed{8, 9, 11, 255};
@@ -71,6 +102,8 @@ inline constexpr std::array<ui::Color, 8> kTrackColors{{
     {251, 146, 60, 255},  // amber
 }};
 inline ui::Color TrackColor(std::uint32_t id) { return kTrackColors[(id == 0 ? 0 : id - 1) % kTrackColors.size()]; }
+// Channel and pattern colours are saved as an index into the palette.
+inline ui::Color PaletteColor(std::uint8_t index) { return kTrackColors[index % kTrackColors.size()]; }
 inline ui::Color WithAlpha(ui::Color c, std::uint8_t a) { return {c.r, c.g, c.b, a}; }
 
 // Sizes.
@@ -85,5 +118,18 @@ inline constexpr float kFontSize = 14.0f;
 inline constexpr float kTitleFontSize = 15.0f;
 inline constexpr float kSmallFontSize = 11.5f;
 inline constexpr float kTimeFontSize = 19.0f;
+inline constexpr float kPanelRadius = 6.0f;
+inline constexpr float kClipRadius = 4.0f;
+inline constexpr float kRackRowHeight = 30.0f;
+inline constexpr float kRackRowGap = 4.0f;
+inline constexpr float kPlaylistLaneHeight = 44.0f;
+inline constexpr float kPlaylistHeaderWidth = 110.0f;
+inline constexpr float kRulerHeight = 22.0f;
+inline constexpr float kDefaultPixelsPerBeat = 24.0f;
+inline constexpr float kPianoKeyWidth = 56.0f;
+inline constexpr float kPianoRowHeight = 14.0f;
+inline constexpr float kVelocityLaneHeight = 56.0f;
+inline constexpr float kMixerStripWidth = 84.0f;
+inline constexpr float kBrowserRowHeight = 26.0f;
 
 } // namespace rgsdaw::app::theme

@@ -105,6 +105,12 @@ void Pointer::Wheel(Point p, float steps, const HitMap& hits, std::vector<Pointe
     if (id != kNoWidget && steps != 0.0f) out.push_back({PointerEventKind::Wheel, id, p, p, 0, 0, 0, 0, steps, mods});
 }
 
+void Pointer::RightClick(Point p, const HitMap& hits, std::vector<PointerEvent>& out, std::uint8_t mods) {
+    if (pressed_ != kNoWidget) return;
+    const WidgetId id = hits.At(p);
+    if (id != kNoWidget) out.push_back({PointerEventKind::RightClick, id, p, p, 0, 0, 0, 0, 0, mods});
+}
+
 bool Pointer::Leave() {
     const bool changed = hovered_ != kNoWidget;
     hovered_ = kNoWidget; // a press in progress continues (the window keeps the mouse)

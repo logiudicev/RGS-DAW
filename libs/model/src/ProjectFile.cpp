@@ -197,6 +197,8 @@ bool Double(Reader& r, const Json* v, const std::string& path, double min, doubl
 void ReadArrangement(Reader& r, const Json& root, Project& p) {
     // All optional: version 1 files have none of these and get the defaults.
     Double(r, r.Get(root, "", "tempo", false), "/tempo", kMinTempo, kMaxTempo, p.tempo);
+    r.Number(r.Get(root, "", "masterGainDb", false), "/masterGainDb", static_cast<double>(kMinGainDb),
+             static_cast<double>(kMaxGainDb), p.masterGainDb);
     if (const Json* ts = r.Get(root, "", "timeSignature", false)) {
         if (!ts->is_object()) {
             r.Error("/timeSignature", "must be an object");
@@ -377,6 +379,7 @@ std::string WriteProjectJson(const Project& p) {
     }
     root["tracks"] = std::move(tracks);
     root["tempo"] = p.tempo;
+    root["masterGainDb"] = p.masterGainDb;
     root["timeSignature"] = Json{{"beatsPerBar", p.timeSignature.beatsPerBar}, {"beatUnit", p.timeSignature.beatUnit}};
     root["key"] = KeyJson(p.key);
     root["nextPatternId"] = p.nextPatternId;
@@ -434,7 +437,7 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
                                       "); update the program");
         return result;
     }
-    r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks", "tempo", "timeSignature", "key",
+    r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks", "tempo", "masterGainDb", "timeSignature", "key",
                                "nextPatternId", "patterns", "nextClipId", "clips"});
 
     Project p;

@@ -118,6 +118,8 @@ TEST_CASE("each edit undoes and redoes exactly") {
     CheckUndoRedo(base, MakeResizeClip(base, 1, 8), "resize clip");
     CheckUndoRedo(base, MakeRemoveClip(base, 1), "remove clip");
     CheckUndoRedo(base, MakeSetTrackColor(base, 1, 5), "track colour");
+    CheckUndoRedo(base, MakeSetMasterGain(base, -3.0f), "master gain");
+    CheckUndoRedo(base, MakeSetStep(base, 1, 1, 1, true), "set step");
     Project two = base;
     two.patterns.push_back({2, "P2", 1, 16, std::nullopt, {}});
     two.nextPatternId = 3;
@@ -163,6 +165,20 @@ TEST_CASE("tempo changes and clip drags merge into one undo step") {
     CHECK(undo.Document().tempo == 123.5);
     undo.Undo();
     CHECK(undo.Document().tempo == 120.0);
+}
+
+TEST_CASE("painting steps across a drag is one undo step") {
+    Project p = Base();
+    UndoStack undo(p);
+    for (std::uint32_t step = 0; step < 8; ++step) undo.Do(MakeSetStep(undo.Document(), 1, 1, step, true, "drag-1"), true);
+    CHECK(undo.UndoDepth() == 1);
+    for (std::uint32_t step = 0; step < 8; ++step) CHECK(undo.Document().patterns[0].StepOn(1, step));
+    CHECK(MakeSetStep(undo.Document(), 1, 1, 3, true) == nullptr); // already on
+    undo.Do(MakeSetStep(undo.Document(), 1, 1, 2, false, "drag-2"), true); // a new drag: new step
+    CHECK(undo.UndoDepth() == 2);
+    undo.Undo();
+    undo.Undo();
+    CHECK(undo.Document() == p);
 }
 
 TEST_CASE("toggling steps adds a channel's row and removes it when empty") {
@@ -227,6 +243,7 @@ TEST_CASE("the whole arrangement saves and loads unchanged") {
     Project p = Base();
     p.name = "Round trip";
     p.tempo = 128.5;
+    p.masterGainDb = -4.5f;
     p.timeSignature = {7, 8};
     p.key = {4, Scale::PhrygianDominant};
     p.patterns[0].lengthSteps = 32;

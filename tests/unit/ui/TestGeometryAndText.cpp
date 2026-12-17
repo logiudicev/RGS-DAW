@@ -33,6 +33,33 @@ TEST_CASE("damage tracker starts empty and grows to cover every added area") {
     CHECK(damage.Empty());
 }
 
+TEST_CASE("separate damage stays separate; overlapping and touching damage merges") {
+    DamageTracker damage;
+    damage.Add({0, 0, 10, 10});     // top-left (a clock)
+    damage.Add({0, 500, 10, 10});   // bottom (a meter)
+    REQUIRE(damage.Rects().size() == 2);
+    damage.Add({5, 5, 10, 10});     // overlaps the first
+    REQUIRE(damage.Rects().size() == 2);
+    CHECK(damage.Rects().back() == Rect{0, 0, 15, 15});
+    damage.Add({15, 0, 5, 5});      // touches the merged one
+    CHECK(damage.Rects().size() == 2);
+    damage.Add({0, 0, 0, 10});      // empty: ignored
+    CHECK(damage.Rects().size() == 2);
+    // A rect that bridges two others merges all three.
+    damage.Add({0, 10, 10, 495});
+    CHECK(damage.Rects().size() == 1);
+    CHECK(damage.Bounds() == Rect{0, 0, 20, 510});
+}
+
+TEST_CASE("too many separate areas collapse into one bounding box") {
+    DamageTracker damage;
+    for (int i = 0; i <= static_cast<int>(DamageTracker::kMaxRects); ++i) {
+        damage.Add({static_cast<float>(i) * 100.0f, 0, 10, 10});
+    }
+    REQUIRE(damage.Rects().size() == 1);
+    CHECK(damage.Rects()[0] == Rect{0, 0, static_cast<float>(DamageTracker::kMaxRects) * 100.0f + 10.0f, 10});
+}
+
 TEST_CASE("display list builds two triangles per quad") {
     DisplayList list;
     list.AddRect({0, 0, 10, 10}, {255, 0, 0, 255}, {0.5f, 0.5f});

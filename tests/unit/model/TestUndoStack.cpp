@@ -117,9 +117,10 @@ TEST_CASE("history is capped and the version counter moves on every change") {
         undo.Do(MakeSetGain(undo.Document(), 1, static_cast<float>(-i)));
     }
     CHECK(undo.UndoDepth() == 3);
-    CHECK(undo.Version() == v0 + 5);
+    CHECK(undo.Version() > v0);
+    const auto v5 = undo.Version();
     undo.Undo();
-    CHECK(undo.Version() == v0 + 6);
+    CHECK(undo.Version() > v5);
     CHECK_FALSE(undo.Redo() == false);
 }
 
@@ -133,3 +134,13 @@ TEST_CASE("removing a track and undoing puts it back in the same place") {
 }
 
 } // TEST_SUITE
+
+TEST_CASE("a new undo stack never reuses a version (opening a project is always a change)") {
+    UndoStack a;
+    const auto va = a.Version();
+    UndoStack b; // e.g. a project just opened
+    CHECK(b.Version() != va);
+    a = UndoStack(Project{});
+    CHECK(a.Version() != va);
+    CHECK(a.Version() != b.Version());
+}

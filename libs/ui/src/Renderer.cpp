@@ -267,6 +267,10 @@ std::string Renderer::DriverName() const {
 }
 
 bool Renderer::Render(const DisplayList& list, GlyphAtlas& atlas, const Rect& damage, int width, int height) {
+    return Render(list, atlas, std::vector<Rect>{damage}, width, height);
+}
+
+bool Renderer::Render(const DisplayList& list, GlyphAtlas& atlas, const std::vector<Rect>& damageRects, int width, int height) {
     Impl& d = *impl_;
     if (width <= 0 || height <= 0) {
         return false;
@@ -333,9 +337,11 @@ bool Renderer::Render(const DisplayList& list, GlyphAtlas& atlas, const Rect& da
     }
     SDL_EndGPUCopyPass(copy);
 
-    // Draw into the canvas, keeping what's there and clipping to the damage.
-    const Rect clip = Intersect(damage, {0, 0, static_cast<float>(width), static_cast<float>(height)});
-    if (!clip.Empty() && indexBytes > 0) {
+    // Draw into the canvas, keeping what's there and clipping to each damaged area.
+    const Rect screen{0, 0, static_cast<float>(width), static_cast<float>(height)};
+    bool anyDamage = false;
+    for (const Rect& r : damageRects) anyDamage = anyDamage || !Intersect(r, screen).Empty();
+    if (anyDamage && indexBytes > 0) {
         SDL_GPUColorTargetInfo target{};
         target.texture = d.canvas;
         target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -358,22 +364,27 @@ bool Renderer::Render(const DisplayList& list, GlyphAtlas& atlas, const Rect& da
         SDL_BindGPUFragmentSamplers(pass, 0, &tex, 1);
         const ScreenUniforms uniforms{static_cast<float>(width), static_cast<float>(height), {0, 0}};
         SDL_PushGPUVertexUniformData(cmd, 0, &uniforms, sizeof(uniforms));
-        // One draw per clip range, each scissored to (damage AND its clip rect).
+        // For each damaged area: one draw per clip range, scissored to
+        // (damaged area AND the range's clip rect).
         const auto total = static_cast<std::uint32_t>(list.Indices().size());
-        std::uint32_t start = 0;
-        Rect current = clip;
-        auto drawUpTo = [&](std::uint32_t end) {
-            if (end > start && !current.Empty()) {
-                setScissor(current);
-                SDL_DrawGPUIndexedPrimitives(pass, end - start, 1, start, 0, 0);
+        for (const Rect& damage : damageRects) {
+            const Rect clip = Intersect(damage, screen);
+            if (clip.Empty()) continue;
+            std::uint32_t start = 0;
+            Rect current = clip;
+            auto drawUpTo = [&](std::uint32_t end) {
+                if (end > start && !current.Empty()) {
+                    setScissor(current);
+                    SDL_DrawGPUIndexedPrimitives(pass, end - start, 1, start, 0, 0);
+                }
+                start = end;
+            };
+            for (const DisplayList::ClipRange& range : list.Clips()) {
+                drawUpTo(std::min(range.firstIndex, total));
+                current = range.clipped ? Intersect(clip, range.rect) : clip;
             }
-            start = end;
-        };
-        for (const DisplayList::ClipRange& range : list.Clips()) {
-            drawUpTo(std::min(range.firstIndex, total));
-            current = range.clipped ? Intersect(clip, range.rect) : clip;
+            drawUpTo(total);
         }
-        drawUpTo(total);
         SDL_EndGPURenderPass(pass);
     }
 

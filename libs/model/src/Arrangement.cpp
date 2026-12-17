@@ -215,6 +215,28 @@ std::unique_ptr<Edit> MakeToggleStep(const Project& project, std::uint32_t patte
                     std::string(on ? "Step on: " : "Step off: ") + t->name + " " + std::to_string(step + 1));
 }
 
+std::unique_ptr<Edit> MakeSetStep(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                  std::uint32_t step, bool on, std::string paintKey) {
+    const Pattern* pat = project.FindPattern(patternId);
+    if (pat == nullptr || pat->StepOn(trackId, step) == on) return nullptr;
+    auto toggle = MakeToggleStep(project, patternId, trackId, step);
+    if (!toggle || paintKey.empty()) return toggle;
+    Project after = project;
+    toggle->Apply(after);
+    const Track* t = project.FindTrack(trackId);
+    return Snapshot(project, std::move(after), std::string(on ? "Paint steps: " : "Erase steps: ") + (t ? t->name : ""),
+                    "paint/" + paintKey);
+}
+
+std::unique_ptr<Edit> MakeSetMasterGain(const Project& project, float gainDb) {
+    if (!std::isfinite(gainDb)) return nullptr;
+    Project after = project;
+    after.masterGainDb = std::clamp(gainDb, kMinGainDb, kMaxGainDb);
+    char t[48];
+    std::snprintf(t, sizeof(t), "Set master to %+.1f dB", static_cast<double>(after.masterGainDb));
+    return Snapshot(project, std::move(after), t, "master-gain");
+}
+
 namespace {
 bool ValidNote(const Note& n) {
     return n.key >= 0 && n.key <= 127 && std::isfinite(n.start) && n.start >= 0.0 && std::isfinite(n.length) &&

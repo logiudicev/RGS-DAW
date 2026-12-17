@@ -32,6 +32,9 @@ const Track* Controller::Selected() const {
 }
 
 void Controller::FixSelection() {
+    if (undo_.Document().FindPattern(selectedPattern_) == nullptr && !undo_.Document().patterns.empty()) {
+        selectedPattern_ = undo_.Document().patterns.front().id;
+    }
     const Project& p = undo_.Document();
     if (selected_ && p.FindTrack(*selected_) != nullptr) {
         return;
@@ -53,7 +56,19 @@ void Controller::SetPan(std::uint32_t trackId, float pan) {
     undo_.Do(MakeSetPan(undo_.Document(), trackId, pan), /*allowMerge=*/true);
 }
 
+void Controller::SetMasterGain(float gainDb) {
+    undo_.Do(MakeSetMasterGain(undo_.Document(), gainDb), /*allowMerge=*/true);
+}
+
+void Controller::SetStep(std::uint32_t trackId, std::uint32_t step, bool on, const std::string& paintKey) {
+    undo_.Do(MakeSetStep(undo_.Document(), selectedPattern_, trackId, step, on, paintKey), /*allowMerge=*/!paintKey.empty());
+}
+
 void Controller::SetTempo(double bpm) { undo_.Do(MakeSetTempo(undo_.Document(), bpm), /*allowMerge=*/true); }
+
+void Controller::SelectPattern(std::uint32_t patternId) {
+    if (undo_.Document().FindPattern(patternId) != nullptr) selectedPattern_ = patternId;
+}
 
 void Controller::AddTrack() {
     const Project& p = undo_.Document();
@@ -192,10 +207,44 @@ void Controller::RegisterAll() {
     commands_.Add({"file.save_as", "Save project as", {{Letter('s'), kModCtrl | kModShift}}, false, nullptr,
                    [this] { services_.SaveProjectAs(); }});
 
+    // Panels (FL Studio keys) and patterns.
+    constexpr std::uint32_t kF4 = 0x4000003Du, kF5 = 0x4000003Eu, kF6 = 0x4000003Fu, kF7 = 0x40000040u,
+                            kF8 = 0x40000041u, kF9 = 0x40000042u, kPageUp = 0x4000004Bu, kPageDown = 0x4000004Eu;
+    commands_.Add({"view.playlist", "Show or hide the Playlist", {{kF5, kModNone}}, false, nullptr,
+                   [this] { services_.ToggleView(View::Playlist); }});
+    commands_.Add({"view.channel_rack", "Show or hide the Channel Rack", {{kF6, kModNone}}, false, nullptr,
+                   [this] { services_.ToggleView(View::ChannelRack); }});
+    commands_.Add({"view.piano_roll", "Show or hide the Piano Roll", {{kF7, kModNone}}, false, nullptr,
+                   [this] { services_.ToggleView(View::PianoRoll); }});
+    commands_.Add({"view.browser", "Show or hide the Browser", {{kF8, kModAlt}}, false, nullptr,
+                   [this] { services_.ToggleView(View::Browser); }});
+    commands_.Add({"view.mixer", "Show or hide the Mixer", {{kF9, kModNone}}, false, nullptr,
+                   [this] { services_.ToggleView(View::Mixer); }});
+    commands_.Add({"transport.song_mode", "Switch between pattern and song mode", {{Letter('l'), kModNone}}, false,
+                   nullptr, [this] { services_.ToggleSongMode(); }});
+    auto stepPattern = [this](int dir) {
+        const auto& pats = undo_.Document().patterns;
+        for (std::size_t i = 0; i < pats.size(); ++i) {
+            if (pats[i].id != selectedPattern_) continue;
+            const auto n = static_cast<int>(pats.size());
+            selectedPattern_ = pats[static_cast<std::size_t>(((static_cast<int>(i) + dir) % n + n) % n)].id;
+            return;
+        }
+    };
+    commands_.Add({"pattern.next", "Next pattern", {{kPageDown, kModNone}}, false, nullptr, [stepPattern] { stepPattern(+1); }});
+    commands_.Add({"pattern.previous", "Previous pattern", {{kPageUp, kModNone}}, false, nullptr,
+                   [stepPattern] { stepPattern(-1); }});
+    commands_.Add({"pattern.add", "New pattern", {{kF4, kModNone}}, false, nullptr, [this] {
+        const std::uint32_t id = undo_.Document().nextPatternId;
+        undo_.Do(MakeAddPattern(undo_.Document()));
+        SelectPattern(id);
+    }});
     commands_.Add({"song.tempo_up", "Tempo up 1 BPM", {{kKeyUp, kModAlt}}, false, nullptr,
                    [this] { SetTempo(std::floor(undo_.Document().tempo) + 1.0); }});
     commands_.Add({"song.tempo_down", "Tempo down 1 BPM", {{kKeyDown, kModAlt}}, false, nullptr,
                    [this] { SetTempo(std::ceil(undo_.Document().tempo) - 1.0); }});
+    commands_.Add({"song.master_reset", "Reset master volume to 0 dB", {{Letter('0'), kModShift}}, false, nullptr,
+                   [this] { SetMasterGain(0.0f); }});
     commands_.Add({"song.tempo_reset", "Tempo to 120 BPM", {}, true, nullptr, [this] { SetTempo(120.0); }});
     constexpr std::uint32_t kKeypadPlus = 0x40000057u;
     constexpr std::uint32_t kKeypadMinus = 0x40000056u;

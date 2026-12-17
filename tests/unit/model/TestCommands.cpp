@@ -193,6 +193,24 @@ TEST_CASE("knob and fader drags use the nudge keys' edit and are one undo step")
     CHECK_FALSE(pan.controller.RunOn(9999, "track.mute")); // unknown track
 }
 
+TEST_CASE("patterns: F4 adds and selects one, Page Up/Down step through them, undo keeps the selection valid") {
+    Fixture f;
+    auto& cmds = f.controller.Commands();
+    CHECK(f.controller.SelectedPattern() == 1);
+    CHECK(cmds.RunKey({0x4000003Du, kModNone})); // F4
+    CHECK(f.undo.Document().patterns.size() == 2);
+    CHECK(f.controller.SelectedPattern() == 2);
+    CHECK(cmds.RunKey({0x4000004Eu, kModNone})); // Page Down wraps to the first
+    CHECK(f.controller.SelectedPattern() == 1);
+    CHECK(cmds.RunKey({0x4000004Bu, kModNone})); // Page Up wraps to the last
+    CHECK(f.controller.SelectedPattern() == 2);
+    f.undo.Undo(); // pattern 2 goes away
+    f.controller.FixSelection();
+    CHECK(f.controller.SelectedPattern() == 1);
+    f.controller.SelectPattern(99); // unknown: ignored
+    CHECK(f.controller.SelectedPattern() == 1);
+}
+
 TEST_CASE("keys drive the controller") {
     Fixture f;
     auto& cmds = f.controller.Commands();
