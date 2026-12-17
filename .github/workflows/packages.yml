@@ -1,11 +1,13 @@
-# Builds the release packages (without publishing) whenever the packaging
-# changes, so they're known to work before the next version tag.
+# Builds the release packages (without publishing) whenever the packaging or
+# what goes into a package (the plugin host, the build setup) changes, so
+# they're known to work before the next version tag.
 name: Packages
 
 on:
   push:
     branches: ['**']
-    paths: ['packaging/**', '.github/workflows/release.yml', '.github/workflows/packages.yml', 'CMakePresets.json']
+    paths: ['packaging/**', '.github/workflows/release.yml', '.github/workflows/packages.yml', 'CMakePresets.json',
+            'CMakeLists.txt', 'cmake/**', 'apps/plughost/**']
 
 concurrency:
   group: packages-${{ github.ref }}
