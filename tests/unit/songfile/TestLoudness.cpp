@@ -93,6 +93,28 @@ TEST_CASE("silence is gated out; two levels average by energy (EBU 3341 cases 3 
     CHECK(*Measure(l3, r3).IntegratedLufs() == doctest::Approx(-20.0).epsilon(0.005));
 }
 
+TEST_CASE("momentary and short-term follow the last 400 ms and 3 s; reset starts over") {
+    std::vector<float> l, r;
+    AddSine(l, r, 5.0, 1000.0, -23.0);
+    AddSine(l, r, 1.0, 1000.0, -13.0);
+    LoudnessMeter m = Measure(l, r);
+    REQUIRE(m.MomentaryLufs());
+    REQUIRE(m.ShortTermLufs());
+    CHECK(*m.MomentaryLufs() == doctest::Approx(-13.0).epsilon(0.01));
+    // 1 s at -13 and 2 s at -23 over the last 3 s.
+    const double st = 10.0 * std::log10((1.0 * std::pow(10.0, -1.3) + 2.0 * std::pow(10.0, -2.3)) / 3.0);
+    CHECK(*m.ShortTermLufs() == doctest::Approx(st).epsilon(0.01));
+    m.Reset();
+    CHECK(!m.MomentaryLufs());
+    CHECK(!m.ShortTermLufs());
+    CHECK(!m.IntegratedLufs());
+    CHECK(!m.TruePeakDbtp());
+    std::vector<float> l2, r2;
+    AddSine(l2, r2, 4.0, 1000.0, -30.0);
+    m.Add(l2.data(), r2.data(), l2.size());
+    CHECK(*m.IntegratedLufs() == doctest::Approx(-30.0).epsilon(0.005));
+}
+
 TEST_CASE("pure silence has no loudness and no peak") {
     std::vector<float> l, r;
     AddSilence(l, r, 5.0);

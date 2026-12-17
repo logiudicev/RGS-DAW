@@ -536,6 +536,28 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
                     cpuPercent_ > 80 ? theme::Sk().danger : (cpuPercent_ > 50 ? theme::Sk().warning : theme::Sk().good));
     }
 
+    // Master loudness: short-term big, integrated and true peak under it.
+    if (!t.loudness.Empty() && loudness_) {
+        const ui::WidgetId lid = ui::MakeWidgetId(kWLoudness);
+        Interact(lid, t.loudness, [this](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) ResetLoudness();
+        });
+        auto fmt = [](std::optional<double> v) {
+            if (!v || *v < -70.0) return std::string("-"); // below the gate: silence
+            char b[16];
+            std::snprintf(b, sizeof b, "%.1f", *v);
+            return std::string(b);
+        };
+        const float y1 = std::round(t.loudness.y + 4 * s);
+        const float y2 = std::round(t.loudness.Bottom() - small_->LineHeight() - 2 * s);
+        smallBold_->Draw(list_, {t.loudness.x, y1}, "LUFS", theme::Sk().textFaint);
+        small_->Draw(list_, {t.loudness.x + smallBold_->Measure("LUFS") + std::round(6 * s), y1}, fmt(loudness_->ShortTermLufs()), theme::Sk().textDim);
+        const std::optional<double> tp = loudness_->TruePeakDbtp();
+        const std::string line2 = "I " + fmt(loudness_->IntegratedLufs()) + "  TP " + fmt(tp);
+        small_->Draw(list_, {t.loudness.x, y2}, line2, tp && *tp > -1.0 ? theme::Sk().warning : theme::Sk().textFaint);
+        if (pointer_.StateOf(lid) == ui::ControlState::Hover) DrawTooltip(p, t.loudness, LoudnessText(true));
+    }
+
     // Master meter with its label.
     if (!t.meterLabel.Empty()) {
         const float lw2 = smallBold_->Measure("MASTER");

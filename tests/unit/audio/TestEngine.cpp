@@ -358,4 +358,27 @@ TEST_CASE("many graph updates without the UI collecting never lose the latest") 
     CHECK(static_cast<double>(Peak(samples)) == doctest::Approx(0.125 * kCentre).epsilon(0.02));
 }
 
+TEST_CASE("the output is copied for the loudness meter, in step and in order") {
+    Engine engine;
+    engine.SetGraph(OneTrack(440.0f, 0.5f, 1.0f, false));
+    engine.Play();
+    std::vector<float> outL, outR, l(256), r(256);
+    for (int b = 0; b < 8; ++b) {
+        engine.Process(l.data(), r.data(), 256);
+        outL.insert(outL.end(), l.begin(), l.end());
+        outR.insert(outR.end(), r.begin(), r.end());
+    }
+    std::vector<float> gotL(4096), gotR(4096);
+    REQUIRE(engine.ReadOutput(gotL.data(), gotR.data(), 4096) == 2048);
+    gotL.resize(2048);
+    gotR.resize(2048);
+    CHECK(gotL == outL);
+    CHECK(gotR == outR);
+    CHECK(engine.ReadOutput(gotL.data(), gotR.data(), 4096) == 0);
+    // Nobody reading: it keeps what fits and drops the rest, never blocks.
+    for (int b = 0; b < 400; ++b) engine.Process(l.data(), r.data(), 256);
+    std::vector<float> all(1 << 17), allR(1 << 17);
+    CHECK(engine.ReadOutput(all.data(), allR.data(), all.size()) == (1u << 16));
+}
+
 } // TEST_SUITE

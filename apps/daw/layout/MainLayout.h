@@ -43,7 +43,7 @@ struct PanelRect {
 struct ToolbarLayout {
     ui::Rect logo, mode, transport, clock, tempo, pattern;
     std::array<ui::Rect, 5> panelButtons{}; // browser, rack, piano, playlist, mixer (empty when hidden)
-    ui::Rect cpu, meterLabel, meter;        // empty when they don't fit
+    ui::Rect cpu, loudness, meterLabel, meter; // empty when they don't fit
 };
 
 struct MainLayout {

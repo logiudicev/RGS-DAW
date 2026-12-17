@@ -25,6 +25,12 @@ public:
     void Add(const float* left, const float* right, std::size_t frames);
     // -inf (std::nullopt) while nothing passes the gates.
     std::optional<double> IntegratedLufs() const;
+    // Ungated, over the last 400 ms and the last 3 s (EBU R128 momentary and
+    // short-term); nullopt before that much audio, or for silence.
+    std::optional<double> MomentaryLufs() const;
+    std::optional<double> ShortTermLufs() const;
+    // Starts over (integrated, momentary, short-term and true peak).
+    void Reset();
     // Highest true peak so far, in dBTP; nullopt for digital silence.
     std::optional<double> TruePeakDbtp() const;
 

@@ -106,6 +106,32 @@ std::optional<double> LoudnessMeter::IntegratedLufs() const {
     return EnergyToLufs(sum / static_cast<double>(count));
 }
 
+std::optional<double> LoudnessMeter::MomentaryLufs() const {
+    if (blocks_.empty() || blocks_.back() <= 0.0) return std::nullopt;
+    return EnergyToLufs(blocks_.back());
+}
+
+std::optional<double> LoudnessMeter::ShortTermLufs() const {
+    constexpr std::size_t kSteps = 30; // 3 s
+    if (steps_.size() < kSteps) return std::nullopt;
+    double sum = 0.0;
+    for (std::size_t i = steps_.size() - kSteps; i < steps_.size(); ++i) sum += steps_[i];
+    if (sum <= 0.0) return std::nullopt;
+    return EnergyToLufs(sum / static_cast<double>(kSteps * step_));
+}
+
+void LoudnessMeter::Reset() {
+    for (auto* filters : {&shelf_, &highPass_}) {
+        for (Biquad& b : *filters) b.z1 = b.z2 = 0.0;
+    }
+    inStep_ = 0;
+    stepEnergy_ = 0.0;
+    steps_.clear();
+    blocks_.clear();
+    for (auto& h : history_) h.fill(0.0);
+    truePeak_ = 0.0;
+}
+
 std::optional<double> LoudnessMeter::TruePeakDbtp() const {
     if (truePeak_ <= 0.0) return std::nullopt;
     return 20.0 * std::log10(truePeak_);

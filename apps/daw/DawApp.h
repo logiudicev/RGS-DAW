@@ -30,6 +30,7 @@
 #include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/NoteSelection.h"
 #include "rgsdaw/model/PluginStates.h"
+#include "rgsdaw/songfile/Loudness.h"
 #include "rgsdaw/model/Controller.h"
 #include "rgsdaw/model/UndoStack.h"
 #include "rgsdaw/model/UserSettings.h"
@@ -307,6 +308,14 @@ private:
     std::filesystem::path TakesFolder() const;
     bool InputMetersActive() const;
     void UpdateMeter(double nowSeconds);
+    // The master loudness meter (the engine's own measure, libs/songfile):
+    // fed from the engine's output copy; integrated since play started.
+    void DrainLoudness();
+    void ResetLoudness();
+    std::unique_ptr<songfile::LoudnessMeter> loudness_;
+    std::vector<float> loudL_, loudR_;
+    std::string loudShown_; // what the readout shows now (redraw when it changes)
+    std::string LoudnessText(bool detail) const;
     void DamageAll();
     void DrawFrame();
     void DrawPicker(float s, float pad);

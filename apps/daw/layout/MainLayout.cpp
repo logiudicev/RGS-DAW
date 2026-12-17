@@ -140,6 +140,7 @@ MainLayout ComputeMainLayout(const LayoutInput& in) {
     const float meterW = R(150 * s);
     const float labelW = R(58 * s);
     const float cpuW = R(70 * s);
+    const float loudW = R(96 * s);
     const float panelBtnW = R(30 * s);
     const float panelBtnGap = R(4 * s);
     const float panelsW = 5 * panelBtnW + 4 * panelBtnGap;
@@ -148,7 +149,8 @@ MainLayout ComputeMainLayout(const LayoutInput& in) {
     auto fits = [&](float needRight) { return tx + patternMin + R(10 * s) + panelsW + R(10 * s) + needRight <= right; };
     const bool showMeter = fits(meterW);
     const bool showLabel = showMeter && fits(meterW + labelW);
-    const bool showCpu = showLabel && fits(meterW + labelW + cpuW);
+    const bool showLoud = showLabel && fits(meterW + labelW + loudW);
+    const bool showCpu = showLoud && fits(meterW + labelW + loudW + cpuW);
     if (showMeter) {
         t.meter = {right - meterW, R((toolbarH - 18 * s) * 0.5f), meterW, R(18 * s)};
         right = t.meter.x - R(8 * s);
@@ -156,6 +158,10 @@ MainLayout ComputeMainLayout(const LayoutInput& in) {
     if (showLabel) {
         t.meterLabel = {right - labelW, cy, labelW, itemH};
         right = t.meterLabel.x - R(10 * s);
+    }
+    if (showLoud) {
+        t.loudness = {right - loudW, cy, loudW, itemH};
+        right = t.loudness.x - R(10 * s);
     }
     if (showCpu) {
         t.cpu = {right - cpuW, cy, cpuW, itemH};

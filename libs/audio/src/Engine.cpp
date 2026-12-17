@@ -766,6 +766,18 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
     }
     StoreMax(peakLeft_, peakL);
     StoreMax(peakRight_, peakR);
+    // The loudness meter's copy: both channels or neither, so they stay in step.
+    const std::size_t room = std::min(outLeft_.AvailableToWrite(), outRight_.AvailableToWrite());
+    const std::size_t n = std::min<std::size_t>(room, frames);
+    outLeft_.Write(left, n);
+    outRight_.Write(right, n);
+}
+
+std::size_t Engine::ReadOutput(float* left, float* right, std::size_t max) noexcept {
+    const std::size_t n = std::min({max, outLeft_.AvailableToRead(), outRight_.AvailableToRead()});
+    outLeft_.Read(left, n);
+    outRight_.Read(right, n);
+    return n;
 }
 
 } // namespace rgsdaw::audio

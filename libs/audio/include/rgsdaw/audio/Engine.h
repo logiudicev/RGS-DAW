@@ -12,6 +12,7 @@
 // RecordStream rings.
 
 #include "rgsdaw/audio/RenderGraph.h"
+#include "rgsdaw/core/AudioRingBuffer.h"
 #include "rgsdaw/core/Realtime.h"
 #include "rgsdaw/core/SpscQueue.h"
 
@@ -64,6 +65,10 @@ public:
     // Post-fader peaks of the track using meter slot `slot` since the previous
     // read of that slot (resets it). Silent for unused slots.
     MeterReading ReadTrackMeter(std::uint32_t slot) noexcept;
+    // What went out (after Master's fader), for the loudness meter: up to
+    // `max` frames since the last call, oldest first. Keeps about 1.3 s; if
+    // nobody reads for longer, the newest audio is dropped until they do.
+    std::size_t ReadOutput(float* left, float* right, std::size_t max) noexcept;
     // Peak of one device input since the previous read of that input (resets it).
     float ReadInputPeak(std::uint32_t channel) noexcept;
     std::uint32_t InputChannelsSeen() const noexcept { return inputsSeen_.load(std::memory_order_relaxed); }
@@ -110,6 +115,8 @@ private:
 
     RenderGraph* current_ = nullptr; // owned by the audio thread while active
     float appliedMasterGain_ = -1.0f; // audio thread: master gain applied last block
+    core::AudioRingBuffer outLeft_{1u << 16};  // audio -> UI: the output, for the loudness meter
+    core::AudioRingBuffer outRight_{1u << 16};
     std::atomic<bool> playing_{false};
     std::atomic<bool> recording_{false};
     std::atomic<bool> rewind_{false};

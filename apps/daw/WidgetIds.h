@@ -13,7 +13,7 @@ namespace rgsdaw::app {
 
 enum WidgetKind : std::uint32_t {
     kWPlay = 1, kWStop, kWRecord, kWClock, kWTempo, kWMode, kWPatternName, kWPatternPrev, kWPatternNext, kWPatternNew,
-    kWPanelButton, kWMasterMeter,
+    kWPanelButton, kWMasterMeter, kWLoudness,
     kWBrowserSection, kWBrowserItem, kWBrowserBack, kWBrowserSplitter,
     kWPanelClose, kWPanelSplitter, kWPanelBody,
     kWRackRow, kWRackLed, kWRackPan, kWRackVolume, kWRackName, kWRackStep, kWRackAdd,

@@ -109,7 +109,9 @@ void DawApp::TogglePlay() {
         }
         const std::uint64_t from = songMode_ ? BeatFrame(songPositionBeat_) : 0;
         if (streamer_) streamer_->Prime(from); // the takes' first moments are in memory before the transport moves
+        DrainLoudness(); // what played before belongs to the last run
         engine_.Play(from);
+        ResetLoudness();
         lastMeterTime_ = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
     }
 }
@@ -890,6 +892,46 @@ void DawApp::OpenRequested(const std::filesystem::path& project) {
     DamageAll();
 }
 
+void DawApp::ResetLoudness() {
+    loudness_ = std::make_unique<songfile::LoudnessMeter>(device_ ? device_->SampleRate() : 48000.0);
+    loudShown_.clear();
+    damage_.Add(CurrentLayout().tools.loudness);
+}
+
+void DawApp::DrainLoudness() {
+    if (!loudness_) ResetLoudness();
+    loudL_.resize(4096);
+    loudR_.resize(4096);
+    for (std::size_t n; (n = engine_.ReadOutput(loudL_.data(), loudR_.data(), loudL_.size())) > 0;) {
+        loudness_->Add(loudL_.data(), loudR_.data(), n);
+    }
+    const std::string shown = LoudnessText(false);
+    if (shown != loudShown_) {
+        loudShown_ = shown;
+        damage_.Add(CurrentLayout().tools.loudness);
+    }
+}
+
+// The readout: short-term, integrated and true peak; or every value in words.
+std::string DawApp::LoudnessText(bool detail) const {
+    if (!loudness_) return {};
+    auto num = [](std::optional<double> v, const char* unit) {
+        if (!v || *v < -70.0) return std::string("-") + unit; // below the gate: silence
+        char t[32];
+        std::snprintf(t, sizeof t, "%.1f%s", *v, unit);
+        return std::string(t);
+    };
+    if (!detail) {
+        return num(loudness_->ShortTermLufs(), "") + "|" + num(loudness_->IntegratedLufs(), "") + "|" + num(loudness_->TruePeakDbtp(), "");
+    }
+    return "Loudness, measured as the game engine will (EBU R128)\n"
+           "Momentary (0.4 s): " + num(loudness_->MomentaryLufs(), " LUFS") + "\n"
+           "Short-term (3 s): " + num(loudness_->ShortTermLufs(), " LUFS") + "\n"
+           "Integrated (since play): " + num(loudness_->IntegratedLufs(), " LUFS") + "\n"
+           "True peak: " + num(loudness_->TruePeakDbtp(), " dBTP") + "\n"
+           "Click to start over";
+}
+
 void DawApp::StartAudio() {
     std::string error;
     device_ = audio::OpenBestDevice(engine_, "RGS-DAW", error);
@@ -1467,8 +1509,20 @@ void DawApp::FlushTooltip(ui::Painter& p) {
     tooltip_.reset();
     const float s = scale_;
     const float padX = std::round(8 * s);
-    const float h = std::round(22 * s);
-    const float w = std::round(small_->Measure(text) + 2 * padX);
+    // One line per '\n'.
+    std::vector<std::string> lines;
+    for (std::size_t at = 0;;) {
+        const std::size_t nl = text.find('\n', at);
+        lines.push_back(text.substr(at, nl == std::string::npos ? std::string::npos : nl - at));
+        if (nl == std::string::npos) break;
+        at = nl + 1;
+    }
+    const float lineH = std::round(small_->LineHeight() + 3 * s);
+    const float padY = std::round((22 * s - lineH) * 0.5f);
+    const float h = std::round(lineH * static_cast<float>(lines.size()) + 2 * padY);
+    float widest = 0.0f;
+    for (const std::string& l : lines) widest = std::max(widest, small_->Measure(l));
+    const float w = std::round(widest + 2 * padX);
     float x = std::round(anchor.x + (anchor.w - w) * 0.5f);
     x = std::clamp(x, 0.0f, std::max(0.0f, static_cast<float>(pixelWidth_) - w));
     float y = std::round(anchor.y - h - 6 * s);
@@ -1476,7 +1530,10 @@ void DawApp::FlushTooltip(ui::Painter& p) {
     const ui::Rect box{x, y, w, h};
     p.Shadow(box, 5 * s, std::round(8 * s), theme::Sk().shadow, std::round(2 * s));
     p.FillRound(box, 5 * s, theme::Sk().tooltip);
-    small_->Draw(list_, {x + padX, CentredY(box, *small_)}, text, theme::Sk().text);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const ui::Rect row{x, y + padY + lineH * static_cast<float>(i), w, lineH};
+        small_->Draw(list_, {x + padX, CentredY(row, *small_)}, lines[i], i == 0 || lines.size() == 1 ? theme::Sk().text : theme::Sk().textDim);
+    }
 }
 
 void DawApp::DrawPicker(float s, float pad) {
@@ -1623,6 +1680,7 @@ int DawApp::Run() {
             break;
         }
         HandleOpenRequests();
+        DrainLoudness();
         SyncWithDocument();
         effectMetersLive_ = UpdateEffectMeters();
         PollExport();
