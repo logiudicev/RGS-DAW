@@ -119,13 +119,20 @@ if(TARGET rgsdaw::plugins)
     rgsdaw_test_plugin(rgsdaw-test-hang-on-scan bad)
     target_compile_definitions(rgsdaw-test-hang-on-scan PRIVATE RGSDAW_TEST_BAD_SCAN=2)
 
+    # VST3 test plugin as a real bundle: <name>.vst3/Contents/x86_64-linux/<name>.so
+    add_library(rgsdaw-test-vst3 MODULE plugins/TestVst3Plugin.cpp ${RGSDAW_VST3_PLUGIN_ENTRY})
+    target_link_libraries(rgsdaw-test-vst3 PRIVATE rgsdaw::vst3_plugin_sdk)
+    set_target_properties(rgsdaw-test-vst3 PROPERTIES PREFIX "" SUFFIX ".so"
+        LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/good/rgsdaw-test-vst3.vst3/Contents/x86_64-linux")
+
     add_executable(plugin_tests unit/TestMain.cpp plugins/TestPluginHosting.cpp)
     target_link_libraries(plugin_tests PRIVATE rgsdaw::plugins rgsdaw::doctest)
     target_compile_definitions(plugin_tests PRIVATE
         RGSDAW_PLUGHOST="$<TARGET_FILE:plughost>"
         RGSDAW_TEST_PLUGIN_DIR="${RGSDAW_TEST_PLUGIN_DIR}")
     rgsdaw_set_warnings(plugin_tests)
-    add_dependencies(plugin_tests plughost rgsdaw-test-plugins rgsdaw-test-crash-on-scan rgsdaw-test-hang-on-scan)
+    add_dependencies(plugin_tests plughost rgsdaw-test-plugins rgsdaw-test-crash-on-scan rgsdaw-test-hang-on-scan
+        rgsdaw-test-vst3)
     add_test(NAME plugin_tests COMMAND plugin_tests)
     set_tests_properties(plugin_tests PROPERTIES LABELS plugins)
 endif()

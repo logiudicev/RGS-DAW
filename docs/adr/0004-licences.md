@@ -14,7 +14,7 @@ This is a working record, not legal advice; check again before any release.
 | Component | Licence | What it means for us |
 | --- | --- | --- |
 | CLAP headers (1.2.11) | MIT | Free to use; keep the notice |
-| VST3 SDK (3.8 and later) | MIT | Free to use; keep the notice |
+| VST3 SDK (3.8.1; base, pluginterfaces, public.sdk) | MIT | Free to use; keep the notice |
 | SDL3 (3.4.22) | zlib | Free to use |
 | nlohmann/json | MIT | Free to use; keep the notice |
 | doctest | MIT | Tests only |

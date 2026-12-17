@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -25,6 +26,9 @@ const fs::path kBadDir = fs::path(RGSDAW_TEST_PLUGIN_DIR) / "bad";
 const std::string kPluginFile = (kGoodDir / "rgsdaw-test-plugins.clap").string();
 constexpr const char* kGainId = "com.squashedbuggames.test.gain";
 constexpr const char* kCrashId = "com.squashedbuggames.test.crash";
+const std::string kVst3Bundle = (kGoodDir / "rgsdaw-test-vst3.vst3").string();
+constexpr const char* kVst3GainId = "524753445653543347414E3100000001";
+constexpr const char* kVst3CrashId = "52475344565354334352415300000002";
 
 template <typename Pred>
 bool WaitFor(Pred pred, std::chrono::milliseconds timeout) {
@@ -36,8 +40,9 @@ bool WaitFor(Pred pred, std::chrono::milliseconds timeout) {
     return true;
 }
 
-std::shared_ptr<RemotePlugin> LaunchRunning(const char* id, std::atomic<int>& changes) {
-    LaunchInfo info{RGSDAW_PLUGHOST, kPluginFile, id, 48000.0, 256};
+std::shared_ptr<RemotePlugin> LaunchRunning(const char* id, std::atomic<int>& changes,
+                                            const std::string& file = kPluginFile, std::uint32_t maxFrames = 256) {
+    LaunchInfo info{RGSDAW_PLUGHOST, file, id, 48000.0, maxFrames};
     std::string error;
     auto plugin = RemotePlugin::Launch(info, [&] { ++changes; }, error);
     REQUIRE_MESSAGE(plugin != nullptr, error);
@@ -61,7 +66,39 @@ TEST_SUITE("plugins/Scanner") {
 
 TEST_CASE("finds plugin files under the search folders") {
     const auto files = FindPluginFiles({RGSDAW_TEST_PLUGIN_DIR});
-    CHECK(files.size() == 3);
+    CHECK(files.size() == 4);
+    // A .vst3 bundle is listed once, as the bundle folder, not its insides.
+    CHECK(std::count(files.begin(), files.end(), fs::path(kVst3Bundle)) == 1);
+}
+
+TEST_CASE("scans a VST3 bundle out of process") {
+    const fs::path cache = fs::temp_directory_path() / "rgsdaw-test-vst3-cache.tsv";
+    fs::remove(cache);
+    const auto first = ScanPlugins(RGSDAW_PLUGHOST, {kVst3Bundle}, cache, 5000);
+    REQUIRE(first.plugins.size() == 2);
+    CHECK(first.failures.empty());
+    CHECK(first.plugins[0].id == kVst3GainId);
+    CHECK(first.plugins[0].name == "RGS Test Gain VST3");
+    CHECK(first.plugins[0].vendor == "Squashed Bug Games");
+    CHECK(first.plugins[0].version == "1.0.0");
+    CHECK(first.plugins[0].features == "Fx");
+    CHECK(std::string(FormatOf(first.plugins[0].path)) == "VST3");
+    CHECK(std::string(FormatOf(kPluginFile)) == "CLAP");
+    CHECK(std::string(FormatOf(kVst3Bundle + "/")) == "VST3");
+    CHECK(first.plugins[1].id == kVst3CrashId);
+    const auto second = ScanPlugins(RGSDAW_PLUGHOST, {kVst3Bundle}, cache, 5000);
+    CHECK(second.filesCached == 1); // the bundle's binary is what's stamped
+    CHECK(second.plugins.size() == 2);
+    fs::remove(cache);
+}
+
+TEST_CASE("a folder named .vst3 with no binary inside is reported") {
+    const fs::path fake = fs::temp_directory_path() / "rgsdaw-empty.vst3";
+    fs::create_directories(fake);
+    const auto result = ScanPlugins(RGSDAW_PLUGHOST, {fake}, {}, 5000);
+    CHECK(result.plugins.empty());
+    CHECK(result.failures.size() == 1);
+    fs::remove_all(fake);
 }
 
 TEST_CASE("scans a plugin file out of process and caches the result") {
@@ -196,6 +233,78 @@ TEST_CASE("destroying a running plugin ends its host process") {
 TEST_CASE("asking a plugin without a window for its editor reports it") {
     std::atomic<int> changes{0};
     auto plugin = LaunchRunning(kGainId, changes);
+    const int before = changes.load();
+    plugin->ShowEditor();
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 5s));
+    CHECK(plugin->Message().find("has no window") != std::string::npos);
+    CHECK(plugin->GetState() == RemotePlugin::State::Running);
+}
+
+TEST_CASE("VST3: audio goes through with exactly one block of latency") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kVst3GainId, changes, kVst3Bundle);
+    CHECK(plugin->PluginName() == "RGS Test Gain VST3");
+    constexpr std::size_t kFrames = 256;
+    std::vector<float> l(kFrames), r(kFrames), prevL(kFrames), prevR(kFrames);
+    bool allMatch = true;
+    for (int block = 0; block < 200; ++block) {
+        FillBlock(l, r, block);
+        const std::vector<float> dryL = l;
+        const std::vector<float> dryR = r;
+        plugin->Process(l.data(), r.data(), kFrames);
+        if (block == 0) {
+            CHECK(l == std::vector<float>(kFrames, 0.0f));
+        } else {
+            for (std::size_t i = 0; i < kFrames; ++i) {
+                allMatch = allMatch && std::fabs(l[i] - prevL[i] * 0.5f) < 1e-7f && std::fabs(r[i] - prevR[i] * 0.5f) < 1e-7f;
+            }
+        }
+        prevL = dryL;
+        prevR = dryR;
+        REQUIRE(WaitFor([&] { return plugin->AllSentBlocksDone(); }, 1s));
+    }
+    CHECK(allMatch);
+    CHECK(plugin->LateBlocks() == 0);
+}
+
+TEST_CASE("VST3: a crashing plugin takes down only its own process") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kVst3CrashId, changes, kVst3Bundle, 128);
+    const int pid = plugin->ProcessId();
+    constexpr std::size_t kFrames = 128;
+    std::vector<float> l(kFrames), r(kFrames);
+    int blocks = 0;
+    while (plugin->GetState() == RemotePlugin::State::Running && blocks < 2000) {
+        FillBlock(l, r, blocks + 1);
+        plugin->Process(l.data(), r.data(), kFrames);
+        ++blocks;
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(WaitFor([&] { return plugin->GetState() == RemotePlugin::State::Crashed; }, 5s));
+    CHECK(blocks >= 99);
+    CHECK(plugin->Message().find("SIGSEGV") != std::string::npos);
+    CHECK(kill(pid, 0) != 0);
+    FillBlock(l, r, 7);
+    plugin->Process(l.data(), r.data(), kFrames);
+    CHECK(l == std::vector<float>(kFrames, 0.0f));
+}
+
+TEST_CASE("VST3: a bad or unknown class id fails with a clear message") {
+    for (const char* id : {"not-hex", "00000000000000000000000000000000"}) {
+        LaunchInfo info{RGSDAW_PLUGHOST, kVst3Bundle, id, 48000.0, 256};
+        std::string error;
+        auto plugin = RemotePlugin::Launch(info, nullptr, error);
+        REQUIRE(plugin != nullptr);
+        REQUIRE(WaitFor([&] { return plugin->GetState() != RemotePlugin::State::Starting; }, 10s));
+        CHECK(plugin->GetState() == RemotePlugin::State::Failed);
+        const std::string& msg = plugin->Message();
+        CHECK((msg.find("bad VST3 class id") != std::string::npos || msg.find("not found") != std::string::npos));
+    }
+}
+
+TEST_CASE("VST3: asking a plugin without a window for its editor reports it") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kVst3GainId, changes, kVst3Bundle);
     const int before = changes.load();
     plugin->ShowEditor();
     REQUIRE(WaitFor([&] { return changes.load() > before; }, 5s));

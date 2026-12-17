@@ -33,10 +33,14 @@ struct ScanResult {
     int filesCached = 0;
 };
 
-// $CLAP_PATH entries first, then ~/.clap, /usr/lib/clap, /usr/local/lib/clap.
+// $CLAP_PATH entries first, then ~/.clap, /usr/lib/clap, /usr/local/lib/clap;
+// then $VST3_PATH, ~/.vst3, /usr/lib/vst3, /usr/local/lib/vst3.
 std::vector<std::filesystem::path> DefaultSearchPaths();
 
-// Every *.clap file under the given folders (one level of bundles deep).
+// "CLAP" or "VST3", from the file name.
+const char* FormatOf(const std::filesystem::path& file);
+
+// Every *.clap file and *.vst3 bundle under the given folders (two levels deep).
 std::vector<std::filesystem::path> FindPluginFiles(const std::vector<std::filesystem::path>& folders);
 
 // Scans `files`, using and updating `cacheFile` (created if missing; an

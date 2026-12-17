@@ -36,6 +36,19 @@ std::vector<fs::path> DefaultSearchPaths() {
     }
     paths.emplace_back("/usr/lib/clap");
     paths.emplace_back("/usr/local/lib/clap");
+    // VST3 (Steinberg's Linux locations).
+    if (const char* env = std::getenv("VST3_PATH")) {
+        std::stringstream list(env);
+        std::string entry;
+        while (std::getline(list, entry, ':')) {
+            if (!entry.empty()) paths.emplace_back(entry);
+        }
+    }
+    if (const char* home = std::getenv("HOME")) {
+        paths.push_back(fs::path(home) / ".vst3");
+    }
+    paths.emplace_back("/usr/lib/vst3");
+    paths.emplace_back("/usr/local/lib/vst3");
     return paths;
 }
 
@@ -51,6 +64,12 @@ fs::path DefaultCacheFile() {
     return base / "rgs-daw" / "plugin-cache.tsv";
 }
 
+const char* FormatOf(const fs::path& file) {
+    fs::path p = file;
+    if (!p.has_filename()) p = p.parent_path(); // trailing slash on a bundle
+    return p.extension() == ".vst3" ? "VST3" : "CLAP";
+}
+
 std::vector<fs::path> FindPluginFiles(const std::vector<fs::path>& folders) {
     std::vector<fs::path> files;
     for (const fs::path& folder : folders) {
@@ -59,8 +78,13 @@ std::vector<fs::path> FindPluginFiles(const std::vector<fs::path>& folders) {
         for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
              it != end; it.increment(ec)) {
             if (ec) break;
-            if (it->path().extension() == ".clap" && it->is_regular_file(ec)) {
+            const auto ext = it->path().extension();
+            if (ext == ".clap" && it->is_regular_file(ec)) {
                 files.push_back(it->path());
+            } else if (ext == ".vst3" && it->is_directory(ec)) {
+                files.push_back(it->path()); // a bundle: plughost finds the binary inside
+                it.disable_recursion_pending();
+                continue;
             }
             if (it.depth() >= 2) it.disable_recursion_pending();
         }
@@ -79,8 +103,13 @@ struct FileStamp {
     bool operator==(const FileStamp&) const = default;
 };
 
-FileStamp StampOf(const fs::path& file) {
+FileStamp StampOf(const fs::path& path) {
     std::error_code ec;
+    // For a .vst3 bundle, the binary inside is what changes.
+    fs::path file = path;
+    if (fs::is_directory(path, ec)) {
+        file = path / "Contents" / "x86_64-linux" / (path.stem().string() + ".so");
+    }
     FileStamp s;
     s.size = fs::file_size(file, ec);
     s.mtime = static_cast<long long>(fs::last_write_time(file, ec).time_since_epoch().count());

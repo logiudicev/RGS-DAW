@@ -1,0 +1,347 @@
+// CLAP plugins in plughost.
+
+#include "PluginInstance.h"
+
+#include "rgsdaw/plugins/Protocol.h"
+
+#include <clap/clap.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <thread>
+
+#include <dlfcn.h>
+#include <poll.h>
+
+namespace plughost {
+
+namespace {
+
+using rgsdaw::plugins::JoinFields;
+
+struct ClapLibrary {
+    void* handle = nullptr;
+    const clap_plugin_entry_t* entry = nullptr;
+    const clap_plugin_factory_t* factory = nullptr;
+
+    bool Open(const std::string& path, std::string& error) {
+        handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (handle == nullptr) {
+            error = std::string("cannot open plugin: ") + dlerror();
+            return false;
+        }
+        entry = static_cast<const clap_plugin_entry_t*>(dlsym(handle, "clap_entry"));
+        if (entry == nullptr) {
+            error = "not a CLAP plugin (no clap_entry)";
+            return false;
+        }
+        if (!clap_version_is_compatible(entry->clap_version)) {
+            error = "incompatible CLAP version";
+            entry = nullptr;
+            return false;
+        }
+        if (!entry->init(path.c_str())) {
+            error = "plugin entry failed to initialise";
+            entry = nullptr;
+            return false;
+        }
+        factory = static_cast<const clap_plugin_factory_t*>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
+        if (factory == nullptr) {
+            error = "plugin has no plugin factory";
+            return false;
+        }
+        return true;
+    }
+
+    ~ClapLibrary() {
+        if (entry != nullptr) entry->deinit();
+        if (handle != nullptr) dlclose(handle);
+    }
+};
+
+std::string JoinFeatures(const char* const* features) {
+    std::string out;
+    for (int i = 0; features != nullptr && features[i] != nullptr; ++i) {
+        if (!out.empty()) out += ",";
+        out += features[i];
+    }
+    return out;
+}
+
+class ClapInstance final : public PluginInstance {
+public:
+    explicit ClapInstance(HostLoop& loop) : loop_(loop) {
+        host_.clap_version = CLAP_VERSION;
+        host_.host_data = this;
+        host_.name = "RGS-DAW";
+        host_.vendor = "Squashed Bug Games";
+        host_.url = "https://github.com/logiudicev/RGS-DAW";
+        host_.version = "0.0.1";
+        host_.get_extension = &ClapInstance::GetExtension;
+        host_.request_restart = [](const clap_host_t*) {};
+        host_.request_process = [](const clap_host_t*) {};
+        host_.request_callback = [](const clap_host_t* h) {
+            ClapInstance* self = Self(h);
+            self->loop_.Post([self] {
+                if (self->plugin_ != nullptr) self->plugin_->on_main_thread(self->plugin_);
+            });
+        };
+    }
+
+    ~ClapInstance() override {
+        if (EditorOpen()) CloseEditor();
+        if (plugin_ != nullptr) {
+            if (active_) plugin_->deactivate(plugin_);
+            plugin_->destroy(plugin_);
+        }
+    }
+
+    bool Load(const std::string& path, const std::string& id, double sampleRate, std::uint32_t maxFrames,
+              std::string& error) override {
+        if (!library_.Open(path, error)) return false;
+        plugin_ = library_.factory->create_plugin(library_.factory, &host_, id.c_str());
+        if (plugin_ == nullptr) {
+            error = "plugin " + id + " not found in " + path;
+            return false;
+        }
+        if (!plugin_->init(plugin_)) {
+            error = "plugin failed to initialise";
+            return false;
+        }
+        name_ = plugin_->desc->name ? plugin_->desc->name : id;
+        // Stereo main output required; the main input is optional (instruments).
+        const auto* ports = static_cast<const clap_plugin_audio_ports_t*>(plugin_->get_extension(plugin_, CLAP_EXT_AUDIO_PORTS));
+        if (ports != nullptr) {
+            clap_audio_port_info_t info{};
+            if (ports->count(plugin_, false) == 0 || !ports->get(plugin_, 0, false, &info) || info.channel_count != 2) {
+                error = "only plugins with a stereo output are supported in this version";
+                return false;
+            }
+            inputChannels_ = 0;
+            if (ports->count(plugin_, true) > 0 && ports->get(plugin_, 0, true, &info)) {
+                inputChannels_ = std::min<std::uint32_t>(info.channel_count, 2);
+            }
+        }
+        if (!plugin_->activate(plugin_, sampleRate, 1, maxFrames)) {
+            error = "plugin failed to activate";
+            return false;
+        }
+        active_ = true;
+        return true;
+    }
+
+    std::string Name() const override { return name_; }
+    std::uint32_t InputChannels() const override { return inputChannels_; }
+
+    bool StartProcessing() override {
+        audioThread_.store(std::this_thread::get_id());
+        return plugin_->start_processing(plugin_);
+    }
+
+    void Process(float* const* in, float* const* out, std::uint32_t frames) override {
+        float* inPtrs[2] = {in != nullptr ? in[0] : nullptr, in != nullptr ? in[inputChannels_ > 1 ? 1 : 0] : nullptr};
+        float* outPtrs[2] = {out[0], out[1]};
+        clap_audio_buffer_t inBuffer{inPtrs, nullptr, std::max<std::uint32_t>(inputChannels_, 1), 0, 0};
+        clap_audio_buffer_t outBuffer{outPtrs, nullptr, 2, 0, 0};
+        clap_process_t process{};
+        process.steady_time = steadyTime_;
+        process.frames_count = frames;
+        process.audio_inputs = inputChannels_ > 0 ? &inBuffer : nullptr;
+        process.audio_inputs_count = inputChannels_ > 0 ? 1 : 0;
+        process.audio_outputs = &outBuffer;
+        process.audio_outputs_count = 1;
+        process.in_events = &inEvents_;
+        process.out_events = &outEvents_;
+        plugin_->process(plugin_, &process);
+        steadyTime_ += frames;
+    }
+
+    void StopProcessing() override { plugin_->stop_processing(plugin_); }
+
+    bool OpenEditor(std::string& error) override {
+        const auto* gui = Gui();
+        if (gui == nullptr) {
+            error = name_ + " has no window";
+            return false;
+        }
+        // Floating first: the plugin owns its own top-level window.
+        if (gui->is_api_supported(plugin_, CLAP_WINDOW_API_X11, true) && gui->create(plugin_, CLAP_WINDOW_API_X11, true)) {
+            gui->suggest_title(plugin_, name_.c_str());
+            gui->show(plugin_);
+            floating_ = true;
+            return true;
+        }
+        if (!gui->is_api_supported(plugin_, CLAP_WINDOW_API_X11, false)) {
+            error = name_ + " has no X11 window";
+            return false;
+        }
+        if (!gui->create(plugin_, CLAP_WINDOW_API_X11, false)) {
+            error = name_ + " failed to create its window";
+            return false;
+        }
+        std::uint32_t w = 640;
+        std::uint32_t h = 400;
+        gui->get_size(plugin_, &w, &h);
+        unsigned long xid = 0;
+        if (!loop_.CreateEditorWindow(name_, static_cast<int>(w), static_cast<int>(h), xid, error)) {
+            gui->destroy(plugin_);
+            return false;
+        }
+        clap_window_t parent{};
+        parent.api = CLAP_WINDOW_API_X11;
+        parent.x11 = xid;
+        if (!gui->set_parent(plugin_, &parent)) {
+            gui->destroy(plugin_);
+            loop_.DestroyEditorWindow();
+            error = name_ + " could not attach its window";
+            return false;
+        }
+        gui->show(plugin_);
+        embedded_ = true;
+        return true;
+    }
+
+    bool EditorOpen() const override { return floating_ || embedded_; }
+
+    void CloseEditor() override {
+        const auto* gui = Gui();
+        if (gui != nullptr && EditorOpen()) {
+            gui->hide(plugin_);
+            gui->destroy(plugin_);
+        }
+        if (embedded_) loop_.DestroyEditorWindow();
+        floating_ = embedded_ = false;
+    }
+
+private:
+    static ClapInstance* Self(const clap_host_t* h) { return static_cast<ClapInstance*>(h->host_data); }
+    const clap_plugin_gui_t* Gui() const {
+        return static_cast<const clap_plugin_gui_t*>(plugin_->get_extension(plugin_, CLAP_EXT_GUI));
+    }
+
+    static const void* GetExtension(const clap_host_t* h, const char* id) {
+        ClapInstance* self = Self(h);
+        if (std::strcmp(id, CLAP_EXT_LOG) == 0) return &self->log_;
+        if (std::strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) return &self->threadCheck_;
+        if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) return &self->timers_;
+        if (std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT) == 0) return &self->fds_;
+        if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &self->gui_;
+        if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &self->params_;
+        if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &self->latency_;
+        return nullptr;
+    }
+
+    // Host extensions, mapped onto HostLoop.
+    clap_host_log_t log_{[](const clap_host_t*, clap_log_severity severity, const char* msg) {
+        std::fprintf(stderr, "plughost [plugin log %d]: %s\n", static_cast<int>(severity), msg);
+    }};
+    clap_host_thread_check_t threadCheck_{
+        [](const clap_host_t* h) { return std::this_thread::get_id() == Self(h)->loop_.MainThread(); },
+        [](const clap_host_t* h) { return std::this_thread::get_id() == Self(h)->audioThread_.load(); }};
+    clap_host_timer_support_t timers_{
+        [](const clap_host_t* h, std::uint32_t periodMs, clap_id* id) {
+            ClapInstance* self = Self(h);
+            const clap_id clapId = self->nextTimer_++;
+            self->timerIds_[clapId] = self->loop_.AddTimer(periodMs, [self, clapId] {
+                const auto* ts = static_cast<const clap_plugin_timer_support_t*>(
+                    self->plugin_->get_extension(self->plugin_, CLAP_EXT_TIMER_SUPPORT));
+                if (ts != nullptr) ts->on_timer(self->plugin_, clapId);
+            });
+            *id = clapId;
+            return true;
+        },
+        [](const clap_host_t* h, clap_id id) {
+            ClapInstance* self = Self(h);
+            const auto it = self->timerIds_.find(id);
+            if (it == self->timerIds_.end()) return false;
+            self->loop_.RemoveTimer(it->second);
+            self->timerIds_.erase(it);
+            return true;
+        }};
+    static short ToPoll(clap_posix_fd_flags_t flags) {
+        short events = 0;
+        if (flags & CLAP_POSIX_FD_READ) events |= POLLIN;
+        if (flags & CLAP_POSIX_FD_WRITE) events |= POLLOUT;
+        return events;
+    }
+    static bool WatchFd(const clap_host_t* h, int fd, clap_posix_fd_flags_t flags) {
+        ClapInstance* self = Self(h);
+        self->loop_.AddFd(fd, ToPoll(flags), [self, fd](short revents) {
+            clap_posix_fd_flags_t f = 0;
+            if (revents & POLLIN) f |= CLAP_POSIX_FD_READ;
+            if (revents & POLLOUT) f |= CLAP_POSIX_FD_WRITE;
+            if (revents & (POLLERR | POLLHUP)) f |= CLAP_POSIX_FD_ERROR;
+            const auto* pfd = static_cast<const clap_plugin_posix_fd_support_t*>(
+                self->plugin_->get_extension(self->plugin_, CLAP_EXT_POSIX_FD_SUPPORT));
+            if (pfd != nullptr && f != 0) pfd->on_fd(self->plugin_, fd, f);
+        });
+        return true;
+    }
+    clap_host_posix_fd_support_t fds_{WatchFd, WatchFd, [](const clap_host_t* h, int fd) {
+                                          Self(h)->loop_.RemoveFd(fd);
+                                          return true;
+                                      }};
+    clap_host_gui_t gui_{
+        [](const clap_host_t*) {},
+        [](const clap_host_t* h, std::uint32_t w, std::uint32_t hgt) {
+            Self(h)->loop_.ResizeEditorWindow(static_cast<int>(w), static_cast<int>(hgt));
+            return true;
+        },
+        [](const clap_host_t*) { return true; },
+        [](const clap_host_t*) { return true; },
+        [](const clap_host_t* h, bool) {
+            ClapInstance* self = Self(h);
+            self->loop_.Post([self] {
+                self->CloseEditor();
+                if (self->onEditorClosed_) self->onEditorClosed_();
+            });
+        }};
+    clap_host_params_t params_{[](const clap_host_t*, clap_param_rescan_flags) {},
+                               [](const clap_host_t*, clap_id, clap_param_clear_flags) {},
+                               [](const clap_host_t*) {}};
+    clap_host_latency_t latency_{[](const clap_host_t*) {}};
+
+    clap_input_events_t inEvents_{nullptr, [](const clap_input_events_t*) -> std::uint32_t { return 0; },
+                                  [](const clap_input_events_t*, std::uint32_t) -> const clap_event_header_t* { return nullptr; }};
+    clap_output_events_t outEvents_{nullptr, [](const clap_output_events_t*, const clap_event_header_t*) { return true; }};
+
+    HostLoop& loop_;
+    clap_host_t host_{};
+    ClapLibrary library_;
+    const clap_plugin_t* plugin_ = nullptr;
+    std::string name_;
+    std::uint32_t inputChannels_ = 2;
+    bool active_ = false;
+    bool floating_ = false;
+    bool embedded_ = false;
+    std::int64_t steadyTime_ = 0;
+    std::atomic<std::thread::id> audioThread_{};
+    clap_id nextTimer_ = 1;
+    std::map<clap_id, HostLoop::TimerId> timerIds_;
+};
+
+} // namespace
+
+std::unique_ptr<PluginInstance> CreateClapInstance(HostLoop& loop) { return std::make_unique<ClapInstance>(loop); }
+
+void ScanClap(const std::string& path) {
+    ClapLibrary library;
+    std::string error;
+    if (!library.Open(path, error)) {
+        std::printf("%s\n", JoinFields({"error", error}).c_str());
+        return;
+    }
+    const std::uint32_t count = library.factory->get_plugin_count(library.factory);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const clap_plugin_descriptor_t* d = library.factory->get_plugin_descriptor(library.factory, i);
+        if (d == nullptr || d->id == nullptr) continue;
+        std::printf("%s\n", JoinFields({"plugin", d->id, d->name ? d->name : d->id, d->vendor ? d->vendor : "",
+                                        d->version ? d->version : "", JoinFeatures(d->features)})
+                                .c_str());
+    }
+}
+
+} // namespace plughost

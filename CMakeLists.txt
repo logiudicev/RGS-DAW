@@ -27,6 +27,7 @@ add_subdirectory(libs/audio)
 add_subdirectory(libs/model)
 # Out-of-process plugin hosting is Linux-only in milestone 1.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(Vst3Sdk)
     add_subdirectory(libs/plugins)
     add_subdirectory(apps/plughost)
 endif()

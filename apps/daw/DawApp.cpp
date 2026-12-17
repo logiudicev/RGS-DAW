@@ -395,7 +395,8 @@ std::vector<PickerItem> DawApp::PluginPickerItems(std::uint32_t trackId) {
         {
             for (const plugins::PluginInfo& p : scanResult_.plugins) {
                 model::PluginRef ref{p.path, p.id, p.name};
-                items.push_back({p.name, p.vendor, [this, trackId, ref] {
+                const std::string detail = p.vendor.empty() ? plugins::FormatOf(p.path) : p.vendor + "  " + plugins::FormatOf(p.path);
+                items.push_back({p.name, detail, [this, trackId, ref] {
                     controller_.Select(trackId);
                     controller_.SetPluginForSelected(ref);
                 }});
@@ -406,7 +407,7 @@ std::vector<PickerItem> DawApp::PluginPickerItems(std::uint32_t trackId) {
             if (!scanDone_) {
                 items.push_back({"Still scanning for plugins...", "", nullptr});
             } else if (items.empty()) {
-                items.push_back({"No CLAP plugins found (set CLAP_PATH or use ~/.clap)", "", nullptr});
+                items.push_back({"No plugins found (CLAP in ~/.clap, VST3 in ~/.vst3)", "", nullptr});
             }
         }
     }
