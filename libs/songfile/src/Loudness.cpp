@@ -14,7 +14,7 @@ double EnergyToLufs(double meanSquare) { return -0.691 + 10.0 * std::log10(meanS
 } // namespace
 
 LoudnessMeter::LoudnessMeter(double sampleRate)
-    : sampleRate_(sampleRate), step_(static_cast<std::size_t>(std::lround(sampleRate * 0.1))) {
+    : step_(static_cast<std::size_t>(std::lround(sampleRate * 0.1))) {
     // K-weighting for any sample rate (the BS.1770 filters, as derived for
     // libebur128): a high shelf, then a high pass.
     {

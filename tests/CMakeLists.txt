@@ -44,6 +44,7 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestPlaylistGeometry.cpp
     unit/dsp/TestEffects.cpp
     unit/dsp/TestTimeEffects.cpp
+    unit/dsp/TestSpectrum.cpp
     unit/dsp/TestSampler.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE

@@ -138,6 +138,8 @@ void DawApp::OpenInsertEditor(model::InsertOwner owner, std::uint32_t slotId) {
     if (!(effectEditor_.open && !effectEditor_.sampler && effectEditor_.slotId == slotId)) {
         effectEditor_.dragParam.clear();
         effectEditor_.dragBand = -1;
+        effectEditor_.spectrum.Clear(); // another effect: start the analyser over
+        effectEditor_.spectrumTicks = 0;
     }
     effectEditor_.open = true;
     effectEditor_.sampler = false;
@@ -190,6 +192,16 @@ bool DawApp::UpdateEffectMeters() {
         return playing;
     }
     auto fx = EffectFor(effectEditor_.slotId);
+    if (auto* eq = dynamic_cast<dsp::Eq*>(fx.get())) {
+        // The analyser: redraw while there is something to show (audio
+        // coming through, or the levels still falling).
+        const std::uint64_t now = SDL_GetTicksNS();
+        const double dt = effectEditor_.spectrumTicks == 0 ? 0.0 : static_cast<double>(now - effectEditor_.spectrumTicks) * 1e-9;
+        effectEditor_.spectrumTicks = now;
+        const bool visible = effectEditor_.spectrum.Update(eq->Tap(), effectsRate_, std::min(dt, 0.25));
+        if (visible) DamageAll();
+        return visible;
+    }
     if (!fx || !fx->HasMeters()) return false;
     // Nothing went through it since last time: show it idle, stop redrawing.
     const std::uint32_t blocks = fx->BlocksProcessed();
@@ -552,6 +564,22 @@ void DawApp::DrawEffectEditor(ui::Painter& p) {
             if (db != 0.0f) {
                 const std::string t = (db > 0 ? "+" : "") + std::to_string(static_cast<int>(db));
                 small_->Draw(list_, {graph.x + std::round(4 * s), gy - small_->LineHeight() - std::round(1 * s)}, t, theme::Sk().textFaint);
+            }
+        }
+        // The analyser behind the curves: what comes out of the EQ, -84..0 dBFS
+        // over the graph's height, as thin columns.
+        {
+            const ui::Color fill = theme::WithAlpha(theme::Sk().accent, 70);
+            const ui::Color fade = theme::WithAlpha(theme::Sk().accent, 8);
+            const ui::Color top = theme::WithAlpha(theme::Sk().accent, 150);
+            const float colW = std::max(1.0f, std::round(2 * s));
+            for (float gx = graph.x; gx < graph.Right(); gx += colW) {
+                const float db = ed.spectrum.LevelDb(static_cast<double>(EqHz(graph, gx + colW * 0.5f)));
+                if (db <= -84.0f) continue;
+                const float frac = std::clamp((db + 84.0f) / 84.0f, 0.0f, 1.0f);
+                const float h = std::round(graph.h * frac);
+                p.FillGradientV({gx, graph.Bottom() - h, colW, h}, fill, fade);
+                p.Fill({gx, graph.Bottom() - h, colW, std::max(1.0f, std::round(s))}, top);
             }
         }
         // The active band's own shape, faint; then the whole curve.

@@ -24,6 +24,7 @@
 #include "rgsdaw/audio/Recorder.h"
 #include "rgsdaw/dsp/Effect.h"
 #include "rgsdaw/dsp/Sampler.h"
+#include "rgsdaw/dsp/Spectrum.h"
 #include "StemExport.h"
 #include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/NoteSelection.h"
@@ -261,6 +262,8 @@ private:
         float dragFreq = 0.0f, dragGain = 0.0f;
         float meter0 = 0.0f, meter1 = -180.0f; // the effect's meters as last drawn
         std::uint32_t meterBlocks = 0;          // its block count when last read
+        dsp::SpectrumView spectrum;             // the EQ's analyser
+        std::uint64_t spectrumTicks = 0;        // SDL ticks (ns) at its last update
     } effectEditor_;
     bool effectMetersLive_ = false;
     double effectsRate_ = 0.0; // the rate effects_ were prepared at

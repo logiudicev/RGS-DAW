@@ -39,7 +39,6 @@ private:
             return y;
         }
     };
-    double sampleRate_;
     std::array<Biquad, 2> shelf_{};
     std::array<Biquad, 2> highPass_{};
     std::size_t step_;         // 100 ms of frames

@@ -5,6 +5,7 @@
 
 #include "rgsdaw/dsp/Biquad.h"
 #include "rgsdaw/dsp/Effect.h"
+#include "rgsdaw/dsp/Spectrum.h"
 
 namespace rgsdaw::dsp {
 
@@ -30,6 +31,8 @@ public:
     // The curve the parameters describe, in dB at `freq` (for drawing).
     double ResponseDb(double freq) const noexcept;
     static FilterType TypeOf(int band) noexcept;
+    // Its output, for the editor's spectrum analyser.
+    const SpectrumTap& Tap() const noexcept { return tap_; }
 
 protected:
     void OnPrepare(double sampleRate, std::uint32_t maxFrames) override;
@@ -45,6 +48,7 @@ private:
     void Smooth(bool snap) noexcept;
     BandState bands_[kBands];
     double output_ = 1.0;
+    SpectrumTap tap_;
 };
 
 } // namespace rgsdaw::dsp

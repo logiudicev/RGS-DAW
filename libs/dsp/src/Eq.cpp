@@ -120,6 +120,7 @@ void Eq::ProcessBlock(float* left, float* right, std::uint32_t frames) noexcept 
             right[i] *= out;
         }
     }
+    tap_.Write(left, right, frames); // what comes out, for the window's analyser
 }
 
 double Eq::ResponseDb(double freq) const noexcept {

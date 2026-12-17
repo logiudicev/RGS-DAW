@@ -6,6 +6,7 @@ add_library(rgsdaw_dsp STATIC
     src/Effect.cpp
     src/Biquad.cpp
     src/Eq.cpp
+    src/Spectrum.cpp
     src/Compressor.cpp
     src/Dynamics.cpp
     src/Delay.cpp
