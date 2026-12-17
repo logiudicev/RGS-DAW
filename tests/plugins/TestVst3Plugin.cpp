@@ -1,7 +1,10 @@
 // Test VST3 plugin for the plugin host tests. Never shipped.
 // Built as the bundle rgsdaw-test-vst3.vst3/Contents/x86_64-linux/rgsdaw-test-vst3.so
 // with two classes, matching the CLAP test plugins:
-//   RGS Test Gain VST3   halves the signal
+//   RGS Test Gain VST3   halves the signal. Saved settings: the gain. A block
+//                        with a sample above 0.99 stands in for a knob turn:
+//                        the gain drops to 0.25 and an output parameter
+//                        change reports it.
 //   RGS Test Crash VST3  passes audio through, then crashes the host process
 //                        (SIGSEGV) on its 100th block
 //   RGS Test Synth VST3  instrument: a sine per held note, level 0.25 x velocity
@@ -12,10 +15,13 @@
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 
 #include "pluginterfaces/vst/ivstevents.h"
+#include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/base/ibstream.h"
 #include "public.sdk/source/common/pluginview.h"
 
 #include "TestPluginWindow.h"
 
+#include <atomic>
 #include <cmath>
 #include <csignal>
 #include <cstring>
@@ -67,7 +73,21 @@ public:
             CrashNow();
         }
         if (data.numSamples <= 0 || data.numInputs < 1 || data.numOutputs < 1) return kResultOk;
-        const float gain = crashes_ ? 1.0f : 0.5f;
+        if (!crashes_ && !turned_) {
+            bool loud = false;
+            for (int32 i = 0; i < data.numSamples; ++i) loud = loud || data.inputs[0].channelBuffers32[0][i] > 0.99f;
+            if (loud) {
+                turned_ = true;
+                gain_ = 0.25f;
+                int32 index = 0;
+                if (data.outputParameterChanges != nullptr) {
+                    if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(0, index)) {
+                        q->addPoint(0, 0.25, index);
+                    }
+                }
+            }
+        }
+        const float gain = crashes_ ? 1.0f : gain_.load();
         for (int32 ch = 0; ch < 2; ++ch) {
             const float* in = data.inputs[0].channelBuffers32[ch];
             float* out = data.outputs[0].channelBuffers32[ch];
@@ -76,9 +96,31 @@ public:
         return kResultOk;
     }
 
+    tresult PLUGIN_API getState(IBStream* state) override {
+        if (state == nullptr) return kInvalidArgument;
+        char data[8] = {'R', 'G', 'S', 'T'};
+        const float g = gain_;
+        std::memcpy(data + 4, &g, 4);
+        int32 written = 0;
+        return state->write(data, 8, &written) == kResultOk && written == 8 ? kResultOk : kResultFalse;
+    }
+    tresult PLUGIN_API setState(IBStream* state) override {
+        if (state == nullptr) return kInvalidArgument;
+        char data[8];
+        int32 got = 0;
+        if (state->read(data, 8, &got) != kResultOk || got != 8 || std::memcmp(data, "RGST", 4) != 0) return kResultFalse;
+        float g = 0.0f;
+        std::memcpy(&g, data + 4, 4);
+        if (!std::isfinite(g)) return kResultFalse;
+        gain_ = g;
+        return kResultOk;
+    }
+
 private:
     bool crashes_;
     int blocks_ = 0;
+    bool turned_ = false;
+    std::atomic<float> gain_{0.5f};
 };
 
 #if SMTG_OS_WINDOWS

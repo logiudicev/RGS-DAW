@@ -1,6 +1,7 @@
 // Integration tests for out-of-process plugin hosting: they start the real
 // plughost with the test plugins and exchange audio through shared memory.
 
+#include "rgsdaw/plugins/Protocol.h"
 #include "rgsdaw/plugins/RemotePlugin.h"
 #include "rgsdaw/plugins/Scanner.h"
 
@@ -14,6 +15,8 @@
 #include <filesystem>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 using namespace rgsdaw::plugins;
 namespace fs = std::filesystem;
@@ -45,7 +48,7 @@ bool WaitFor(Pred pred, std::chrono::milliseconds timeout) {
 
 std::shared_ptr<RemotePlugin> LaunchRunning(const char* id, std::atomic<int>& changes,
                                             const std::string& file = kPluginFile, std::uint32_t maxFrames = 256) {
-    LaunchInfo info{RGSDAW_PLUGHOST, file, id, 48000.0, maxFrames};
+    LaunchInfo info{RGSDAW_PLUGHOST, file, id, 48000.0, maxFrames, {}};
     std::string error;
     auto plugin = RemotePlugin::Launch(info, [&] { ++changes; }, error);
     REQUIRE_MESSAGE(plugin != nullptr, error);
@@ -196,6 +199,43 @@ TEST_CASE("a file that isn't a plugin is reported") {
 
 } // TEST_SUITE
 
+TEST_SUITE("plugins/Protocol") {
+
+TEST_CASE("base64 round-trips any bytes and rejects bad text") {
+    std::string bytes;
+    for (int n = 0; n < 300; ++n) {
+        std::string in;
+        for (int i = 0; i < n; ++i) in += static_cast<char>((i * 37 + n * 11) & 0xFF);
+        const std::string text = EncodeBase64(in);
+        CHECK(text.size() == static_cast<std::size_t>((n + 2) / 3 * 4));
+        REQUIRE(DecodeBase64(text, bytes));
+        CHECK(bytes == in);
+    }
+    CHECK(EncodeBase64("Man") == "TWFu");
+    CHECK(EncodeBase64("Ma") == "TWE=");
+    CHECK(EncodeBase64("M") == "TQ==");
+    CHECK(!DecodeBase64("abc", bytes));
+    CHECK(!DecodeBase64("ab!d", bytes));
+    CHECK(!DecodeBase64("a=bc", bytes));
+}
+
+TEST_CASE("a line megabytes long is read whole") {
+    int fds[2];
+    REQUIRE(pipe(fds) == 0);
+    const std::string big(3 * 1024 * 1024, 'x');
+    std::thread writer([&] { WriteLine(fds[1], big + "\tend"); close(fds[1]); });
+    LineReader reader(fds[0]);
+    std::string line;
+    const auto start = std::chrono::steady_clock::now();
+    REQUIRE(reader.ReadLine(line, 5000));
+    CHECK(std::chrono::steady_clock::now() - start < 2s);
+    writer.join();
+    close(fds[0]);
+    CHECK(line.size() == big.size() + 4);
+}
+
+} // TEST_SUITE
+
 TEST_SUITE("plugins/RemotePlugin") {
 
 TEST_CASE("audio goes through the plugin process with exactly one block of latency") {
@@ -261,7 +301,7 @@ TEST_CASE("a crashing plugin takes down only its own process; the slot goes sile
 }
 
 TEST_CASE("an unknown plugin id fails with a clear message") {
-    LaunchInfo info{RGSDAW_PLUGHOST, kPluginFile, "com.example.nope", 48000.0, 256};
+    LaunchInfo info{RGSDAW_PLUGHOST, kPluginFile, "com.example.nope", 48000.0, 256, {}};
     std::string error;
     auto plugin = RemotePlugin::Launch(info, nullptr, error);
     REQUIRE(plugin != nullptr);
@@ -340,7 +380,7 @@ TEST_CASE("VST3: a crashing plugin takes down only its own process") {
 
 TEST_CASE("VST3: a bad or unknown class id fails with a clear message") {
     for (const char* id : {"not-hex", "00000000000000000000000000000000"}) {
-        LaunchInfo info{RGSDAW_PLUGHOST, kVst3Bundle, id, 48000.0, 256};
+        LaunchInfo info{RGSDAW_PLUGHOST, kVst3Bundle, id, 48000.0, 256, {}};
         std::string error;
         auto plugin = RemotePlugin::Launch(info, nullptr, error);
         REQUIRE(plugin != nullptr);
@@ -409,8 +449,97 @@ TEST_CASE("events of a block the host was too late for are carried to the next b
     CHECK(last == 0.0f);
 }
 
+// Runs one block of `value` (left channel) through an effect and returns the
+// output of the block after it (one block of latency).
+float GainOf(RemotePlugin& plugin, float value = 0.2f) {
+    constexpr std::size_t kFrames = 64;
+    std::vector<float> l(kFrames, value), r(kFrames, value);
+    plugin.Process(l.data(), r.data(), kFrames);
+    REQUIRE(WaitFor([&] { return plugin.AllSentBlocksDone(); }, 1s));
+    std::vector<float> l2(kFrames, 0.0f), r2(kFrames, 0.0f);
+    plugin.Process(l2.data(), r2.data(), kFrames);
+    REQUIRE(WaitFor([&] { return plugin.AllSentBlocksDone(); }, 1s));
+    return l2[10] / value;
+}
+
+void CheckStateRoundTrip(const char* id, const std::string& file) {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(id, changes, file);
+    CHECK(GainOf(*plugin) == doctest::Approx(0.5f));
+    std::string saved;
+    std::string error;
+    REQUIRE_MESSAGE(plugin->SaveState(saved, error), error);
+    CHECK(!saved.empty());
+    CHECK(!plugin->TakeChanged());
+
+    // A "knob turn" inside the plugin: it reports the change, and its saved
+    // settings follow.
+    GainOf(*plugin, 1.0f);
+    CHECK(WaitFor([&] { return plugin->TakeChanged(); }, 2s));
+    CHECK(GainOf(*plugin) == doctest::Approx(0.25f));
+    std::string turned;
+    REQUIRE_MESSAGE(plugin->SaveState(turned, error), error);
+    CHECK(turned != saved);
+
+    // Restoring settings into the running plugin is not reported as a change.
+    REQUIRE_MESSAGE(plugin->LoadState(saved, error), error);
+    CHECK(GainOf(*plugin) == doctest::Approx(0.5f));
+    std::this_thread::sleep_for(250ms); // past the host's change poll
+    CHECK(!plugin->TakeChanged());
+
+    // A fresh launch with the turned settings uses them from the first block.
+    LaunchInfo info{RGSDAW_PLUGHOST, file, id, 48000.0, 256, {}};
+    info.state = turned;
+    auto again = RemotePlugin::Launch(info, nullptr, error);
+    REQUIRE_MESSAGE(again != nullptr, error);
+    REQUIRE(WaitFor([&] { return again->GetState() != RemotePlugin::State::Starting; }, 10s));
+    REQUIRE_MESSAGE(again->GetState() == RemotePlugin::State::Running, again->Message());
+    CHECK(GainOf(*again) == doctest::Approx(0.25f));
+    std::this_thread::sleep_for(250ms);
+    CHECK(!again->TakeChanged());
+}
+
+TEST_CASE("CLAP: plugin settings save, restore, and report changes") {
+    CheckStateRoundTrip(kGainId, kPluginFile);
+}
+
+TEST_CASE("VST3: plugin settings save, restore, and report changes") {
+    CheckStateRoundTrip(kVst3GainId, kVst3Bundle);
+}
+
+TEST_CASE("damaged saved settings fail the launch with a clear message") {
+    LaunchInfo info{RGSDAW_PLUGHOST, kPluginFile, kGainId, 48000.0, 256, {}};
+    info.state = "not a state";
+    std::string error;
+    auto plugin = RemotePlugin::Launch(info, nullptr, error);
+    REQUIRE(plugin != nullptr);
+    REQUIRE(WaitFor([&] { return plugin->GetState() != RemotePlugin::State::Starting; }, 10s));
+    CHECK(plugin->GetState() == RemotePlugin::State::Failed);
+    CHECK(plugin->Message().find("rejected its saved settings") != std::string::npos);
+}
+
+TEST_CASE("a plugin without saved settings saves an empty state") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kCrashId, changes); // the crash plugin has no state extension
+    std::string saved = "x";
+    std::string error;
+    REQUIRE_MESSAGE(plugin->SaveState(saved, error), error);
+    CHECK(saved.empty());
+}
+
+TEST_CASE("asking a stopped plugin for its settings fails at once") {
+    LaunchInfo info{RGSDAW_PLUGHOST, kPluginFile, "com.squashedbuggames.nope", 48000.0, 256, {}};
+    std::string error;
+    auto plugin = RemotePlugin::Launch(info, nullptr, error);
+    REQUIRE(plugin != nullptr);
+    REQUIRE(WaitFor([&] { return plugin->GetState() != RemotePlugin::State::Starting; }, 10s));
+    std::string saved;
+    CHECK(!plugin->SaveState(saved, error));
+    CHECK(error == "plugin is not running");
+}
+
 TEST_CASE("the host executable missing is a launch error") {
-    LaunchInfo info{"/nonexistent/plughost", kPluginFile, kGainId, 48000.0, 256};
+    LaunchInfo info{"/nonexistent/plughost", kPluginFile, kGainId, 48000.0, 256, {}};
     std::string error;
     CHECK(RemotePlugin::Launch(info, nullptr, error) == nullptr);
     CHECK(error.find("cannot start plugin host") != std::string::npos);

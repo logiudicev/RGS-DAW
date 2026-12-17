@@ -12,6 +12,7 @@
 #include "rgsdaw/plugins/SharedAudio.h"
 
 #include <array>
+#include <condition_variable>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -19,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace rgsdaw::plugins {
 
@@ -28,6 +30,7 @@ struct LaunchInfo {
     std::string pluginId;
     double sampleRate = 48000.0;
     std::uint32_t maxFrames = 2048;
+    std::string state;          // saved settings to restore before the first block (raw bytes; may be empty)
 };
 
 class RemotePlugin final : public audio::InsertProcessor, public audio::InstrumentProcessor {
@@ -56,6 +59,16 @@ public:
     // message (e.g. "editor shown", or an error).
     void ShowEditor();
 
+    // The plugin's settings, as raw bytes for the song folder. Blocks the
+    // calling thread (never the audio thread) until the host answers, up to
+    // timeoutMs. Fails if the plugin isn't running.
+    bool SaveState(std::string& bytes, std::string& error, int timeoutMs = 5000);
+    // Restores settings into the running plugin. Same rules as SaveState.
+    bool LoadState(const std::string& bytes, std::string& error, int timeoutMs = 5000);
+    // True once since the last call if the plugin reported that its settings
+    // changed (onChange is called too).
+    bool TakeChanged() noexcept { return changed_.exchange(false, std::memory_order_acq_rel); }
+
     // audio::InsertProcessor - audio thread
     void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override;
     // We aren't told a plugin's tail, so assume a long reverb's: 4 seconds.
@@ -70,6 +83,7 @@ private:
     void Exchange(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
                   std::uint32_t frames) noexcept RGSDAW_NONBLOCKING;
     void SetState(State state, std::string message);
+    bool StateRequest(const std::string& line, std::vector<std::string>& reply, std::string& error, int timeoutMs);
 
     LaunchInfo info_;
     std::function<void()> onChange_;
@@ -83,6 +97,15 @@ private:
     mutable std::mutex messageMutex_; // UI and watcher threads only, never audio
     std::string message_;
     std::string pluginName_;
+
+    // State requests: one at a time (requestMutex_); the watcher thread hands
+    // the "state ..." answer over through stateReply_.
+    std::mutex requestMutex_;
+    std::mutex stateMutex_;
+    std::condition_variable stateCv_;
+    std::vector<std::string> stateReply_;
+    bool stateReplied_ = false;
+    std::atomic<bool> changed_{false};
 
     std::uint32_t sent_ = 0; // audio thread only: requests sent
     // Audio thread only: events of blocks the host was too late to take, sent

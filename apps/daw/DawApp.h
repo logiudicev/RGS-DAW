@@ -27,6 +27,7 @@
 #include "StemExport.h"
 #include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/NoteSelection.h"
+#include "rgsdaw/model/PluginStates.h"
 #include "rgsdaw/model/Controller.h"
 #include "rgsdaw/model/UndoStack.h"
 #include "rgsdaw/model/UserSettings.h"
@@ -186,6 +187,14 @@ private:
     static std::uint64_t InstrumentKey(std::uint32_t trackId) { return (std::uint64_t{trackId} << 1) | 1u; }
     static std::uint64_t InsertKey(std::uint32_t slotId) { return (std::uint64_t{1} << 62) | slotId; }
     static bool IsInsertKey(std::uint64_t key) { return (key >> 62) != 0; }
+    // plugin-states/ file for a slot key (model/PluginStates.h).
+    static std::string PluginStateFile(std::uint64_t key);
+    // Plugin settings (ADR 0008): noticed changes count as unsaved work; Save
+    // writes every slot's settings beside project.json.
+    void PollPluginChanges();
+    bool SavePluginStates(std::string& error);
+    void ResetPlugins(); // a different song: every host and remembered setting goes
+    bool pluginStatesDirty_ = false;
 
     // Built-in effects in insert slots, by slot id. Each keeps its state
     // (reverb tails, compressor envelope) while its parameters change.
@@ -547,8 +556,15 @@ private:
     struct PluginSlot {
         model::PluginRef ref;
         std::shared_ptr<plugins::RemotePlugin> remote;
+        // Settings it was launched with, or last read from it. What Save
+        // keeps if the plugin has crashed.
+        std::optional<model::PluginState> lastState;
     };
     std::map<std::uint64_t, PluginSlot> pluginSlots_; // by SlotKey
+    // Settings of hosts that were stopped while the song stays open (a slot
+    // deleted, or given another plugin): undo brings them back with them.
+    std::map<std::uint64_t, model::PluginState> pluginStateCache_;
+    std::optional<model::PluginState> CaptureState(PluginSlot& slot);
     plugins::PluginHosts pluginHosts_; // plughost, and the Windows bridge if built
     std::thread scanThread_;
     mutable std::mutex scanMutex_;

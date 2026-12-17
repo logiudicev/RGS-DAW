@@ -1,11 +1,20 @@
 // Test CLAP plugins for the plugin host tests. Never shipped.
 //
 // rgsdaw-test-plugins.clap holds two plugins:
-//   com.squashedbuggames.test.gain   halves the signal (so tests can hear it)
+//   com.squashedbuggames.test.gain   halves the signal (so tests can hear it).
+//                                    Saved settings: the gain. A block with
+//                                    a sample above 0.99 stands in for a user
+//                                    turning its knob: the gain drops to 0.25
+//                                    and the plugin reports the change (a
+//                                    parameter event, and the host's state
+//                                    extension mark_dirty).
 //   com.squashedbuggames.test.crash  passes audio through, then crashes the
 //                                    host process (SIGSEGV) on its 100th block
 //   com.squashedbuggames.test.synth  instrument: a sine per held note
-//                                    (CLAP note events), level 0.25 x velocity
+//                                    (CLAP note events), level 0.25 x velocity.
+//                                    Saved settings: the level. Key 127 stands
+//                                    in for a knob turn: the level doubles
+//                                    (once) and the plugin marks itself dirty.
 //   com.squashedbuggames.test.midisynth  the same, taking only MIDI events
 // rgsdaw-test-bad-scan.clap: built with RGSDAW_TEST_BAD_SCAN=1 (crash on load)
 // or =2 (hang on load), to test the scanner's failure handling.
@@ -20,6 +29,8 @@
 #include <cstring>
 #include <thread>
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 
 // A real crash: SIGSEGV on Linux, an access violation on Windows (where
 // raise(SIGSEGV) would only end the process tidily).
@@ -44,9 +55,37 @@ const clap_plugin_descriptor_t kCrashDesc = {
 
 struct TestPlugin {
     clap_plugin_t plugin{};
+    const clap_host_t* host = nullptr;
     bool crashes = false;
     int blocks = 0;
+    std::atomic<float> gain{0.5f};
+    bool turned = false; // audio thread: the knob turn was reported
 };
+
+// Settings blob shared by the test plugins: "RGST" then one float.
+bool SaveFloat(const clap_ostream_t* stream, float value) {
+    char data[8] = {'R', 'G', 'S', 'T'};
+    std::memcpy(data + 4, &value, 4);
+    return stream->write(stream, data, 8) == 8;
+}
+
+bool LoadFloat(const clap_istream_t* stream, float& value) {
+    char data[8];
+    std::int64_t got = 0;
+    while (got < 8) {
+        const std::int64_t n = stream->read(stream, data + got, static_cast<std::uint64_t>(8 - got));
+        if (n <= 0) return false;
+        got += n;
+    }
+    if (std::memcmp(data, "RGST", 4) != 0) return false;
+    std::memcpy(&value, data + 4, 4);
+    return std::isfinite(value);
+}
+
+void MarkDirty(const clap_host_t* host) {
+    const auto* state = static_cast<const clap_host_state_t*>(host->get_extension(host, CLAP_EXT_STATE));
+    if (state != nullptr) state->mark_dirty(host);
+}
 
 TestPlugin* Self(const clap_plugin_t* p) { return static_cast<TestPlugin*>(p->plugin_data); }
 
@@ -70,7 +109,27 @@ clap_process_status Process(const clap_plugin_t* p, const clap_process_t* proces
     if (self->crashes && ++self->blocks == 100) {
         CrashNow();
     }
-    const float gain = self->crashes ? 1.0f : 0.5f;
+    if (!self->crashes && !self->turned) {
+        bool loud = false;
+        for (std::uint32_t i = 0; i < process->frames_count; ++i) {
+            loud = loud || process->audio_inputs[0].data32[0][i] > 0.99f;
+        }
+        if (loud) {
+            self->turned = true;
+            self->gain.store(0.25f);
+            clap_event_param_value_t e{};
+            e.header = {sizeof(e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
+            e.param_id = 0;
+            e.note_id = -1;
+            e.port_index = -1;
+            e.channel = -1;
+            e.key = -1;
+            e.value = 0.25;
+            process->out_events->try_push(process->out_events, &e.header);
+            self->host->request_callback(self->host); // mark_dirty is main thread only
+        }
+    }
+    const float gain = self->crashes ? 1.0f : self->gain.load();
     for (std::uint32_t ch = 0; ch < 2; ++ch) {
         const float* in = process->audio_inputs[0].data32[ch];
         float* out = process->audio_outputs[0].data32[ch];
@@ -107,15 +166,24 @@ struct TestSynth {
 #endif
     double sampleRate = 48000.0;
     Voice voices[16];
+    const clap_host_t* host = nullptr;
+    std::atomic<float> level{0.25f};
 };
 
 TestSynth* Synth(const clap_plugin_t* p) { return static_cast<TestSynth*>(p->plugin_data); }
 
 void SynthNote(TestSynth* s, bool on, int key, double velocity) {
+    if (on && key == 127) { // stands in for a knob turn
+        if (s->level.load() < 0.3f) {
+            s->level.store(0.5f);
+            s->host->request_callback(s->host);
+        }
+        return;
+    }
     if (on) {
         for (Voice& v : s->voices) {
             if (v.key < 0) {
-                v = {key, 0.0, 0.25f * static_cast<float>(velocity), 0};
+                v = {key, 0.0, s->level.load() * static_cast<float>(velocity), 0};
                 return;
             }
         }
@@ -247,8 +315,27 @@ clap_process_status SynthProcess(const clap_plugin_t* p, const clap_process_t* p
     return CLAP_PROCESS_CONTINUE;
 }
 
-const clap_plugin_t* CreateSynth(const clap_plugin_descriptor_t* desc, bool midiOnly) {
+const clap_plugin_state_t kSynthState = {
+    [](const clap_plugin_t* p, const clap_ostream_t* stream) { return SaveFloat(stream, Synth(p)->level.load()); },
+    [](const clap_plugin_t* p, const clap_istream_t* stream) {
+        float v = 0.0f;
+        if (!LoadFloat(stream, v)) return false;
+        Synth(p)->level.store(v);
+        return true;
+    }};
+
+const clap_plugin_state_t kGainState = {
+    [](const clap_plugin_t* p, const clap_ostream_t* stream) { return SaveFloat(stream, Self(p)->gain.load()); },
+    [](const clap_plugin_t* p, const clap_istream_t* stream) {
+        float v = 0.0f;
+        if (!LoadFloat(stream, v)) return false;
+        Self(p)->gain.store(v);
+        return true;
+    }};
+
+const clap_plugin_t* CreateSynth(const clap_plugin_descriptor_t* desc, const clap_host_t* host, bool midiOnly) {
     auto* self = new TestSynth();
+    self->host = host;
     self->midiOnly = midiOnly;
     self->plugin.desc = desc;
     self->plugin.plugin_data = self;
@@ -266,17 +353,19 @@ const clap_plugin_t* CreateSynth(const clap_plugin_descriptor_t* desc, bool midi
     self->plugin.get_extension = [](const clap_plugin_t*, const char* id) -> const void* {
         if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &kSynthPorts;
         if (std::strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &kSynthNotePorts;
+        if (std::strcmp(id, CLAP_EXT_STATE) == 0) return &kSynthState;
 #if defined(_WIN32)
         if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &kSynthGui;
 #endif
         return nullptr;
     };
-    self->plugin.on_main_thread = [](const clap_plugin_t*) {};
+    self->plugin.on_main_thread = [](const clap_plugin_t* p) { MarkDirty(Synth(p)->host); };
     return &self->plugin;
 }
 
-const clap_plugin_t* Create(const clap_plugin_descriptor_t* desc, bool crashes) {
+const clap_plugin_t* Create(const clap_plugin_descriptor_t* desc, const clap_host_t* host, bool crashes) {
     auto* self = new TestPlugin();
+    self->host = host;
     self->crashes = crashes;
     self->plugin.desc = desc;
     self->plugin.plugin_data = self;
@@ -288,10 +377,12 @@ const clap_plugin_t* Create(const clap_plugin_descriptor_t* desc, bool crashes) 
     self->plugin.stop_processing = [](const clap_plugin_t*) {};
     self->plugin.reset = [](const clap_plugin_t*) {};
     self->plugin.process = Process;
-    self->plugin.get_extension = [](const clap_plugin_t*, const char* id) -> const void* {
-        return std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0 ? &kPorts : nullptr;
+    self->plugin.get_extension = [](const clap_plugin_t* p, const char* id) -> const void* {
+        if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &kPorts;
+        if (std::strcmp(id, CLAP_EXT_STATE) == 0 && !Self(p)->crashes) return &kGainState;
+        return nullptr;
     };
-    self->plugin.on_main_thread = [](const clap_plugin_t*) {};
+    self->plugin.on_main_thread = [](const clap_plugin_t* p) { MarkDirty(Self(p)->host); };
     return &self->plugin;
 }
 
@@ -301,11 +392,11 @@ const clap_plugin_factory_t kFactory = {
         const clap_plugin_descriptor_t* all[] = {&kGainDesc, &kCrashDesc, &kSynthDesc, &kMidiSynthDesc};
         return index < 4 ? all[index] : nullptr;
     },
-    [](const clap_plugin_factory_t*, const clap_host_t*, const char* id) -> const clap_plugin_t* {
-        if (std::strcmp(id, kGainDesc.id) == 0) return Create(&kGainDesc, false);
-        if (std::strcmp(id, kCrashDesc.id) == 0) return Create(&kCrashDesc, true);
-        if (std::strcmp(id, kSynthDesc.id) == 0) return CreateSynth(&kSynthDesc, false);
-        if (std::strcmp(id, kMidiSynthDesc.id) == 0) return CreateSynth(&kMidiSynthDesc, true);
+    [](const clap_plugin_factory_t*, const clap_host_t* host, const char* id) -> const clap_plugin_t* {
+        if (std::strcmp(id, kGainDesc.id) == 0) return Create(&kGainDesc, host, false);
+        if (std::strcmp(id, kCrashDesc.id) == 0) return Create(&kCrashDesc, host, true);
+        if (std::strcmp(id, kSynthDesc.id) == 0) return CreateSynth(&kSynthDesc, host, false);
+        if (std::strcmp(id, kMidiSynthDesc.id) == 0) return CreateSynth(&kMidiSynthDesc, host, true);
         return nullptr;
     }};
 

@@ -93,8 +93,9 @@ std::shared_ptr<RemotePlugin> RemotePlugin::Launch(const LaunchInfo& info, std::
 
     char rate[32];
     std::snprintf(rate, sizeof(rate), "%.0f", info.sampleRate);
-    WriteLine(plugin->controlFd_,
-              JoinFields({"load", info.pluginPath, info.pluginId, rate, std::to_string(info.maxFrames)}));
+    std::vector<std::string> load{"load", info.pluginPath, info.pluginId, rate, std::to_string(info.maxFrames)};
+    if (!info.state.empty()) load.push_back(EncodeBase64(info.state));
+    WriteLine(plugin->controlFd_, JoinFields(load));
     plugin->watcher_ = std::thread([raw = plugin.get()] { raw->Watch(); });
     return plugin;
 }
@@ -156,6 +157,57 @@ void RemotePlugin::ShowEditor() {
     }
 }
 
+bool RemotePlugin::StateRequest(const std::string& line, std::vector<std::string>& reply, std::string& error,
+                                int timeoutMs) {
+    std::lock_guard request(requestMutex_);
+    if (GetState() != State::Running) {
+        error = "plugin is not running";
+        return false;
+    }
+    std::unique_lock lock(stateMutex_);
+    stateReplied_ = false;
+    lock.unlock();
+    if (!WriteLine(controlFd_, line)) {
+        error = "cannot reach the plugin host";
+        return false;
+    }
+    lock.lock();
+    if (!stateCv_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this] { return stateReplied_; })) {
+        error = "plugin did not answer in time";
+        return false;
+    }
+    reply = stateReply_;
+    if (reply.size() >= 3 && reply[1] == "error") {
+        error = reply[2];
+        return false;
+    }
+    return true;
+}
+
+bool RemotePlugin::SaveState(std::string& bytes, std::string& error, int timeoutMs) {
+    std::vector<std::string> reply;
+    if (!StateRequest(JoinFields({"state", "get"}), reply, error, timeoutMs)) return false;
+    if (reply.size() < 2 || reply[1] != "data") {
+        error = "unexpected answer from the plugin host";
+        return false;
+    }
+    if (!DecodeBase64(reply.size() >= 3 ? reply[2] : std::string(), bytes)) {
+        error = "plugin host sent damaged settings";
+        return false;
+    }
+    return true;
+}
+
+bool RemotePlugin::LoadState(const std::string& bytes, std::string& error, int timeoutMs) {
+    std::vector<std::string> reply;
+    if (!StateRequest(JoinFields({"state", "set", EncodeBase64(bytes)}), reply, error, timeoutMs)) return false;
+    if (reply.size() < 2 || reply[1] != "loaded") {
+        error = "unexpected answer from the plugin host";
+        return false;
+    }
+    return true;
+}
+
 // Background thread: finishes loading, relays host messages, and notices
 // when the host process exits.
 void RemotePlugin::Watch() {
@@ -178,7 +230,21 @@ void RemotePlugin::Watch() {
     }
 
     while (reader.ReadLine(line, -1)) {
-        const auto fields = SplitFields(line);
+        auto fields = SplitFields(line);
+        if (fields[0] == "state") {
+            {
+                std::lock_guard lock(stateMutex_);
+                stateReply_ = std::move(fields);
+                stateReplied_ = true;
+            }
+            stateCv_.notify_all();
+            continue;
+        }
+        if (fields[0] == "changed") {
+            changed_.store(true, std::memory_order_release);
+            if (!destroying_.load() && onChange_) onChange_();
+            continue;
+        }
         if (fields.size() >= 2 && (fields[0] == "editor" || fields[0] == "error")) {
             std::lock_guard lock(messageMutex_);
             message_ = fields[0] == "editor" ? "window " + fields[1] : fields[1];
@@ -186,7 +252,13 @@ void RemotePlugin::Watch() {
         if (!destroying_.load() && onChange_) onChange_();
     }
 
-    // Control stream ended: the host exited or crashed.
+    // Control stream ended: the host exited or crashed. Wake any state request.
+    {
+        std::lock_guard lock(stateMutex_);
+        stateReply_ = {"state", "error", "plugin host exited"};
+        stateReplied_ = true;
+    }
+    stateCv_.notify_all();
     int status = 0;
     waitpid(pid_, &status, 0);
     if (!destroying_.load()) {

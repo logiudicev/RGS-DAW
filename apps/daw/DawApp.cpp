@@ -140,7 +140,7 @@ std::filesystem::path DawApp::TakesFolder() const {
 
 // --- Project files ---------------------------------------------------------------
 
-bool DawApp::IsDirty() const { return !(undo_.Document() == savedProject_); }
+bool DawApp::IsDirty() const { return !(undo_.Document() == savedProject_) || pluginStatesDirty_; }
 
 void DawApp::UpdateWindowTitle() {
     const std::string title = undo_.Document().name + (IsDirty() ? " *" : "") + " - RGS-DAW";
@@ -208,6 +208,10 @@ bool DawApp::SaveTo(const std::filesystem::path& folder, const std::string& name
     }
     projectNamed_ = true;
     savedProject_ = undo_.Document();
+    if (!SavePluginStates(error)) {
+        pluginNote_ = "Saved the song, but not its plugin settings: " + error;
+        return false;
+    }
     pluginNote_ = "Saved " + projectDir_.string();
     return true;
 }
@@ -242,6 +246,7 @@ void DawApp::LoadFrom(const std::filesystem::path& folder) {
     }
     if (engine_.IsRecording()) StopRecording();
     engine_.Stop();
+    ResetPlugins();
     undo_ = model::UndoStack(*loaded.project);
     savedProject_ = *loaded.project;
     projectDir_ = folder;
@@ -300,6 +305,7 @@ void DawApp::NewProject() {
     if (!ConfirmDiscard("file.new", "start a new project")) return;
     if (engine_.IsRecording()) StopRecording();
     engine_.Stop();
+    ResetPlugins();
     undo_ = model::UndoStack(model::Project{});
     controller_.AddTrack();
     undo_ = model::UndoStack(undo_.Document());
@@ -598,17 +604,74 @@ DawApp::SlotState DawApp::PluginSlotState(std::uint64_t key) const {
 }
 
 
+std::string DawApp::PluginStateFile(std::uint64_t key) {
+    return IsInsertKey(key)
+        ? model::PluginStateFileName(model::PluginStateOwner::Insert, static_cast<std::uint32_t>(key & 0xFFFFFFFFu))
+        : model::PluginStateFileName(model::PluginStateOwner::Instrument, static_cast<std::uint32_t>(key >> 1));
+}
+
+// The plugin's current settings if it can answer, else the last known ones.
+std::optional<model::PluginState> DawApp::CaptureState(PluginSlot& slot) {
+    if (slot.remote && slot.remote->GetState() == plugins::RemotePlugin::State::Running) {
+        std::string bytes;
+        std::string error;
+        if (slot.remote->SaveState(bytes, error, 3000)) {
+            slot.lastState = model::PluginState{slot.ref.pluginId, std::move(bytes)};
+        } else {
+            pluginNote_ = slot.ref.name + ": " + error;
+        }
+    }
+    return slot.lastState;
+}
+
 void DawApp::LaunchPlugin(std::uint64_t key, const model::PluginRef& ref) {
-    plugins::LaunchInfo info{pluginHosts_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048};
+    // Settings to start with: the running host's (a reload), then a stopped
+    // host's from this session (undo), then the song folder's.
+    std::optional<model::PluginState> state;
+    if (auto it = pluginSlots_.find(key); it != pluginSlots_.end() && it->second.ref.pluginId == ref.pluginId) {
+        state = CaptureState(it->second);
+    }
+    if (auto c = pluginStateCache_.find(key); !state && c != pluginStateCache_.end() && c->second.pluginId == ref.pluginId) {
+        state = c->second;
+    }
+    if (!state) state = model::ReadPluginState(projectDir_, PluginStateFile(key), ref.pluginId);
+    pluginStateCache_.erase(key);
+
+    plugins::LaunchInfo info{pluginHosts_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048,
+                             state ? state->bytes : std::string()};
     std::string error;
     auto remote = plugins::RemotePlugin::Launch(info, [this] { WakeUi(); }, error);
     if (!remote) {
         pluginNote_ = error;
         pluginSlots_.erase(key);
+        if (state) pluginStateCache_[key] = *state;
         return;
     }
     // The old host (if any) shuts down when the last graph using it is freed.
-    pluginSlots_[key] = {ref, std::move(remote)};
+    pluginSlots_[key] = {ref, std::move(remote), state};
+}
+
+void DawApp::PollPluginChanges() {
+    for (auto& [key, slot] : pluginSlots_) {
+        if (slot.remote->TakeChanged()) pluginStatesDirty_ = true;
+    }
+}
+
+bool DawApp::SavePluginStates(std::string& error) {
+    std::map<std::string, model::PluginState> files;
+    for (auto& [key, slot] : pluginSlots_) {
+        std::optional<model::PluginState> state = CaptureState(slot);
+        if (state && !state->bytes.empty()) files[PluginStateFile(key)] = std::move(*state);
+    }
+    if (!model::WritePluginStates(projectDir_, files, error)) return false;
+    pluginStatesDirty_ = false;
+    return true;
+}
+
+void DawApp::ResetPlugins() {
+    pluginSlots_.clear();
+    pluginStateCache_.clear();
+    pluginStatesDirty_ = false;
 }
 
 // Starts or stops plugin hosts so they match the document: every channel's
@@ -625,10 +688,20 @@ void DawApp::SyncPlugins() {
         }
     }
     for (auto it = pluginSlots_.begin(); it != pluginSlots_.end();) {
-        it = wanted.contains(it->first) ? std::next(it) : pluginSlots_.erase(it);
+        if (wanted.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        // Remember its settings in case the slot comes back (undo).
+        if (std::optional<model::PluginState> state = CaptureState(it->second)) pluginStateCache_[it->first] = *state;
+        it = pluginSlots_.erase(it);
     }
     for (const auto& [key, ref] : wanted) {
         const auto it = pluginSlots_.find(key);
+        if (it != pluginSlots_.end() && !(it->second.ref == *ref) && it->second.ref.pluginId != ref->pluginId) {
+            // Another plugin in this slot: keep the old one's settings for undo.
+            if (std::optional<model::PluginState> state = CaptureState(it->second)) pluginStateCache_[key] = *state;
+        }
         if (it == pluginSlots_.end() || !(it->second.ref == *ref)) LaunchPlugin(key, *ref);
     }
 }
@@ -651,6 +724,10 @@ DawApp::SlotState DawApp::PluginSlotState(std::uint64_t) const { return SlotStat
 void DawApp::StartPluginScan() {}
 bool DawApp::CanChoosePlugin() const { return false; }
 void DawApp::SyncPlugins() {}
+void DawApp::PollPluginChanges() {}
+bool DawApp::SavePluginStates(std::string&) { return true; }
+void DawApp::ResetPlugins() { pluginStatesDirty_ = false; }
+std::string DawApp::PluginStateFile(std::uint64_t) { return {}; }
 
 #endif
 
@@ -1477,6 +1554,7 @@ int DawApp::Run() {
         SyncWithDocument();
         effectMetersLive_ = UpdateEffectMeters();
         PollExport();
+        PollPluginChanges();
         UpdateWindowTitle();
         engine_.CollectGarbage();
         if (engine_.IsPlaying()) ReportStreamMisses();

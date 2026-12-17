@@ -3,11 +3,18 @@
 // line, fields separated by tabs, over a Unix socket. Never used on the audio
 // thread. Messages:
 //
-//   DAW -> host   load <path> <plugin id> <sample rate> <max frames>
+//   DAW -> host   load <path> <plugin id> <sample rate> <max frames> [<state>]
+//                     (state: base64, restored before "ok" so the first
+//                     block already uses it)
 //                 editor          (show the plugin window)
+//                 state get       (ask for the plugin's saved settings)
+//                 state set <state>
 //   host -> DAW   ok <plugin name>
 //                 error <message>
 //                 editor shown | editor closed
+//                 state data <state> | state loaded | state error <message>
+//                 changed         (the plugin's settings changed, e.g. a
+//                                  knob turned in its window)
 //
 // Scanner output (plughost --scan <file>, on stdout):
 //                 plugin <id> <name> <vendor> <version> <features, comma separated>
@@ -39,9 +46,15 @@ private:
     bool TakeBufferedLine(std::string& line);
     int fd_;
     std::string buffer_;
+    std::size_t scanned_ = 0; // bytes of buffer_ already searched for '\n'
     bool eof_ = false;
 };
 
 bool WriteLine(int fd, const std::string& line);
+
+// Plugin state travels as base64 so it fits in one line. Decode returns false
+// on characters outside the alphabet or a bad length.
+std::string EncodeBase64(std::string_view bytes);
+bool DecodeBase64(std::string_view text, std::string& bytes);
 
 } // namespace rgsdaw::plugins

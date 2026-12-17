@@ -72,11 +72,28 @@ public:
             Reply({"error", error});
             return 1;
         }
+        if (f.size() >= 6 && !f[5].empty()) {
+            // Saved settings: restored before "ok" so no block plays without them.
+            std::string bytes;
+            if (!DecodeBase64(f[5], bytes)) {
+                Reply({"error", "saved plugin settings are damaged"});
+                return 1;
+            }
+            if (!plugin_->LoadState(bytes, error)) {
+                Reply({"error", error});
+                return 1;
+            }
+        }
+        plugin_->TakeChanged(); // loading is not a change
         plugin_->SetOnEditorClosed([this] { Reply({"editor", "closed"}); });
         Reply({"ok", plugin_->Name()});
 
         audioThread_.Start([this] { AudioLoop(); });
         loop_.AddFd(control_, POLLIN, [this](short revents) { OnControl(revents); });
+        // Settings changes are noticed on any thread; tell the DAW from here.
+        loop_.AddTimer(100, [this] {
+            if (plugin_->TakeChanged()) Reply({"changed"});
+        });
         loop_.Run();
         Shutdown();
         return 0;
@@ -135,6 +152,25 @@ private:
                 Reply({"editor", "shown"});
             } else {
                 Reply({"error", error});
+            }
+        } else if (f[0] == "state" && f.size() >= 2 && f[1] == "get") {
+            std::string bytes;
+            std::string error;
+            if (plugin_->SaveState(bytes, error)) {
+                Reply({"state", "data", EncodeBase64(bytes)});
+            } else {
+                Reply({"state", "error", error});
+            }
+        } else if (f[0] == "state" && f.size() >= 3 && f[1] == "set") {
+            std::string bytes;
+            std::string error;
+            if (!DecodeBase64(f[2], bytes)) {
+                Reply({"state", "error", "saved plugin settings are damaged"});
+            } else if (plugin_->LoadState(bytes, error)) {
+                plugin_->TakeChanged(); // the DAW asked for this; not a change to report
+                Reply({"state", "loaded"});
+            } else {
+                Reply({"state", "error", error});
             }
         }
     }

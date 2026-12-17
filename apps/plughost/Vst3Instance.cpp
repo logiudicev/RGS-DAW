@@ -19,6 +19,8 @@
 #include "public.sdk/source/vst/hosting/plugprovider.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdio>
 #include <map>
 
@@ -110,6 +112,83 @@ private:
     std::map<Linux::ITimerHandler*, HostLoop::TimerId> timers_;
 };
 
+// The controller's way to tell us about edits made in the plugin's window.
+// Edits go to the processor with the next block (a single-producer queue: the
+// main thread pushes, the audio thread drains) and mark the settings changed.
+// Owned by the instance; reference counting is a no-op.
+class ComponentHandler final : public Vst::IComponentHandler {
+public:
+    struct Edit {
+        Vst::ParamID id;
+        Vst::ParamValue value;
+    };
+    explicit ComponentHandler(std::function<void()> onChange) : onChange_(std::move(onChange)) {}
+
+    tresult PLUGIN_API queryInterface(const TUID wanted, void** obj) override {
+        if (FUnknownPrivate::iidEqual(wanted, Vst::IComponentHandler::iid) || FUnknownPrivate::iidEqual(wanted, FUnknown::iid)) {
+            *obj = static_cast<Vst::IComponentHandler*>(this);
+            return kResultOk;
+        }
+        *obj = nullptr;
+        return kNoInterface;
+    }
+    uint32 PLUGIN_API addRef() override { return 1000; }
+    uint32 PLUGIN_API release() override { return 1000; }
+
+    tresult PLUGIN_API beginEdit(Vst::ParamID) override { return kResultOk; }
+    tresult PLUGIN_API performEdit(Vst::ParamID id, Vst::ParamValue value) override {
+        const std::uint32_t head = head_.load(std::memory_order_relaxed);
+        if (head - tail_.load(std::memory_order_acquire) < kSize) { // full: drop (the next edit carries on)
+            edits_[head % kSize] = {id, value};
+            head_.store(head + 1, std::memory_order_release);
+        }
+        onChange_();
+        return kResultOk;
+    }
+    tresult PLUGIN_API endEdit(Vst::ParamID) override { return kResultOk; }
+    tresult PLUGIN_API restartComponent(int32 flags) override {
+        if ((flags & Vst::kParamValuesChanged) != 0) onChange_();
+        return kResultOk;
+    }
+
+    // Audio thread.
+    template <typename F>
+    void Drain(F&& use) {
+        const std::uint32_t head = head_.load(std::memory_order_acquire);
+        std::uint32_t tail = tail_.load(std::memory_order_relaxed);
+        for (; tail != head; ++tail) use(edits_[tail % kSize]);
+        tail_.store(tail, std::memory_order_release);
+    }
+
+private:
+    static constexpr std::uint32_t kSize = 1024;
+    std::function<void()> onChange_;
+    std::array<Edit, kSize> edits_{};
+    std::atomic<std::uint32_t> head_{0};
+    std::atomic<std::uint32_t> tail_{0};
+};
+
+// Plugin state blob for a VST3 plugin: the component's state, then the
+// controller's (empty unless the controller is a separate object).
+//   "RGV3" | u32 component size | component | u32 controller size | controller
+constexpr char kStateMagic[4] = {'R', 'G', 'V', '3'};
+
+void PutU32(std::string& out, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) out += static_cast<char>((v >> (8 * i)) & 0xFF);
+}
+
+bool GetU32(const std::string& in, std::size_t& at, std::uint32_t& v) {
+    if (in.size() - at < 4) return false;
+    v = 0;
+    for (std::size_t i = 0; i < 4; ++i) v |= static_cast<std::uint32_t>(static_cast<unsigned char>(in[at + i])) << (8 * i);
+    at += 4;
+    return true;
+}
+
+std::string StreamBytes(MemoryStream& stream) {
+    return std::string(stream.getData(), static_cast<std::size_t>(stream.getSize()));
+}
+
 class Vst3Instance final : public PluginInstance {
 public:
     explicit Vst3Instance(HostLoop& loop)
@@ -122,6 +201,7 @@ public:
             componentCP_->disconnect();
             controllerCP_->disconnect();
         }
+        if (controller_) controller_->setComponentHandler(nullptr);
         if (controller_ && separateController_) controller_->terminate();
         if (component_) component_->terminate();
         controller_ = nullptr;
@@ -169,6 +249,7 @@ public:
             error = "plugin rejected the sample rate or block size";
             return false;
         }
+        if (controller_) controller_->setComponentHandler(&handler_);
         if (component_->setActive(true) != kResultOk) {
             error = "plugin failed to activate";
             return false;
@@ -198,6 +279,10 @@ public:
 
         inParams_.clearQueue();
         outParams_.clearQueue();
+        handler_.Drain([this](const ComponentHandler::Edit& e) {
+            int32 index = 0;
+            if (Vst::IParamValueQueue* q = inParams_.addParameterData(e.id, index)) q->addPoint(0, e.value, index);
+        });
         inEvents_.clear();
         outEvents_.clear();
         for (std::uint32_t i = 0; i < eventCount && hasEventInput_; ++i) {
@@ -228,9 +313,60 @@ public:
         data.inputEvents = &inEvents_;
         data.outputEvents = &outEvents_;
         processor_->process(data);
+        if (outParams_.getParameterCount() > 0) MarkChanged();
     }
 
     void StopProcessing() override { processor_->setProcessing(false); }
+
+    bool SaveState(std::string& data, std::string& error) override {
+        MemoryStream comp;
+        if (component_->getState(&comp) != kResultOk) {
+            error = name_ + " could not save its settings";
+            return false;
+        }
+        MemoryStream ctrl;
+        if (controller_ && separateController_) controller_->getState(&ctrl); // optional for plugins
+        data.assign(kStateMagic, sizeof(kStateMagic));
+        const std::string c = StreamBytes(comp);
+        PutU32(data, static_cast<std::uint32_t>(c.size()));
+        data += c;
+        const std::string k = separateController_ ? StreamBytes(ctrl) : std::string();
+        PutU32(data, static_cast<std::uint32_t>(k.size()));
+        data += k;
+        return true;
+    }
+
+    bool LoadState(const std::string& data, std::string& error) override {
+        std::size_t at = sizeof(kStateMagic);
+        std::uint32_t compSize = 0;
+        std::uint32_t ctrlSize = 0;
+        if (data.size() < at || data.compare(0, at, kStateMagic, sizeof(kStateMagic)) != 0 || !GetU32(data, at, compSize) ||
+            data.size() - at < compSize) {
+            error = "saved settings for " + name_ + " are damaged";
+            return false;
+        }
+        const std::string comp = data.substr(at, compSize);
+        at += compSize;
+        if (!GetU32(data, at, ctrlSize) || data.size() - at < ctrlSize) {
+            error = "saved settings for " + name_ + " are damaged";
+            return false;
+        }
+        const std::string ctrl = data.substr(at, ctrlSize);
+        MemoryStream compStream(const_cast<char*>(comp.data()), static_cast<TSize>(comp.size()));
+        if (component_->setState(&compStream) != kResultOk) {
+            error = name_ + " rejected its saved settings";
+            return false;
+        }
+        if (controller_) {
+            MemoryStream again(const_cast<char*>(comp.data()), static_cast<TSize>(comp.size()));
+            controller_->setComponentState(&again);
+            if (separateController_ && !ctrl.empty()) {
+                MemoryStream ctrlStream(const_cast<char*>(ctrl.data()), static_cast<TSize>(ctrl.size()));
+                controller_->setState(&ctrlStream);
+            }
+        }
+        return true;
+    }
 
     bool OpenEditor(std::string& error) override {
         if (!controller_) {
@@ -343,6 +479,7 @@ private:
 
     HostLoop& loop_;
     Frame frame_;
+    ComponentHandler handler_{[this] { MarkChanged(); }};
     VST3::Hosting::Module::Ptr module_;
     IPtr<Vst::IComponent> component_;
     IPtr<Vst::IAudioProcessor> processor_;
@@ -354,7 +491,7 @@ private:
     bool active_ = false;
     std::string name_;
     std::uint32_t inputChannels_ = 2;
-    Vst::ParameterChanges inParams_;
+    Vst::ParameterChanges inParams_{64}; // preallocated: edits from the window never allocate in Process
     Vst::ParameterChanges outParams_;
     bool hasEventInput_ = false;
     Vst::EventList inEvents_{static_cast<int32>(rgsdaw::audio::kMaxBlockEvents)};

@@ -6,6 +6,7 @@
 
 #include "rgsdaw/audio/RenderGraph.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -39,8 +40,23 @@ public:
     // Called (main thread) when the plugin closes its own editor.
     void SetOnEditorClosed(std::function<void()> callback) { onEditorClosed_ = std::move(callback); }
 
+    // Main thread. The plugin's settings as an opaque blob (CLAP state
+    // extension; VST3 component state, plus controller state when the
+    // controller is separate), and restoring them.
+    virtual bool SaveState(std::string& data, std::string& error) = 0;
+    virtual bool LoadState(const std::string& data, std::string& error) = 0;
+
+    // Any thread. True once since the last call if the plugin's settings
+    // changed (it marked itself dirty, its window edited a parameter, or it
+    // reported a parameter change while processing).
+    bool TakeChanged() noexcept { return changed_.exchange(false, std::memory_order_acq_rel); }
+
 protected:
+    void MarkChanged() noexcept { changed_.store(true, std::memory_order_release); }
     std::function<void()> onEditorClosed_;
+
+private:
+    std::atomic<bool> changed_{false};
 };
 
 std::unique_ptr<PluginInstance> CreateClapInstance(HostLoop& loop);

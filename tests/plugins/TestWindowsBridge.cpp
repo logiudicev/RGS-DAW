@@ -62,7 +62,7 @@ bool WaitFor(Pred pred, std::chrono::milliseconds timeout) {
 }
 
 std::shared_ptr<RemotePlugin> LaunchRunning(const std::string& file, const char* id, std::uint32_t maxFrames = 256) {
-    LaunchInfo info{Hosts(), file, id, 48000.0, maxFrames};
+    LaunchInfo info{Hosts(), file, id, 48000.0, maxFrames, {}};
     std::string error;
     auto plugin = RemotePlugin::Launch(info, [] {}, error);
     REQUIRE_MESSAGE(plugin != nullptr, error);
@@ -170,7 +170,7 @@ void CheckWindowOpensAndCloses(const std::string& file, const char* id, const st
         return;
     }
     std::atomic<int> changes{0};
-    LaunchInfo info{Hosts(), file, id, 48000.0, 256};
+    LaunchInfo info{Hosts(), file, id, 48000.0, 256, {}};
     std::string error;
     auto plugin = RemotePlugin::Launch(info, [&] { ++changes; }, error);
     REQUIRE_MESSAGE(plugin != nullptr, error);
@@ -255,6 +255,34 @@ TEST_CASE("audio goes through a Windows CLAP effect with one block of latency") 
     auto plugin = LaunchRunning(kWinClap, "com.squashedbuggames.test.gain");
     CHECK(plugin->PluginName() == "RGS Test Gain");
     CheckGain(*plugin);
+}
+
+// Gain of the effect: one block of `value` in, the next block's output out.
+float WinGainOf(RemotePlugin& plugin, float value) {
+    std::vector<float> l(64, value), r(64, value);
+    plugin.Process(l.data(), r.data(), 64);
+    REQUIRE(WaitFor([&] { return plugin.AllSentBlocksDone(); }, 2s));
+    std::vector<float> l2(64, 0.0f), r2(64, 0.0f);
+    plugin.Process(l2.data(), r2.data(), 64);
+    REQUIRE(WaitFor([&] { return plugin.AllSentBlocksDone(); }, 2s));
+    return l2[10] / value;
+}
+
+TEST_CASE("Windows plugins save and restore their settings (CLAP, VST3)") {
+    REQUIRE(PrefixReady());
+    for (const auto& [file, id] : {std::pair<std::string, const char*>{kWinClap, "com.squashedbuggames.test.gain"},
+                                   std::pair<std::string, const char*>{kWinVst3, "524753445653543347414E3100000001"}}) {
+        CAPTURE(id);
+        auto plugin = LaunchRunning(file, id);
+        std::string saved;
+        std::string error;
+        REQUIRE_MESSAGE(plugin->SaveState(saved, error), error);
+        WinGainOf(*plugin, 1.0f); // the test plugins' "knob turn"
+        CHECK(WaitFor([&] { return plugin->TakeChanged(); }, 3s));
+        CHECK(WinGainOf(*plugin, 0.2f) == doctest::Approx(0.25f));
+        REQUIRE_MESSAGE(plugin->LoadState(saved, error), error);
+        CHECK(WinGainOf(*plugin, 0.2f) == doctest::Approx(0.5f));
+    }
 }
 
 TEST_CASE("audio goes through a Windows VST3 effect") {

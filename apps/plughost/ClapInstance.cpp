@@ -249,6 +249,50 @@ public:
 
     bool EditorOpen() const override { return floating_ || embedded_; }
 
+    bool SaveState(std::string& data, std::string& error) override {
+        const auto* state = static_cast<const clap_plugin_state_t*>(plugin_->get_extension(plugin_, CLAP_EXT_STATE));
+        data.clear();
+        if (state == nullptr) return true; // nothing to save: the plugin keeps no settings
+        clap_ostream_t stream{&data, [](const clap_ostream_t* s, const void* buffer, std::uint64_t size) CLAP_ABI
+                                         -> std::int64_t {
+                                  static_cast<std::string*>(s->ctx)->append(static_cast<const char*>(buffer),
+                                                                            static_cast<std::size_t>(size));
+                                  return static_cast<std::int64_t>(size);
+                              }};
+        if (!state->save(plugin_, &stream)) {
+            error = name_ + " could not save its settings";
+            return false;
+        }
+        return true;
+    }
+
+    bool LoadState(const std::string& data, std::string& error) override {
+        const auto* state = static_cast<const clap_plugin_state_t*>(plugin_->get_extension(plugin_, CLAP_EXT_STATE));
+        if (state == nullptr) {
+            if (data.empty()) return true;
+            error = name_ + " cannot load saved settings";
+            return false;
+        }
+        struct Reader {
+            const std::string* data;
+            std::size_t at;
+        } reader{&data, 0};
+        clap_istream_t stream{&reader, [](const clap_istream_t* s, void* buffer, std::uint64_t size) CLAP_ABI
+                                           -> std::int64_t {
+                                  auto* r = static_cast<Reader*>(s->ctx);
+                                  const std::size_t n = std::min<std::size_t>(static_cast<std::size_t>(size),
+                                                                              r->data->size() - r->at);
+                                  std::memcpy(buffer, r->data->data() + r->at, n);
+                                  r->at += n;
+                                  return static_cast<std::int64_t>(n);
+                              }};
+        if (!state->load(plugin_, &stream)) {
+            error = name_ + " rejected its saved settings";
+            return false;
+        }
+        return true;
+    }
+
     void CloseEditor() override {
         const auto* gui = Gui();
         if (gui != nullptr && EditorOpen()) {
@@ -274,6 +318,7 @@ private:
         if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &self->gui_;
         if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &self->params_;
         if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &self->latency_;
+        if (std::strcmp(id, CLAP_EXT_STATE) == 0) return &self->state_;
         return nullptr;
     }
 
@@ -342,9 +387,13 @@ private:
                 if (self->onEditorClosed_) self->onEditorClosed_();
             });
         }};
+    // request_flush: the plugin has parameter changes from its window to
+    // hand over, which also means its settings changed. Our audio thread
+    // processes continuously, so the changes arrive with the next block.
     clap_host_params_t params_{[](const clap_host_t*, clap_param_rescan_flags) CLAP_ABI {},
                                [](const clap_host_t*, clap_id, clap_param_clear_flags) CLAP_ABI {},
-                               [](const clap_host_t*) CLAP_ABI {}};
+                               [](const clap_host_t* h) CLAP_ABI { Self(h)->MarkChanged(); }};
+    clap_host_state_t state_{[](const clap_host_t* h) CLAP_ABI { Self(h)->MarkChanged(); }};
     clap_host_latency_t latency_{[](const clap_host_t*) CLAP_ABI {}};
 
     // This block's note events, handed to the plugin through inEvents_.
@@ -363,7 +412,14 @@ private:
                                       const auto* self = static_cast<const ClapInstance*>(list->ctx);
                                       return index < self->eventCount_ ? &self->events_[index].note.header : nullptr;
                                   }};
-    clap_output_events_t outEvents_{nullptr, [](const clap_output_events_t*, const clap_event_header_t*) CLAP_ABI { return true; }};
+    // Parameter changes the plugin reports while processing (automation from
+    // its own window) mean its settings changed.
+    clap_output_events_t outEvents_{this, [](const clap_output_events_t* list, const clap_event_header_t* e) CLAP_ABI {
+                                        if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE) {
+                                            static_cast<ClapInstance*>(list->ctx)->MarkChanged();
+                                        }
+                                        return true;
+                                    }};
 
     HostLoop& loop_;
     clap_host_t host_{};
