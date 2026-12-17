@@ -17,6 +17,15 @@
 #include <thread>
 
 
+// CLAP callbacks written as lambdas need CLAP_ABI where it changes anything:
+// the Wine bridge (ms_abi on a Linux compiler). MSVC rejects a calling
+// convention on a lambda, and on x64 Windows there is only one anyway.
+#if defined(_MSC_VER)
+#define RGSDAW_LAMBDA_ABI
+#else
+#define RGSDAW_LAMBDA_ABI CLAP_ABI
+#endif
+
 namespace plughost {
 
 namespace {
@@ -79,9 +88,9 @@ public:
         host_.url = "https://github.com/logiudicev/RGS-DAW";
         host_.version = "0.0.1";
         host_.get_extension = &ClapInstance::GetExtension;
-        host_.request_restart = [](const clap_host_t*) CLAP_ABI {};
-        host_.request_process = [](const clap_host_t*) CLAP_ABI {};
-        host_.request_callback = [](const clap_host_t* h) CLAP_ABI {
+        host_.request_restart = [](const clap_host_t*) RGSDAW_LAMBDA_ABI {};
+        host_.request_process = [](const clap_host_t*) RGSDAW_LAMBDA_ABI {};
+        host_.request_callback = [](const clap_host_t* h) RGSDAW_LAMBDA_ABI {
             ClapInstance* self = Self(h);
             self->loop_.Post([self] {
                 if (self->plugin_ != nullptr) self->plugin_->on_main_thread(self->plugin_);
@@ -267,7 +276,7 @@ public:
         const auto* state = static_cast<const clap_plugin_state_t*>(plugin_->get_extension(plugin_, CLAP_EXT_STATE));
         data.clear();
         if (state == nullptr) return true; // nothing to save: the plugin keeps no settings
-        clap_ostream_t stream{&data, [](const clap_ostream_t* s, const void* buffer, std::uint64_t size) CLAP_ABI
+        clap_ostream_t stream{&data, [](const clap_ostream_t* s, const void* buffer, std::uint64_t size) RGSDAW_LAMBDA_ABI
                                          -> std::int64_t {
                                   static_cast<std::string*>(s->ctx)->append(static_cast<const char*>(buffer),
                                                                             static_cast<std::size_t>(size));
@@ -291,7 +300,7 @@ public:
             const std::string* data;
             std::size_t at;
         } reader{&data, 0};
-        clap_istream_t stream{&reader, [](const clap_istream_t* s, void* buffer, std::uint64_t size) CLAP_ABI
+        clap_istream_t stream{&reader, [](const clap_istream_t* s, void* buffer, std::uint64_t size) RGSDAW_LAMBDA_ABI
                                            -> std::int64_t {
                                   auto* r = static_cast<Reader*>(s->ctx);
                                   const std::size_t n = std::min<std::size_t>(static_cast<std::size_t>(size),
@@ -340,14 +349,14 @@ private:
     }
 
     // Host extensions, mapped onto HostLoop.
-    clap_host_log_t log_{[](const clap_host_t*, clap_log_severity severity, const char* msg) CLAP_ABI {
+    clap_host_log_t log_{[](const clap_host_t*, clap_log_severity severity, const char* msg) RGSDAW_LAMBDA_ABI {
         std::fprintf(stderr, "plughost [plugin log %d]: %s\n", static_cast<int>(severity), msg);
     }};
     clap_host_thread_check_t threadCheck_{
-        [](const clap_host_t* h) CLAP_ABI { return std::this_thread::get_id() == Self(h)->loop_.MainThread(); },
-        [](const clap_host_t* h) CLAP_ABI { return std::this_thread::get_id() == Self(h)->audioThread_.load(); }};
+        [](const clap_host_t* h) RGSDAW_LAMBDA_ABI { return std::this_thread::get_id() == Self(h)->loop_.MainThread(); },
+        [](const clap_host_t* h) RGSDAW_LAMBDA_ABI { return std::this_thread::get_id() == Self(h)->audioThread_.load(); }};
     clap_host_timer_support_t timers_{
-        [](const clap_host_t* h, std::uint32_t periodMs, clap_id* id) CLAP_ABI {
+        [](const clap_host_t* h, std::uint32_t periodMs, clap_id* id) RGSDAW_LAMBDA_ABI {
             ClapInstance* self = Self(h);
             const clap_id clapId = self->nextTimer_++;
             self->timerIds_[clapId] = self->loop_.AddTimer(periodMs, [self, clapId] {
@@ -358,7 +367,7 @@ private:
             *id = clapId;
             return true;
         },
-        [](const clap_host_t* h, clap_id id) CLAP_ABI {
+        [](const clap_host_t* h, clap_id id) RGSDAW_LAMBDA_ABI {
             ClapInstance* self = Self(h);
             const auto it = self->timerIds_.find(id);
             if (it == self->timerIds_.end()) return false;
@@ -385,19 +394,19 @@ private:
         });
         return true;
     }
-    clap_host_posix_fd_support_t fds_{WatchFd, WatchFd, [](const clap_host_t* h, int fd) CLAP_ABI {
+    clap_host_posix_fd_support_t fds_{WatchFd, WatchFd, [](const clap_host_t* h, int fd) RGSDAW_LAMBDA_ABI {
                                           Self(h)->loop_.RemoveFd(fd);
                                           return true;
                                       }};
     clap_host_gui_t gui_{
-        [](const clap_host_t*) CLAP_ABI {},
-        [](const clap_host_t* h, std::uint32_t w, std::uint32_t hgt) CLAP_ABI {
+        [](const clap_host_t*) RGSDAW_LAMBDA_ABI {},
+        [](const clap_host_t* h, std::uint32_t w, std::uint32_t hgt) RGSDAW_LAMBDA_ABI {
             Self(h)->loop_.ResizeEditorWindow(static_cast<int>(w), static_cast<int>(hgt));
             return true;
         },
-        [](const clap_host_t*) CLAP_ABI { return true; },
-        [](const clap_host_t*) CLAP_ABI { return true; },
-        [](const clap_host_t* h, bool) CLAP_ABI {
+        [](const clap_host_t*) RGSDAW_LAMBDA_ABI { return true; },
+        [](const clap_host_t*) RGSDAW_LAMBDA_ABI { return true; },
+        [](const clap_host_t* h, bool) RGSDAW_LAMBDA_ABI {
             ClapInstance* self = Self(h);
             self->loop_.Post([self] {
                 self->CloseEditor();
@@ -407,13 +416,13 @@ private:
     // request_flush: the plugin has parameter changes from its window to
     // hand over, which also means its settings changed. Our audio thread
     // processes continuously, so the changes arrive with the next block.
-    clap_host_params_t params_{[](const clap_host_t*, clap_param_rescan_flags) CLAP_ABI {},
-                               [](const clap_host_t*, clap_id, clap_param_clear_flags) CLAP_ABI {},
-                               [](const clap_host_t* h) CLAP_ABI { Self(h)->MarkChanged(); }};
-    clap_host_state_t state_{[](const clap_host_t* h) CLAP_ABI { Self(h)->MarkChanged(); }};
+    clap_host_params_t params_{[](const clap_host_t*, clap_param_rescan_flags) RGSDAW_LAMBDA_ABI {},
+                               [](const clap_host_t*, clap_id, clap_param_clear_flags) RGSDAW_LAMBDA_ABI {},
+                               [](const clap_host_t* h) RGSDAW_LAMBDA_ABI { Self(h)->MarkChanged(); }};
+    clap_host_state_t state_{[](const clap_host_t* h) RGSDAW_LAMBDA_ABI { Self(h)->MarkChanged(); }};
     // Latency and tail changes are picked up by the host's poll (main.cpp).
-    clap_host_tail_t tail_{[](const clap_host_t*) CLAP_ABI {}};
-    clap_host_latency_t latency_{[](const clap_host_t*) CLAP_ABI {}};
+    clap_host_tail_t tail_{[](const clap_host_t*) RGSDAW_LAMBDA_ABI {}};
+    clap_host_latency_t latency_{[](const clap_host_t*) RGSDAW_LAMBDA_ABI {}};
 
     // This block's note events, handed to the plugin through inEvents_.
     union ClapEvent {
@@ -424,16 +433,16 @@ private:
     std::uint32_t eventCount_ = 0;
     std::uint16_t noteDialect_ = 0; // 0: no note input
     clap_input_events_t inEvents_{this,
-                                  [](const clap_input_events_t* list) CLAP_ABI -> std::uint32_t {
+                                  [](const clap_input_events_t* list) RGSDAW_LAMBDA_ABI -> std::uint32_t {
                                       return static_cast<const ClapInstance*>(list->ctx)->eventCount_;
                                   },
-                                  [](const clap_input_events_t* list, std::uint32_t index) CLAP_ABI -> const clap_event_header_t* {
+                                  [](const clap_input_events_t* list, std::uint32_t index) RGSDAW_LAMBDA_ABI -> const clap_event_header_t* {
                                       const auto* self = static_cast<const ClapInstance*>(list->ctx);
                                       return index < self->eventCount_ ? &self->events_[index].note.header : nullptr;
                                   }};
     // Parameter changes the plugin reports while processing (automation from
     // its own window) mean its settings changed.
-    clap_output_events_t outEvents_{this, [](const clap_output_events_t* list, const clap_event_header_t* e) CLAP_ABI {
+    clap_output_events_t outEvents_{this, [](const clap_output_events_t* list, const clap_event_header_t* e) RGSDAW_LAMBDA_ABI {
                                         if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE) {
                                             static_cast<ClapInstance*>(list->ctx)->MarkChanged();
                                         }

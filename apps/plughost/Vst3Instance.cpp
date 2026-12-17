@@ -29,9 +29,9 @@
 // have no virtual destructors by design.
 #pragma GCC diagnostic ignored "-Wnon-virtual-dtor"
 
-#if SMTG_OS_WINDOWS
+#if !SMTG_OS_LINUX
 // The SDK defines this interface id only in Linux builds (commoniids.cpp);
-// our frame offers the interface everywhere (Windows plugins never ask).
+// our frame offers the interface everywhere (Windows and macOS plugins never ask).
 namespace Steinberg {
 DEF_CLASS_IID(Linux::IRunLoop)
 } // namespace Steinberg
