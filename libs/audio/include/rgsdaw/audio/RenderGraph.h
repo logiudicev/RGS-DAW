@@ -49,6 +49,8 @@ public:
 };
 
 // A recorded take loaded in memory for playback. Mono takes have no right channel.
+class TakeStream;
+
 struct Clip {
     std::vector<float> left;
     std::vector<float> right; // empty for mono
@@ -129,7 +131,8 @@ struct TrackNode {
     std::uint32_t inputRight = 1;
     bool monitor = false;          // Input: hear the live input through the track
     bool armed = false;            // Input: record while the transport records
-    std::shared_ptr<const Clip> take;          // played when not armed
+    std::shared_ptr<const Clip> take;          // played when not armed (in memory)
+    std::shared_ptr<TakeStream> takeStream;    // or streamed from disk (TakeStream.h)
     std::shared_ptr<RecordStream> record;      // set while this track records
     float gain = 1.0f;             // linear fader gain
     float pan = 0.0f;              // -1 .. +1
@@ -191,12 +194,16 @@ struct RenderGraph {
     std::vector<float> scratchLeft;      // sized maxBlockFrames by Prepare()
     std::vector<float> scratchRight;
     std::vector<NoteEvent> events;       // kMaxBlockEvents, sized by Prepare()
+    std::vector<float> streamLeft;       // streamed take audio before fades; sized by Prepare()
+    std::vector<float> streamRight;
 
     // Call on the UI thread after filling tracks, before handing to the engine.
     void Prepare() {
         scratchLeft.assign(maxBlockFrames, 0.0f);
         scratchRight.assign(maxBlockFrames, 0.0f);
         events.assign(kMaxBlockEvents, NoteEvent{});
+        streamLeft.assign(maxBlockFrames, 0.0f);
+        streamRight.assign(maxBlockFrames, 0.0f);
         for (BusNode& b : buses) {
             b.left.assign(maxBlockFrames, 0.0f);
             b.right.assign(maxBlockFrames, 0.0f);

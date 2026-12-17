@@ -3,6 +3,7 @@ add_library(rgsdaw_audio STATIC
     src/Engine.cpp
     src/JackDevice.cpp
     src/WavFile.cpp
+    src/TakeStream.cpp
     src/Recorder.cpp
     src/DeviceSelect.cpp
     src/AlsaDevice.cpp)

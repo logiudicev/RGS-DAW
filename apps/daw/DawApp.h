@@ -20,6 +20,7 @@
 
 #include "rgsdaw/audio/AudioDevice.h"
 #include "rgsdaw/audio/Engine.h"
+#include "rgsdaw/audio/TakeStream.h"
 #include "rgsdaw/audio/Recorder.h"
 #include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/NoteSelection.h"
@@ -194,7 +195,8 @@ private:
     // Asks for a second press within 3 s before throwing away unsaved work.
     bool ConfirmDiscard(const std::string& commandId, const char* what);
     void UpdateWindowTitle();
-    std::shared_ptr<const audio::Clip> TakeClip(const std::string& file);
+    // A take, opened for streaming from disk (header only; the streamer loads it).
+    std::shared_ptr<audio::TakeStream> TakeStreamFor(const std::string& file);
     std::filesystem::path TakesFolder() const;
     bool InputMetersActive() const;
     void UpdateMeter(double nowSeconds);
@@ -388,6 +390,8 @@ private:
     ui::DamageTracker damage_;
 
     audio::Engine engine_;
+    // Disk thread for streamed takes; after engine_ so it is destroyed first.
+    std::unique_ptr<audio::TakeStreamer> streamer_;
     std::unique_ptr<audio::AudioDevice> device_;
     std::string audioStatus_ = "Audio off";
     bool audioRunning_ = false;
@@ -402,6 +406,7 @@ private:
     std::uint64_t BeatFrame(double beat) const;
     // Places an audio clip for a new take where recording started.
     void PlaceTakeClip(std::uint32_t trackId, const std::string& take);
+    void ReportStreamMisses();
     Picker picker_;
 
     // Project folder: every session has one (untitled ones are named by time).
@@ -413,7 +418,8 @@ private:
     std::string windowTitle_;
 
     audio::Recorder recorder_;
-    std::map<std::string, std::shared_ptr<const audio::Clip>> takeClips_; // loaded takes by file
+    std::map<std::string, std::shared_ptr<audio::TakeStream>> takeStreams_; // opened takes by file
+    std::uint64_t reportedMisses_ = 0; // take audio the disk didn't deliver in time, as last reported
     std::array<float, audio::kMaxInputChannels> inputMeters_{}; // displayed input levels
 
     float meterLeft_ = 0.0f;  // displayed master level, linear, with fall-off

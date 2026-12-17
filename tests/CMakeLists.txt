@@ -14,6 +14,7 @@ add_executable(rgsdaw_unit_tests
     unit/audio/TestEngine.cpp
     unit/audio/TestEngineSequencing.cpp
     unit/audio/TestEngineInstruments.cpp
+    unit/audio/TestTakeStream.cpp
     unit/audio/TestEngineBuses.cpp
     unit/audio/TestRecording.cpp
     unit/model/TestUndoStack.cpp

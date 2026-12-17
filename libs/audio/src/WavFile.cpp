@@ -98,72 +98,107 @@ bool WavWriter::Close() {
     return ok;
 }
 
-std::shared_ptr<Clip> ReadWav(const std::filesystem::path& path, WavInfo& info, std::string& error) {
+bool ReadWavLayout(const std::filesystem::path& path, WavLayout& layout, std::string& error) {
     std::FILE* f = std::fopen(path.string().c_str(), "rb");
     if (f == nullptr) {
         error = "cannot open " + path.string();
-        return nullptr;
+        return false;
     }
-    std::vector<std::uint8_t> bytes;
-    std::uint8_t chunk[65536];
-    std::size_t n = 0;
-    while ((n = std::fread(chunk, 1, sizeof(chunk), f)) > 0) bytes.insert(bytes.end(), chunk, chunk + n);
-    std::fclose(f);
-
-    if (bytes.size() < 12 || std::memcmp(bytes.data(), "RIFF", 4) != 0 || std::memcmp(bytes.data() + 8, "WAVE", 4) != 0) {
+    std::uint8_t head[12];
+    if (std::fread(head, 1, 12, f) != 12 || std::memcmp(head, "RIFF", 4) != 0 || std::memcmp(head + 8, "WAVE", 4) != 0) {
+        std::fclose(f);
         error = path.filename().string() + " is not a WAV file";
-        return nullptr;
+        return false;
     }
-    std::uint16_t format = 0;
-    std::uint16_t bits = 0;
-    const std::uint8_t* data = nullptr;
-    std::size_t dataSize = 0;
-    for (std::size_t pos = 12; pos + 8 <= bytes.size();) {
-        const std::uint32_t size = Get32(bytes.data() + pos + 4);
-        const std::uint8_t* body = bytes.data() + pos + 8;
-        const std::size_t available = std::min<std::size_t>(size, bytes.size() - pos - 8);
-        if (std::memcmp(bytes.data() + pos, "fmt ", 4) == 0 && available >= 16) {
-            format = Get16(body);
-            info.channels = Get16(body + 2);
-            info.sampleRate = Get32(body + 4);
-            bits = Get16(body + 14);
-            if (format == kFormatExtensible && available >= 26) format = Get16(body + 24);
-        } else if (std::memcmp(bytes.data() + pos, "data", 4) == 0) {
-            data = body;
-            dataSize = available;
+    std::error_code ec;
+    const auto fileSize = static_cast<std::uint64_t>(std::filesystem::file_size(path, ec));
+    layout = WavLayout{};
+    bool haveFmt = false;
+    bool haveData = false;
+    std::uint64_t dataSize = 0;
+    std::uint64_t pos = 12;
+    while (pos + 8 <= fileSize && !(haveFmt && haveData)) {
+        std::uint8_t ch[8];
+        if (std::fseek(f, static_cast<long>(pos), SEEK_SET) != 0 || std::fread(ch, 1, 8, f) != 8) break;
+        const std::uint32_t size = Get32(ch + 4);
+        if (std::memcmp(ch, "fmt ", 4) == 0 && size >= 16) {
+            std::uint8_t body[40] = {};
+            const std::size_t want = std::min<std::size_t>(size, sizeof(body));
+            if (std::fread(body, 1, want, f) != want) break;
+            layout.format = Get16(body);
+            layout.channels = Get16(body + 2);
+            layout.sampleRate = Get32(body + 4);
+            layout.bits = Get16(body + 14);
+            if (layout.format == kFormatExtensible && want >= 26) layout.format = Get16(body + 24);
+            haveFmt = true;
+        } else if (std::memcmp(ch, "data", 4) == 0) {
+            layout.dataOffset = pos + 8;
+            // A recording cut short leaves the size unset (0 or 0xFFFFFFFF): use what's there.
+            const std::uint64_t present = fileSize - layout.dataOffset;
+            dataSize = (size == 0 || size == 0xFFFFFFFFu) ? present : std::min<std::uint64_t>(size, present);
+            haveData = true;
         }
-        pos += 8 + size + (size & 1u);
+        pos += 8 + static_cast<std::uint64_t>(size) + (size & 1u);
     }
-    const bool supported = info.channels >= 1 && ((format == kFormatFloat && bits == 32) ||
-                                                  (format == kFormatPcm && (bits == 16 || bits == 24 || bits == 32)));
-    if (data == nullptr || !supported) {
+    std::fclose(f);
+    const bool supported = layout.channels >= 1 &&
+                           ((layout.format == kFormatFloat && layout.bits == 32) ||
+                            (layout.format == kFormatPcm && (layout.bits == 16 || layout.bits == 24 || layout.bits == 32)));
+    if (!haveData || !haveFmt || !supported) {
         error = path.filename().string() + ": unsupported WAV format";
-        return nullptr;
+        return false;
     }
-    const std::size_t bytesPerSample = bits / 8u;
-    const std::size_t frames = dataSize / (bytesPerSample * info.channels);
-    auto clip = std::make_shared<Clip>();
-    clip->left.resize(frames);
-    if (info.channels > 1) clip->right.resize(frames);
+    layout.frames = dataSize / layout.BytesPerFrame();
+    return true;
+}
+
+void DecodeWavFrames(const WavLayout& layout, const std::uint8_t* raw, std::size_t frames, float* left, float* right) {
+    const std::size_t bytesPerSample = layout.bits / 8u;
     auto sample = [&](std::size_t frame, std::size_t channel) -> float {
-        const std::uint8_t* p = data + (frame * info.channels + channel) * bytesPerSample;
-        if (format == kFormatFloat) {
+        const std::uint8_t* p = raw + (frame * layout.channels + channel) * bytesPerSample;
+        if (layout.format == kFormatFloat) {
             float v;
             std::memcpy(&v, p, 4);
             return v;
         }
-        if (bits == 16) return static_cast<float>(static_cast<std::int16_t>(Get16(p))) / 32768.0f;
-        if (bits == 24) {
+        if (layout.bits == 16) return static_cast<float>(static_cast<std::int16_t>(Get16(p))) / 32768.0f;
+        if (layout.bits == 24) {
             const auto v = static_cast<std::int32_t>(static_cast<std::uint32_t>(p[0]) << 8 | static_cast<std::uint32_t>(p[1]) << 16 |
                                                      static_cast<std::uint32_t>(p[2]) << 24) >> 8;
             return static_cast<float>(v) / 8388608.0f;
         }
         return static_cast<float>(static_cast<std::int32_t>(Get32(p))) / 2147483648.0f;
     };
+    const bool stereo = layout.channels > 1;
     for (std::size_t i = 0; i < frames; ++i) {
-        clip->left[i] = sample(i, 0);
-        if (info.channels > 1) clip->right[i] = sample(i, 1);
+        left[i] = sample(i, 0);
+        if (right != nullptr) right[i] = stereo ? sample(i, 1) : left[i];
     }
+}
+
+std::shared_ptr<Clip> ReadWav(const std::filesystem::path& path, WavInfo& info, std::string& error) {
+    WavLayout layout;
+    if (!ReadWavLayout(path, layout, error)) return nullptr;
+    info.sampleRate = layout.sampleRate;
+    info.channels = layout.channels;
+    std::FILE* f = std::fopen(path.string().c_str(), "rb");
+    if (f == nullptr) {
+        error = "cannot open " + path.string();
+        return nullptr;
+    }
+    std::vector<std::uint8_t> raw(static_cast<std::size_t>(layout.frames) * layout.BytesPerFrame());
+    const bool ok = std::fseek(f, static_cast<long>(layout.dataOffset), SEEK_SET) == 0 &&
+                    std::fread(raw.data(), 1, raw.size(), f) == raw.size();
+    std::fclose(f);
+    if (!ok) {
+        error = "cannot read " + path.string();
+        return nullptr;
+    }
+    auto clip = std::make_shared<Clip>();
+    clip->left.resize(static_cast<std::size_t>(layout.frames));
+    if (layout.channels > 1) clip->right.resize(static_cast<std::size_t>(layout.frames));
+    DecodeWavFrames(layout, raw.data(), static_cast<std::size_t>(layout.frames), clip->left.data(),
+                    layout.channels > 1 ? clip->right.data() : nullptr);
     return clip;
 }
 

@@ -39,6 +39,23 @@ struct WavInfo {
     std::uint32_t channels = 0;
 };
 
+// Where a WAV file's samples are and how they're stored: read from the header
+// alone, so a long take can be streamed (TakeStream.h) instead of loaded.
+struct WavLayout {
+    std::uint32_t sampleRate = 0;
+    std::uint32_t channels = 0;      // in the file
+    std::uint16_t format = 0;        // 1 PCM, 3 float
+    std::uint16_t bits = 0;          // 16, 24, 32
+    std::uint64_t dataOffset = 0;    // byte offset of the first sample
+    std::uint64_t frames = 0;
+    std::uint32_t BytesPerFrame() const { return channels * (bits / 8u); }
+};
+bool ReadWavLayout(const std::filesystem::path& file, WavLayout& layout, std::string& error);
+
+// Converts `frames` frames of the file's interleaved samples to float.
+// right may be null (mono out); channels past the second are dropped.
+void DecodeWavFrames(const WavLayout& layout, const std::uint8_t* raw, std::size_t frames, float* left, float* right);
+
 // Reads 16/24/32-bit integer or 32-bit float PCM WAV into a Clip (mono or
 // stereo; extra channels are dropped). nullptr and an error message on failure.
 std::shared_ptr<Clip> ReadWav(const std::filesystem::path& file, WavInfo& info, std::string& error);

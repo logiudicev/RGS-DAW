@@ -78,6 +78,15 @@ public:
         Process(nullptr, 0, left, right, frames);
     }
 
+    // Stateless rendering of a track's clips into a block (public so tests
+    // can compare the in-memory and streamed paths directly).
+    // The same for a take streamed from disk; tmpL/tmpR hold one block.
+    static bool RenderScheduledStream(const TrackSchedule& s, const TakeStream& take, double sampleRate,
+                                      std::uint64_t position, std::uint32_t frames, float* outL, float* outR, float* tmpL,
+                                      float* tmpR) noexcept RGSDAW_NONBLOCKING;
+    static bool RenderScheduledAudio(const TrackSchedule& s, const Clip& take, double sampleRate, std::uint64_t position,
+                                     std::uint32_t frames, float* outL, float* outR) noexcept RGSDAW_NONBLOCKING;
+
 private:
     void SwapInNewGraph() noexcept RGSDAW_NONBLOCKING;
     void RenderChunk(const float* const* inputs, std::uint32_t inputCount, std::uint32_t offset, float* left,
@@ -89,8 +98,7 @@ private:
     // channel and returns how many. Keeps track.held up to date.
     std::uint32_t BuildInstrumentEvents(RenderGraph& graph, TrackNode& track, std::uint64_t position, std::uint32_t frames,
                                         bool playing) noexcept RGSDAW_NONBLOCKING;
-    static bool RenderScheduledAudio(const TrackSchedule& s, const Clip& take, double sampleRate, std::uint64_t position,
-                                     std::uint32_t frames, float* outL, float* outR) noexcept RGSDAW_NONBLOCKING;
+
     static void AddSend(RenderGraph& graph, SendNode& send, const float* srcL, const float* srcR, PanGains pan,
                         std::uint32_t frames) noexcept RGSDAW_NONBLOCKING;
     static void StoreMax(std::atomic<float>& target, float value) noexcept RGSDAW_NONBLOCKING;

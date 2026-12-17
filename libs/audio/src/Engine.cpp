@@ -1,5 +1,7 @@
 #include "rgsdaw/audio/Engine.h"
 
+#include "rgsdaw/audio/TakeStream.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -221,6 +223,32 @@ bool Engine::RenderScheduledAudio(const TrackSchedule& s, const Clip& take, doub
     return any;
 }
 
+bool Engine::RenderScheduledStream(const TrackSchedule& s, const TakeStream& take, double sampleRate,
+                                   std::uint64_t position, std::uint32_t frames, float* outL, float* outR, float* tmpL,
+                                   float* tmpR) noexcept {
+    std::memset(outL, 0, frames * sizeof(float));
+    std::memset(outR, 0, frames * sizeof(float));
+    const std::uint64_t blockEnd = position + frames;
+    const double fade = std::max(1.0, 0.002 * sampleRate); // 2 ms at each edge, as for in-memory takes
+    bool any = false;
+    for (const ScheduledAudio& r : s.audio) {
+        if (r.start >= blockEnd || r.end <= position) continue;
+        const std::uint64_t from = std::max(r.start, position);
+        const std::uint64_t to = std::min(r.end, blockEnd);
+        const auto n = static_cast<std::uint32_t>(to - from);
+        take.Read(r.sourceOffset + (from - r.start), n, tmpL, tmpR); // unloaded parts are silence
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const std::uint64_t at = from + i;
+            const double edge = std::min(static_cast<double>(at - r.start), static_cast<double>(r.end - 1 - at));
+            const float g = edge < fade ? static_cast<float>(edge / fade) : 1.0f;
+            outL[at - position] += tmpL[i] * g;
+            outR[at - position] += tmpR[i] * g;
+        }
+        any = true;
+    }
+    return any;
+}
+
 void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, std::uint32_t offset, float* left,
                          float* right, std::uint32_t frames, std::uint64_t position, bool playing,
                          bool recording) noexcept {
@@ -293,6 +321,15 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
                 else std::memset(scratchL, 0, frames * sizeof(float));
                 if (inR != nullptr) std::memcpy(scratchR, inR, frames * sizeof(float));
                 else std::memset(scratchR, 0, frames * sizeof(float));
+                audible = true;
+            } else if (playing && !track.armed && track.takeStream && track.schedule) {
+                mono = track.takeStream->IsMono();
+                audible = RenderScheduledStream(*track.schedule, *track.takeStream, graph.sampleRate, position, frames, scratchL,
+                                                scratchR, graph.streamLeft.data(), graph.streamRight.data());
+            } else if (playing && !track.armed && track.takeStream) {
+                // The take from its start, in time with the transport, streamed.
+                mono = track.takeStream->IsMono();
+                track.takeStream->Read(position, frames, scratchL, scratchR);
                 audible = true;
             } else if (playing && !track.armed && track.take && track.schedule) {
                 mono = track.take->IsMono();

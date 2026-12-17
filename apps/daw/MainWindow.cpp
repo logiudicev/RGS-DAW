@@ -126,26 +126,13 @@ void DawApp::UpdateCpu(double now) {
 
 const std::vector<std::pair<float, float>>& DawApp::WaveformFor(const std::string& takeFile) {
     if (auto it = waveforms_.find(takeFile); it != waveforms_.end()) return it->second;
-    std::vector<std::pair<float, float>> peaks;
-    if (auto clip = TakeClip(takeFile)) {
-        // 2048 buckets cover any take; drawing picks the buckets under each pixel.
-        const std::size_t frames = clip->Frames();
-        const std::size_t buckets = std::min<std::size_t>(2048, std::max<std::size_t>(frames, 1));
-        peaks.resize(buckets, {0.0f, 0.0f});
-        for (std::size_t b = 0; b < buckets; ++b) {
-            const std::size_t a = b * frames / buckets;
-            const std::size_t e = std::max(a + 1, (b + 1) * frames / buckets);
-            float lo = 0.0f;
-            float hi = 0.0f;
-            for (std::size_t i = a; i < e && i < frames; ++i) {
-                const float v = clip->IsMono() ? clip->left[i] : 0.5f * (clip->left[i] + clip->right[i]);
-                lo = std::min(lo, v);
-                hi = std::max(hi, v);
-            }
-            peaks[b] = {lo, hi};
-        }
-    }
-    return waveforms_[takeFile] = std::move(peaks);
+    // Computed once per take by the streamer's disk thread (up to 2048
+    // min/max pairs; drawing picks the buckets under each pixel). Until then:
+    // none, and the streamer wakes the UI when it's ready.
+    static const std::vector<std::pair<float, float>> kNone;
+    const auto stream = TakeStreamFor(takeFile);
+    if (!stream || !stream->PeaksReady()) return kNone;
+    return waveforms_[takeFile] = stream->Peaks();
 }
 
 // --- Frame ----------------------------------------------------------------------

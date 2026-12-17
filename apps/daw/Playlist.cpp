@@ -150,7 +150,7 @@ void DawApp::PlaceClipAt(model::ClipKind kind, std::uint32_t patternId, std::uin
     } else {
         const model::Track* t = doc.FindTrack(trackId);
         if (t == nullptr || !t->take) return;
-        const auto take = TakeClip(*t->take);
+        const auto take = TakeStreamFor(*t->take);
         if (!take || take->Frames() == 0) return;
         clip.trackId = trackId;
         clip.lengthBeats = FrameToBeat(doc, take->Frames(), device_ ? device_->SampleRate() : 48000.0);
@@ -1011,7 +1011,7 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         } else if (owner != nullptr && owner->take && inner.h > 4 * s) {
             // The take's waveform from the clip's offset, at this tempo.
             const auto& peaks = WaveformFor(*owner->take);
-            const auto takeClip = TakeClip(*owner->take);
+            const auto takeClip = TakeStreamFor(*owner->take);
             if (!peaks.empty() && takeClip) {
                 const double takeBeats = model::FramesToBeats(takeClip->Frames(), doc.tempo, rate);
                 const float mid = inner.y + inner.h * 0.5f;
@@ -1089,7 +1089,7 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                 c = theme::PaletteColor(pt->color);
             }
         } else if (const model::Track* t = doc.FindTrack(plDrop_.trackId); t && t->take) {
-            if (const auto take = TakeClip(*t->take)) len = FrameToBeat(doc, take->Frames(), rate);
+            if (const auto take = TakeStreamFor(*t->take)) len = FrameToBeat(doc, take->Frames(), rate);
             name = t->name + " take";
             c = theme::PaletteColor(t->color);
         }

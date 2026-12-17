@@ -46,8 +46,8 @@ input monitoring with an on/off toggle.
   samples (disk too slow) are counted and reported. Takes are saved in the
   project folder's `takes/` (ADR 0006), referenced by relative path. A take is an undoable change to the
   track; undo never deletes the file.
-- **Playback of takes:** loaded into memory and played in time with the
-  transport while the track is not armed.
+- **Playback of takes:** streamed from disk (`TakeStream.h`) and played in
+  time with the transport while the track is not armed.
 
 ## Consequences
 
@@ -57,8 +57,20 @@ input monitoring with an on/off toggle.
   ALSA uses an estimate (one capture period plus the playback lead), which
   doesn't include converter and USB delays. A loopback measurement can
   refine this later.
-- Takes are loaded whole into memory; long takes will need disk streaming
-  (the AudioRingBuffer is already in place for it).
+- **Disk streaming** (2026-12-17). Opening a take reads only its header.
+  The file is read in chunks of 32768 frames on a disk thread
+  (`TakeStreamer`). The audio thread copies from loaded chunks through atomic
+  pointers: no disk access, no locks, no allocation. A chunk that isn't
+  loaded plays as silence and counts as a miss, which the DAW reports
+  ("The disk couldn't keep up"). The streamer keeps loaded the start of every
+  clip (1.5 s) and the next 4 s from the transport, following the loop; at
+  most 256 MB is kept in all, beyond which chunks nothing needs soon are
+  freed. A freed chunk is deleted only after every audio-thread read that
+  might hold it has finished. Before the transport starts, the DAW loads the
+  first second from the start position (`Prime`). Waveforms come from a
+  min/max summary computed once per take on the disk thread. A seek while
+  playing can leave a gap of up to about 10 ms, until the disk thread
+  catches up.
 - The real-M4 check (`hardware_m4_record`) needs the hardware and a person
   making sound, so it runs only with `RGSDAW_HARDWARE_TESTS=1`
   (docs/HARDWARE-TESTING.md). Everything else is covered by unit tests, a

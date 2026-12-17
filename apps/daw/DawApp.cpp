@@ -97,7 +97,9 @@ void DawApp::TogglePlay() {
         if (songMode_ && m.loop && (songPositionBeat_ < m.loopStartBeat || songPositionBeat_ >= m.loopEndBeat)) {
             songPositionBeat_ = m.loopStartBeat;
         }
-        engine_.Play(songMode_ ? BeatFrame(songPositionBeat_) : 0);
+        const std::uint64_t from = songMode_ ? BeatFrame(songPositionBeat_) : 0;
+        if (streamer_) streamer_->Prime(from); // the takes' first moments are in memory before the transport moves
+        engine_.Play(from);
         lastMeterTime_ = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
     }
 }
@@ -185,7 +187,7 @@ bool DawApp::SaveTo(const std::filesystem::path& folder, const std::string& name
             }
         }
         projectDir_ = folder;
-        takeClips_.clear();
+        takeStreams_.clear();
     }
     undo_.SetProjectName(name);
     std::string error;
@@ -233,7 +235,7 @@ void DawApp::LoadFrom(const std::filesystem::path& folder) {
     savedProject_ = *loaded.project;
     projectDir_ = folder;
     projectNamed_ = true;
-    takeClips_.clear();
+    takeStreams_.clear();
     waveforms_.clear();
     plSelection_.clear();
     controller_.Select(std::nullopt);
@@ -290,7 +292,7 @@ void DawApp::NewProject() {
     controller_.AddTrack();
     undo_ = model::UndoStack(undo_.Document());
     savedProject_ = undo_.Document();
-    takeClips_.clear();
+    takeStreams_.clear();
     waveforms_.clear();
     plSelection_.clear();
     StartUntitledProject();
@@ -337,6 +339,7 @@ void DawApp::ToggleRecord() {
     PushGraph(); // hands the record streams to the audio thread
     engine_.CollectGarbage();
     recordStartBeat_ = songMode_ ? songPositionBeat_ : 0.0;
+    if (streamer_) streamer_->Prime(BeatFrame(recordStartBeat_));
     engine_.Record(BeatFrame(recordStartBeat_)); // the take lines up with the song where recording began
     lastMeterTime_ = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
     char note[96];
@@ -353,7 +356,7 @@ void DawApp::StopRecording() {
     for (const audio::FinishedTake& take : finished) {
         dropped += take.droppedFrames;
         const std::string relative = std::string(model::kTakesFolderName) + "/" + take.file.filename().string();
-        takeClips_.erase(relative); // reload from disk
+        takeStreams_.erase(relative); // a new file: open it again
         undo_.Do(model::MakeSetTake(undo_.Document(), take.trackId, relative));
         PlaceTakeClip(take.trackId, relative);
     }
@@ -364,8 +367,20 @@ void DawApp::StopRecording() {
     DamageAll();
 }
 
+// Take audio the disk didn't deliver in time plays as silence; say so once per
+// new batch, so a slow disk is noticed rather than heard as mystery gaps.
+void DawApp::ReportStreamMisses() {
+    std::uint64_t misses = 0;
+    for (const auto& [file, stream] : takeStreams_) misses += stream ? stream->Misses() : 0;
+    if (misses > reportedMisses_) {
+        pluginNote_ = "The disk couldn't keep up: " + std::to_string(misses - reportedMisses_) + " short gap(s) in takes";
+        reportedMisses_ = misses;
+        DamageAll();
+    }
+}
+
 void DawApp::PlaceTakeClip(std::uint32_t trackId, const std::string& take) {
-    const auto clip = TakeClip(take);
+    const auto clip = TakeStreamFor(take);
     const model::Project& doc = undo_.Document();
     if (!clip || clip->Frames() == 0) return;
     const double rate = device_ ? device_->SampleRate() : 48000.0;
@@ -388,15 +403,15 @@ void DawApp::PlaceTakeClip(std::uint32_t trackId, const std::string& take) {
     undo_.Do(model::MakeAddClip(doc, c));
 }
 
-std::shared_ptr<const audio::Clip> DawApp::TakeClip(const std::string& file) {
-    if (auto it = takeClips_.find(file); it != takeClips_.end()) return it->second;
-    audio::WavInfo info;
+std::shared_ptr<audio::TakeStream> DawApp::TakeStreamFor(const std::string& file) {
+    if (auto it = takeStreams_.find(file); it != takeStreams_.end()) return it->second;
     std::string error;
-    // Take paths are relative to the project folder.
-    std::shared_ptr<const audio::Clip> clip = audio::ReadWav(projectDir_ / file, info, error);
-    if (!clip) pluginNote_ = error;
-    takeClips_[file] = clip;
-    return clip;
+    // Take paths are relative to the project folder. Only the header is read
+    // here; the streamer loads the audio as playback needs it.
+    std::shared_ptr<audio::TakeStream> stream = audio::TakeStream::Open(projectDir_ / file, error);
+    if (!stream) pluginNote_ = error;
+    takeStreams_[file] = stream;
+    return stream;
 }
 
 void DawApp::ChooseInputDevice() {
@@ -653,6 +668,9 @@ bool DawApp::Init(std::string& error) {
     }
 
     wakeEvent_ = SDL_RegisterEvents(1);
+    streamer_ = std::make_unique<audio::TakeStreamer>([this] { return engine_.PositionFrames(); },
+                                                      [this] { return engine_.IsPlaying(); },
+                                                      [this] { WakeUi(); }); // a waveform is ready: redraw
     StartPluginScan();
 
     // A new project starts with one track, and that isn't an undo step.
@@ -729,7 +747,7 @@ void DawApp::PushGraph() {
         node.inputRight = 1;
         node.monitor = track.monitoring;
         node.armed = track.armed;
-        if (track.take && !track.armed) node.take = TakeClip(*track.take);
+        if (track.take && !track.armed) node.takeStream = TakeStreamFor(*track.take);
         if (recorder_.IsRecording()) node.record = recorder_.StreamFor(track.id);
         node.gain = DbToLinear(track.gainDb);
         node.pan = track.pan;
@@ -789,6 +807,26 @@ void DawApp::PushGraph() {
     graph->loop = schedule.loop;
     graph->loopStart = schedule.loopStart;
     graph->loopEnd = schedule.loopEnd;
+    // What the disk thread keeps loaded: every take the song plays, by its
+    // clips. Takes that don't play now (an armed track's) are listed too, with
+    // nothing to load, so their waveforms still get drawn.
+    if (streamer_) {
+        std::vector<audio::StreamPlan> plans;
+        for (const audio::TrackNode& node : graph->tracks) {
+            const model::Track* t = doc.FindTrack(node.id);
+            if (t == nullptr || !t->take) continue;
+            audio::StreamPlan plan;
+            plan.stream = node.takeStream ? node.takeStream : TakeStreamFor(*t->take);
+            if (!plan.stream) continue;
+            if (node.takeStream && node.schedule) {
+                plan.regions = node.schedule->audio;
+            } else if (node.takeStream) {
+                plan.followsTransport = true;
+            }
+            plans.push_back(std::move(plan));
+        }
+        streamer_->SetPlan(std::move(plans), graph->loop, graph->loopStart, graph->loopEnd);
+    }
     graph->Prepare();
     engine_.SetGraph(std::move(graph));
 }
@@ -1409,6 +1447,7 @@ int DawApp::Run() {
         SyncWithDocument();
         UpdateWindowTitle();
         engine_.CollectGarbage();
+        if (engine_.IsPlaying()) ReportStreamMisses();
         if (animating) {
             UpdateMeter(static_cast<double>(SDL_GetTicksNS()) * 1e-9);
             UpdateCpu(static_cast<double>(SDL_GetTicksNS()) * 1e-9); // only while something animates
