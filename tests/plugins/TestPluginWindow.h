@@ -1,7 +1,14 @@
 #pragma once
-// The test synths' editor on Windows: a painted Win32 child window showing
-// the plugin's name, so the bridge's editor path can be seen and tested.
-// (The Linux test plugins have no editor.)
+// The test synths' editor: a painted child view showing the plugin's name, so
+// a host's editor path can be seen and tested. Win32 child window on Windows
+// (native and the Wine bridge), NSView on macOS (TestPluginWindow_mac.mm).
+// The Linux test plugins have no editor yet.
+
+#if defined(_WIN32) || defined(__APPLE__)
+#define RGSDAW_TEST_HAS_EDITOR 1
+#else
+#define RGSDAW_TEST_HAS_EDITOR 0
+#endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -11,14 +18,30 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-
-#include <cstring>
+#endif
 
 namespace rgsdaw_test {
 
 inline constexpr int kViewWidth = 360;
 inline constexpr int kViewHeight = 160;
 
+#if defined(_WIN32)
+inline constexpr const char* kPlatformLabel = "Windows";
+#elif defined(__APPLE__)
+inline constexpr const char* kPlatformLabel = "macOS";
+#endif
+
+// The editor view API (inline below on Windows):
+//   void* CreateTestView(void* parent, const char* text)  a child of parent
+//         (an HWND or an NSView*) showing text; nullptr on failure
+//   void DestroyTestView(void* view);  void ShowTestView(void* view, bool show)
+#if defined(__APPLE__)
+void* CreateTestView(void* parent, const char* text);
+void DestroyTestView(void* view);
+void ShowTestView(void* view, bool show);
+#endif
+
+#if defined(_WIN32)
 inline LRESULT CALLBACK TestViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
@@ -39,8 +62,7 @@ inline LRESULT CALLBACK TestViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-// A child of `parent` showing `text`.
-inline HWND CreateTestView(HWND parent, const char* text) {
+inline void* CreateTestView(void* parent, const char* text) {
     static const bool registered = [] {
         WNDCLASSA wc{};
         wc.lpfnWndProc = TestViewProc;
@@ -50,9 +72,15 @@ inline HWND CreateTestView(HWND parent, const char* text) {
         return RegisterClassA(&wc) != 0;
     }();
     if (!registered) return nullptr;
-    return CreateWindowExA(0, "RgsDawTestPluginView", text, WS_CHILD | WS_VISIBLE, 0, 0, kViewWidth, kViewHeight, parent,
-                           nullptr, GetModuleHandleA(nullptr), nullptr);
+    return CreateWindowExA(0, "RgsDawTestPluginView", text, WS_CHILD | WS_VISIBLE, 0, 0, kViewWidth, kViewHeight,
+                           static_cast<HWND>(parent), nullptr, GetModuleHandleA(nullptr), nullptr);
 }
 
-} // namespace rgsdaw_test
+inline void DestroyTestView(void* view) {
+    if (view != nullptr) DestroyWindow(static_cast<HWND>(view));
+}
+
+inline void ShowTestView(void* view, bool show) { ShowWindow(static_cast<HWND>(view), show ? SW_SHOW : SW_HIDE); }
 #endif
+
+} // namespace rgsdaw_test

@@ -25,6 +25,7 @@
 #include <cmath>
 #include <csignal>
 #include <cstring>
+#include <string>
 
 // A real crash: SIGSEGV on Linux, an access violation on Windows (where
 // raise(SIGSEGV) would only end the process tidily).
@@ -123,8 +124,8 @@ private:
     std::atomic<float> gain_{0.5f};
 };
 
-#if SMTG_OS_WINDOWS
-// The editor (Windows builds only): an embedded Win32 child window.
+#if RGSDAW_TEST_HAS_EDITOR
+// The editor (Windows and macOS builds): an embedded child view.
 class TestSynthView : public CPluginView {
 public:
     TestSynthView() {
@@ -132,21 +133,27 @@ public:
         setRect(r);
     }
     tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override {
-        return std::strcmp(type, kPlatformTypeHWND) == 0 ? kResultTrue : kResultFalse;
+#if SMTG_OS_WINDOWS
+        const char* ours = kPlatformTypeHWND;
+#else
+        const char* ours = kPlatformTypeNSView;
+#endif
+        return std::strcmp(type, ours) == 0 ? kResultTrue : kResultFalse;
     }
     tresult PLUGIN_API attached(void* parent, FIDString type) override {
         if (isPlatformTypeSupported(type) != kResultTrue) return kResultFalse;
-        hwnd_ = rgsdaw_test::CreateTestView(static_cast<HWND>(parent), "RGS Test Synth VST3\nWindows plugin window (VST3)");
-        return hwnd_ != nullptr ? CPluginView::attached(parent, type) : kResultFalse;
+        const std::string text = std::string("RGS Test Synth VST3\n") + rgsdaw_test::kPlatformLabel + " plugin window (VST3)";
+        view_ = rgsdaw_test::CreateTestView(parent, text.c_str());
+        return view_ != nullptr ? CPluginView::attached(parent, type) : kResultFalse;
     }
     tresult PLUGIN_API removed() override {
-        if (hwnd_ != nullptr) DestroyWindow(hwnd_);
-        hwnd_ = nullptr;
+        rgsdaw_test::DestroyTestView(view_);
+        view_ = nullptr;
         return CPluginView::removed();
     }
 
 private:
-    HWND hwnd_ = nullptr;
+    void* view_ = nullptr;
 };
 #endif
 
@@ -154,7 +161,7 @@ class TestSynth : public SingleComponentEffect {
 public:
     static FUnknown* Create(void*) { return static_cast<IAudioProcessor*>(new TestSynth()); }
 
-#if SMTG_OS_WINDOWS
+#if RGSDAW_TEST_HAS_EDITOR
     IPlugView* PLUGIN_API createView(FIDString name) override {
         return std::strcmp(name, ViewType::kEditor) == 0 ? new TestSynthView() : nullptr;
     }

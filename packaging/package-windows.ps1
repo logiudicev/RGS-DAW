@@ -12,8 +12,8 @@ $dir = Join-Path $work 'RGS-DAW'
 New-Item -ItemType Directory -Force -Path $dir, $Out | Out-Null
 
 Copy-Item (Join-Path $Build 'bin\rgs-daw.exe') $dir
-$host_ = Join-Path $Build 'bin\plughost.exe'
-if (Test-Path $host_) { Copy-Item $host_ $dir }
+# The plugin host is part of every Windows build: without it no plugin loads.
+Copy-Item (Join-Path $Build 'bin\plughost.exe') $dir
 Copy-Item -Recurse (Join-Path $Build 'bin\assets') (Join-Path $dir 'assets')
 
 # App-local Visual C++ runtime (from the build machine's Visual Studio).

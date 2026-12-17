@@ -23,6 +23,9 @@
 #else
 #include <csignal>
 #endif
+#if defined(__APPLE__)
+#include <CoreGraphics/CoreGraphics.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -563,6 +566,69 @@ TEST_CASE("Windows: a CLAP plugin's editor opens as a native window, closes, and
 
 TEST_CASE("Windows: a VST3 plugin's editor opens as a native window, closes, and opens again") {
     CheckNativeWindowOpensAndCloses(kVst3SynthId, kVst3Bundle, "RGS Test Synth VST3");
+}
+#endif
+
+#if defined(__APPLE__)
+// macOS: the host's editor is a Cocoa window owned by the host process. Found
+// through the window server's list by owner (window titles there need the
+// screen-recording permission; owners and sizes don't).
+namespace {
+struct MacWindow {
+    long number = 0;
+    double width = 0, height = 0;
+};
+
+std::vector<MacWindow> OnScreenWindowsOf(long pid) {
+    std::vector<MacWindow> out;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                                                 kCGNullWindowID);
+    if (list == nullptr) return out;
+    for (CFIndex i = 0; i < CFArrayGetCount(list); ++i) {
+        auto info = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(list, i));
+        long owner = 0, number = 0, layer = -1;
+        CFNumberGetValue(static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowOwnerPID)), kCFNumberLongType, &owner);
+        CFNumberGetValue(static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowNumber)), kCFNumberLongType, &number);
+        CFNumberGetValue(static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowLayer)), kCFNumberLongType, &layer);
+        if (owner != pid || layer != 0) continue; // layer 0: ordinary windows, not menus
+        CGRect bounds{};
+        CGRectMakeWithDictionaryRepresentation(static_cast<CFDictionaryRef>(CFDictionaryGetValue(info, kCGWindowBounds)), &bounds);
+        out.push_back({number, bounds.size.width, bounds.size.height});
+    }
+    CFRelease(list);
+    return out;
+}
+
+void CheckMacWindowOpens(const char* id, const std::string& file, const std::string& picture) {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(id, changes, file);
+    const long pid = plugin->ProcessId();
+    const int before = changes.load();
+    plugin->ShowEditor();
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(plugin->Message() == "window shown");
+    std::vector<MacWindow> shown;
+    REQUIRE(WaitFor([&] { return (shown = OnScreenWindowsOf(pid)).size() == 1; }, 10s));
+    CHECK(shown[0].width == 360); // the plugin's own width
+    CHECK(shown[0].height >= 160); // its height, plus the title bar
+    if (const char* dir = std::getenv("RGSDAW_SCREENSHOT_DIR"); dir != nullptr && *dir != '\0') {
+        std::this_thread::sleep_for(500ms); // let it paint
+        const std::string command = "screencapture -x -o -l" + std::to_string(shown[0].number) + " '" +
+                                    (fs::path(dir) / (picture + ".png")).string() + "'";
+        CHECK(std::system(command.c_str()) == 0);
+    }
+    CHECK(plugin->GetState() == RemotePlugin::State::Running);
+    plugin.reset(); // shutting the host down takes its window with it
+    CHECK(WaitFor([&] { return OnScreenWindowsOf(pid).empty(); }, 10s));
+}
+} // namespace
+
+TEST_CASE("macOS: a CLAP plugin's editor opens as a Cocoa window of the host, and goes with it") {
+    CheckMacWindowOpens(kSynthId, kPluginFile, "RGS-Test-Synth");
+}
+
+TEST_CASE("macOS: a VST3 plugin's editor opens as a Cocoa window of the host, and goes with it") {
+    CheckMacWindowOpens(kVst3SynthId, kVst3Bundle, "RGS-Test-Synth-VST3");
 }
 #endif
 

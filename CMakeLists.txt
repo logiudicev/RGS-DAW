@@ -26,9 +26,12 @@ add_subdirectory(libs/ui)
 add_subdirectory(libs/audio)
 add_subdirectory(libs/dsp)
 add_subdirectory(libs/model)
-# Out-of-process plugin hosting (ADR 0003, ADR 0011): Linux and Windows;
-# macOS next. The Windows bridge (Windows plugins under Wine) is Linux only.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
+# Out-of-process plugin hosting (ADR 0003, ADR 0011): Linux, Windows and
+# macOS. The Windows bridge (Windows plugins under Wine) is Linux only.
+if(APPLE)
+    enable_language(OBJCXX) # the VST3 SDK's bundle loading, Cocoa test views
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32 OR APPLE)
     include(Vst3Sdk)
     add_subdirectory(libs/plugins)
     add_subdirectory(apps/plughost)

@@ -201,7 +201,7 @@ public:
             return false;
         }
         // Floating first: the plugin owns its own top-level window.
-        const char* api = ClapWindowApi(); // X11 for Linux plugins, Win32 under the Windows bridge
+        const char* api = ClapWindowApi(); // X11 on Linux, Cocoa on macOS, Win32 on Windows and the bridge
         if (gui->is_api_supported(plugin_, api, true) && gui->create(plugin_, api, true)) {
             gui->suggest_title(plugin_, name_.c_str());
             gui->show(plugin_);
@@ -228,6 +228,8 @@ public:
         parent.api = api;
         if (std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0) {
             parent.win32 = reinterpret_cast<clap_hwnd>(handle);
+        } else if (std::strcmp(api, CLAP_WINDOW_API_COCOA) == 0) {
+            parent.cocoa = reinterpret_cast<clap_nsview>(handle);
         } else {
             parent.x11 = static_cast<clap_xwnd>(handle);
         }

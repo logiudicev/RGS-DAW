@@ -142,18 +142,35 @@ rgsdaw_set_warnings(jack_smoke)
 add_test(NAME jack_smoke COMMAND jack_smoke)
 set_tests_properties(jack_smoke PROPERTIES SKIP_RETURN_CODE 77 LABELS audio)
 
-# --- Plugin hosting (Linux, Windows): test plugins and integration tests -----
+# --- Plugin hosting (Linux, Windows, macOS): test plugins and integration tests
 if(TARGET rgsdaw::plugins)
     set(RGSDAW_TEST_PLUGIN_DIR "${CMAKE_BINARY_DIR}/test-plugins")
+    # macOS: the test synths' Cocoa editor view, its class named per plugin
+    # (one Objective-C class namespace per process).
+    function(rgsdaw_test_plugin_mac_view name)
+        target_sources(${name} PRIVATE plugins/TestPluginWindow_mac.mm)
+        string(MAKE_C_IDENTIFIER "RgsDawTestView_${name}" _class)
+        target_compile_definitions(${name} PRIVATE RGSDAW_TEST_VIEW_CLASS=${_class})
+        set_source_files_properties(plugins/TestPluginWindow_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(${name} PRIVATE "-framework Cocoa")
+    endfunction()
+
     function(rgsdaw_test_plugin name)
         add_library(${name} MODULE plugins/TestPlugins.cpp)
         target_link_libraries(${name} PRIVATE rgsdaw::clap)
         if(WIN32)
             target_link_libraries(${name} PRIVATE user32 gdi32)
         endif()
-        set_target_properties(${name} PROPERTIES PREFIX "" SUFFIX ".clap"
-            LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/${ARGV1}"
-            RUNTIME_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/${ARGV1}")
+        if(APPLE)
+            # A bundle: <name>.clap/Contents/MacOS/<name>
+            rgsdaw_test_plugin_mac_view(${name})
+            set_target_properties(${name} PROPERTIES BUNDLE TRUE BUNDLE_EXTENSION clap PREFIX "" SUFFIX ""
+                LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/${ARGV1}")
+        else()
+            set_target_properties(${name} PROPERTIES PREFIX "" SUFFIX ".clap"
+                LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/${ARGV1}"
+                RUNTIME_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/${ARGV1}")
+        endif()
     endfunction()
     rgsdaw_test_plugin(rgsdaw-test-plugins good)
     rgsdaw_test_plugin(rgsdaw-test-crash-on-scan bad)
@@ -162,13 +179,17 @@ if(TARGET rgsdaw::plugins)
     target_compile_definitions(rgsdaw-test-hang-on-scan PRIVATE RGSDAW_TEST_BAD_SCAN=2)
 
     # VST3 test plugin as a real bundle: <name>.vst3/Contents/x86_64-linux/<name>.so
-    # (Windows: Contents/x86_64-win/<name>.vst3).
+    # (Windows: Contents/x86_64-win/<name>.vst3; macOS: Contents/MacOS/<name>).
     add_library(rgsdaw-test-vst3 MODULE plugins/TestVst3Plugin.cpp ${RGSDAW_VST3_PLUGIN_ENTRY})
     target_link_libraries(rgsdaw-test-vst3 PRIVATE rgsdaw::vst3_plugin_sdk)
     if(WIN32)
         set(_vst3_dir "${RGSDAW_TEST_PLUGIN_DIR}/good/rgsdaw-test-vst3.vst3/Contents/x86_64-win")
         set_target_properties(rgsdaw-test-vst3 PROPERTIES PREFIX "" SUFFIX ".vst3"
             LIBRARY_OUTPUT_DIRECTORY "${_vst3_dir}" RUNTIME_OUTPUT_DIRECTORY "${_vst3_dir}")
+    elseif(APPLE)
+        rgsdaw_test_plugin_mac_view(rgsdaw-test-vst3)
+        set_target_properties(rgsdaw-test-vst3 PROPERTIES BUNDLE TRUE BUNDLE_EXTENSION vst3 PREFIX "" SUFFIX ""
+            LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/good")
     else()
         set_target_properties(rgsdaw-test-vst3 PROPERTIES PREFIX "" SUFFIX ".so"
             LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/good/rgsdaw-test-vst3.vst3/Contents/x86_64-linux")
@@ -186,6 +207,8 @@ if(TARGET rgsdaw::plugins)
     set_tests_properties(plugin_tests PROPERTIES LABELS plugins)
     if(WIN32)
         target_link_libraries(plugin_tests PRIVATE user32 gdi32)
+    elseif(APPLE)
+        target_link_libraries(plugin_tests PRIVATE "-framework CoreGraphics" "-framework CoreFoundation")
     endif()
 
     # The Windows bridge under Wine (cmake/WineBridge.cmake).

@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 // A real crash: SIGSEGV on Linux, an access violation on Windows (where
 // raise(SIGSEGV) would only end the process tidily).
@@ -165,8 +166,8 @@ struct Voice {
 struct TestSynth {
     clap_plugin_t plugin{};
     bool midiOnly = false;
-#if defined(_WIN32)
-    HWND view = nullptr; // editor (Windows builds only)
+#if RGSDAW_TEST_HAS_EDITOR
+    void* view = nullptr; // editor (Windows and macOS builds)
 #endif
     double sampleRate = 48000.0;
     Voice voices[16];
@@ -244,23 +245,28 @@ bool SynthNoteGet(const clap_plugin_t* p, std::uint32_t index, bool isInput, cla
 }
 const clap_plugin_note_ports_t kSynthNotePorts = {SynthNoteCount, SynthNoteGet};
 
+#if RGSDAW_TEST_HAS_EDITOR
+// Editor (Windows and macOS builds): an embedded child view.
 #if defined(_WIN32)
-// Editor (Windows builds only): an embedded Win32 child window.
-HWND& ViewOf(const clap_plugin_t* p) { return Synth(p)->view; }
+constexpr const char* kSynthWindowApi = CLAP_WINDOW_API_WIN32;
+#else
+constexpr const char* kSynthWindowApi = CLAP_WINDOW_API_COCOA;
+#endif
+void*& ViewOf(const clap_plugin_t* p) { return Synth(p)->view; }
+bool SynthApiSupported(const clap_plugin_t*, const char* api, bool floating) {
+    return !floating && std::strcmp(api, kSynthWindowApi) == 0;
+}
 const clap_plugin_gui_t kSynthGui = {
-    [](const clap_plugin_t*, const char* api, bool floating) {
-        return !floating && std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0;
-    },
+    SynthApiSupported,
     [](const clap_plugin_t*, const char** api, bool* floating) {
-        *api = CLAP_WINDOW_API_WIN32;
+        *api = kSynthWindowApi;
         *floating = false;
         return true;
     },
-    [](const clap_plugin_t*, const char* api, bool floating) { return !floating && std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0; },
+    SynthApiSupported,
     [](const clap_plugin_t* p) {
-        HWND& h = ViewOf(p);
-        if (h != nullptr) DestroyWindow(h);
-        h = nullptr;
+        rgsdaw_test::DestroyTestView(ViewOf(p));
+        ViewOf(p) = nullptr;
     },
     [](const clap_plugin_t*, double) { return true; },
     [](const clap_plugin_t*, uint32_t* w, uint32_t* h) {
@@ -273,19 +279,19 @@ const clap_plugin_gui_t kSynthGui = {
     [](const clap_plugin_t*, uint32_t*, uint32_t*) { return false; },
     [](const clap_plugin_t*, uint32_t, uint32_t) { return false; },
     [](const clap_plugin_t* p, const clap_window_t* window) {
-        const char* title = Synth(p)->midiOnly ? "RGS Test MIDI Synth\nWindows plugin window (CLAP)"
-                                               : "RGS Test Synth\nWindows plugin window (CLAP)";
-        ViewOf(p) = rgsdaw_test::CreateTestView(static_cast<HWND>(window->win32), title);
+        const std::string text = std::string(Synth(p)->midiOnly ? "RGS Test MIDI Synth" : "RGS Test Synth") + "\n" +
+                                 rgsdaw_test::kPlatformLabel + " plugin window (CLAP)";
+        ViewOf(p) = rgsdaw_test::CreateTestView(window->ptr, text.c_str());
         return ViewOf(p) != nullptr;
     },
     [](const clap_plugin_t*, const clap_window_t*) { return false; },
     [](const clap_plugin_t*, const char*) {},
     [](const clap_plugin_t* p) {
-        ShowWindow(ViewOf(p), SW_SHOW);
+        rgsdaw_test::ShowTestView(ViewOf(p), true);
         return true;
     },
     [](const clap_plugin_t* p) {
-        ShowWindow(ViewOf(p), SW_HIDE);
+        rgsdaw_test::ShowTestView(ViewOf(p), false);
         return true;
     },
 };
@@ -358,7 +364,7 @@ const clap_plugin_t* CreateSynth(const clap_plugin_descriptor_t* desc, const cla
         if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &kSynthPorts;
         if (std::strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &kSynthNotePorts;
         if (std::strcmp(id, CLAP_EXT_STATE) == 0) return &kSynthState;
-#if defined(_WIN32)
+#if RGSDAW_TEST_HAS_EDITOR
         if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &kSynthGui;
 #endif
         return nullptr;

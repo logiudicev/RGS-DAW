@@ -18,7 +18,8 @@ app="$work/RGS-DAW.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 cp "$build/bin/rgs-daw" "$app/Contents/MacOS/"
-if [ -f "$build/bin/plughost" ]; then cp "$build/bin/plughost" "$app/Contents/MacOS/"; fi
+# The plugin host is part of every macOS build: without it no plugin loads.
+cp "$build/bin/plughost" "$app/Contents/MacOS/"
 # SDL_GetBasePath() is Contents/Resources inside a bundle: the assets live there.
 cp -R "$build/bin/assets" "$app/Contents/Resources/assets"
 sed "s/@VERSION@/$version/g" "$here/macos/Info.plist.in" > "$app/Contents/Info.plist"

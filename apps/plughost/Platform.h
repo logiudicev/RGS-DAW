@@ -1,13 +1,13 @@
 #pragma once
-// What differs between the native plugin host (Linux plugins) and the Windows
-// bridge (the same host built with winegcc, loading Windows plugins under our
-// pinned Wine): opening plugin binaries, the path a plugin is told it lives
-// at, and the threads that may call into a plugin.
+// What differs between platforms in the plugin host (ADR 0011): opening
+// plugin binaries, the path a plugin is told it lives at, the threads that
+// may call into a plugin, and the editor's top-level window.
 //
-// Platform_posix.cpp implements this for Linux; Platform_win32.cpp for
-// Windows, both native and under Wine (the bridge).
-// Everything else in plughost - the control protocol, shared memory, the
-// main loop - is the same POSIX code in both, which a Winelib program can use.
+// Platform_posix.cpp implements this for Linux and macOS; Platform_win32.cpp
+// for Windows, both native and under Wine (the Windows bridge on Linux, the
+// same host built with winegcc). The control protocol and shared memory go
+// through rgsdaw/plugins/Ipc.h; the main loop is HostLoop.cpp (poll) or
+// HostLoop_win32.cpp.
 
 // Native Windows (not the Winelib bridge, which is POSIX underneath).
 #if defined(_WIN32) && !defined(__WINE__)
@@ -60,13 +60,14 @@ private:
 };
 
 // The top-level window a plugin's editor is embedded in, owned by the host
-// process (ADR 0003): an X11 window (SDL) on Linux, a Win32 window under Wine.
+// process (ADR 0003): an X11 window (SDL) on Linux, a Cocoa window (SDL) on
+// macOS, a Win32 window on Windows and under Wine.
 // Main thread only.
 class EditorWindow {
 public:
     static std::unique_ptr<EditorWindow> Create(const std::string& title, int width, int height, std::string& error);
     virtual ~EditorWindow() = default;
-    // What the plugin attaches to: the X11 window id, or the HWND.
+    // What the plugin attaches to: the X11 window id, the NSView*, or the HWND.
     virtual std::uintptr_t Handle() const = 0;
     // Client area size, as the plugin asks.
     virtual void Resize(int width, int height) = 0;
@@ -75,7 +76,8 @@ public:
 };
 
 // The window type plugins are asked to attach to: CLAP's window API name
-// ("x11" / "win32") and VST3's platform type ("X11EmbedWindowID" / "HWND").
+// ("x11" / "cocoa" / "win32") and VST3's platform type ("X11EmbedWindowID" /
+// "NSView" / "HWND").
 const char* ClapWindowApi();
 const char* Vst3PlatformType();
 
