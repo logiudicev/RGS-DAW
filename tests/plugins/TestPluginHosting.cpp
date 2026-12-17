@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -460,6 +461,110 @@ TEST_CASE("VST3: asking a plugin without a window for its editor reports it") {
     CHECK(plugin->Message().find("has no window") != std::string::npos);
     CHECK(plugin->GetState() == RemotePlugin::State::Running);
 }
+
+#if defined(_WIN32)
+// Native Windows: the host's editor window is a real top-level Win32 window.
+// Opens it through the DAW's API, finds it on the desktop, closes it as a
+// user would, reopens it, and checks shutdown takes it away.
+namespace {
+std::vector<HWND> VisibleWindowsTitled(const std::string& title) {
+    struct Search {
+        std::string title;
+        std::vector<HWND> found;
+    } search{title, {}};
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* s = reinterpret_cast<Search*>(lp);
+            char text[256] = {};
+            GetWindowTextA(hwnd, text, sizeof(text));
+            if (IsWindowVisible(hwnd) && s->title == text) s->found.push_back(hwnd);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    return search.found;
+}
+
+// With RGSDAW_SCREENSHOT_DIR set (CI does), saves what the window shows as a
+// .bmp, so the editor on a real Windows desktop can be looked at.
+void SaveWindowPicture(HWND hwnd, const std::string& title) {
+    const char* dir = std::getenv("RGSDAW_SCREENSHOT_DIR");
+    if (dir == nullptr || *dir == '\0') return;
+    RECT r{};
+    GetWindowRect(hwnd, &r);
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 0 || h <= 0) return;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h; // top-down rows
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    // What's on screen where the window is: what a person would see.
+    BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY);
+    GdiFlush();
+    const auto bytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4;
+    BITMAPFILEHEADER fh{};
+    fh.bfType = 0x4D42; // "BM"
+    fh.bfOffBits = sizeof fh + sizeof bi.bmiHeader;
+    fh.bfSize = static_cast<DWORD>(fh.bfOffBits + bytes);
+    std::string name = title;
+    std::replace(name.begin(), name.end(), ' ', '-');
+    std::ofstream out(fs::path(dir) / (name + ".bmp"), std::ios::binary);
+    out.write(reinterpret_cast<const char*>(&fh), sizeof fh);
+    out.write(reinterpret_cast<const char*>(&bi.bmiHeader), sizeof bi.bmiHeader);
+    out.write(static_cast<const char*>(bits), static_cast<std::streamsize>(bytes));
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+}
+
+void CheckNativeWindowOpensAndCloses(const char* id, const std::string& file, const std::string& title) {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(id, changes, file);
+    int before = changes.load();
+    plugin->ShowEditor();
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(plugin->Message() == "window shown");
+    std::vector<HWND> shown;
+    REQUIRE(WaitFor([&] { return (shown = VisibleWindowsTitled(title)).size() == 1; }, 10s));
+    RECT client{};
+    GetClientRect(shown[0], &client);
+    CHECK(client.right - client.left == 360); // the plugin's own size
+    CHECK(client.bottom - client.top == 160);
+    SetForegroundWindow(shown[0]);
+    std::this_thread::sleep_for(500ms); // let it come forward and paint
+    SaveWindowPicture(shown[0], title);
+
+    before = changes.load();
+    PostMessageA(shown[0], WM_CLOSE, 0, 0); // the title bar's close button
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(plugin->Message() == "window closed");
+    CHECK(WaitFor([&] { return VisibleWindowsTitled(title).empty(); }, 10s));
+    CHECK(plugin->GetState() == RemotePlugin::State::Running); // audio carries on
+
+    before = changes.load();
+    plugin->ShowEditor();
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(WaitFor([&] { return VisibleWindowsTitled(title).size() == 1; }, 10s));
+    plugin.reset(); // shutting the host down takes its window with it
+    CHECK(WaitFor([&] { return VisibleWindowsTitled(title).empty(); }, 10s));
+}
+} // namespace
+
+TEST_CASE("Windows: a CLAP plugin's editor opens as a native window, closes, and opens again") {
+    CheckNativeWindowOpensAndCloses(kSynthId, kPluginFile, "RGS Test Synth");
+}
+
+TEST_CASE("Windows: a VST3 plugin's editor opens as a native window, closes, and opens again") {
+    CheckNativeWindowOpensAndCloses(kVst3SynthId, kVst3Bundle, "RGS Test Synth VST3");
+}
+#endif
 
 TEST_CASE("an instrument plays note events at their frames (CLAP note events)") {
     std::atomic<int> changes{0};

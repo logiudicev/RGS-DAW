@@ -121,4 +121,15 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Test
-        run: ctest --preset ${{ matrix.preset }}
+        env:
+          RGSDAW_SCREENSHOT_DIR: ${{ github.workspace }}/screenshots
+        run: |
+          New-Item -ItemType Directory -Force screenshots | Out-Null
+          ctest --preset ${{ matrix.preset }}
+      - name: Upload plugin window pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-plugin-windows-${{ matrix.name }}
+          path: screenshots/
+          if-no-files-found: warn

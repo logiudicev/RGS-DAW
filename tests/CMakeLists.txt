@@ -184,6 +184,9 @@ if(TARGET rgsdaw::plugins)
         rgsdaw-test-vst3)
     add_test(NAME plugin_tests COMMAND plugin_tests)
     set_tests_properties(plugin_tests PROPERTIES LABELS plugins)
+    if(WIN32)
+        target_link_libraries(plugin_tests PRIVATE user32 gdi32)
+    endif()
 
     # The Windows bridge under Wine (cmake/WineBridge.cmake).
     if(RGSDAW_HAVE_WINE_BRIDGE)
