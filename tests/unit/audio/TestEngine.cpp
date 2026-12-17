@@ -261,6 +261,54 @@ TEST_CASE("insert chains run in order on channels, buses (pre-fader) and Master 
     CHECK(bus->largestBlock <= 256);
 }
 
+TEST_CASE("a silent channel keeps running its chain for the chain's tail, across graph swaps") {
+    // An "echo" that rings for a fixed time: outputs 0.5 while it has heard
+    // anything in the last `ring` frames, and reports that as its tail.
+    struct Echo : InsertProcessor {
+        std::uint32_t ring;
+        std::uint32_t left = 0;
+        std::uint64_t calls = 0;
+        explicit Echo(std::uint32_t r) : ring(r) {}
+        void Process(float* l, float* r, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override {
+            ++calls;
+            bool heard = false;
+            for (std::uint32_t i = 0; i < frames; ++i) heard = heard || l[i] != 0.0f;
+            if (heard) left = ring;
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                const float v = left > 0 ? 0.5f : 0.0f;
+                l[i] = v;
+                r[i] = v;
+                if (left > 0) --left;
+            }
+        }
+        std::uint32_t TailFrames() const noexcept override { return ring; }
+    };
+    auto echo = std::make_shared<Echo>(1000);
+    auto make = [&](bool playingTone) {
+        auto graph = OneTrack(440, playingTone ? 0.5f : 0.0f, 1.0f, false, 256);
+        graph->tracks[0].inserts = {echo};
+        return graph;
+    };
+    Engine engine;
+    engine.SetGraph(make(true));
+    engine.Play();
+    Render(engine, 4, 256); // the tone is heard: the echo rings
+    engine.Stop();          // the source goes silent; the tail must still play
+    const auto callsAtStop = echo->calls;
+    // Halfway through the tail, a new graph (a knob turned after stopping).
+    auto out = Render(engine, 2, 256);
+    engine.SetGraph(make(true));
+    const auto more = Render(engine, 6, 256);
+    out.insert(out.end(), more.begin(), more.end());
+    engine.CollectGarbage();
+    CHECK(echo->calls > callsAtStop);              // still processed after the stop
+    CHECK(Peak(std::vector<float>(out.begin(), out.begin() + 512)) > 0.1f); // the tail is heard
+    CHECK(Peak(out, 1024 + 256) == 0.0f);         // and done after its 1000 frames (plus the block it ended in)
+    const auto callsAfterTail = echo->calls;
+    Render(engine, 4, 256);
+    CHECK(echo->calls == callsAfterTail);         // then the channel sleeps again
+}
+
 TEST_CASE("meter reports peaks and resets on read") {
     Engine engine;
     engine.SetGraph(OneTrack(440, 0.5f, 1.0f, false));

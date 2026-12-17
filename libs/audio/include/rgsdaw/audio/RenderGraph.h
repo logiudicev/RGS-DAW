@@ -25,6 +25,10 @@ class InsertProcessor {
 public:
     virtual ~InsertProcessor() = default;
     virtual void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING = 0;
+    // How long it keeps sounding after its input goes silent (a reverb's or
+    // delay's tail). A channel keeps running its chain on silence that long
+    // after its source stops, so tails ring out instead of being cut.
+    virtual std::uint32_t TailFrames() const noexcept { return 0; }
 };
 
 // A note event for an instrument, at a frame inside the block it is sent with.
@@ -140,6 +144,7 @@ struct TrackNode {
     // The Mixer insert chain, top to bottom (our effects and plugin slots);
     // released on the UI thread with the graph.
     std::vector<std::shared_ptr<InsertProcessor>> inserts;
+    std::uint32_t tailLeft = 0; // audio thread: frames of chain tail still to run on silence
     // Optional: makes the channel's sound from its scheduled notes (and the
     // preview note), in place of the built-in voice and the source.
     std::shared_ptr<InstrumentProcessor> instrument;

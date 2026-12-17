@@ -58,6 +58,8 @@ public:
 
     // audio::InsertProcessor - audio thread
     void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override;
+    // We aren't told a plugin's tail, so assume a long reverb's: 4 seconds.
+    std::uint32_t TailFrames() const noexcept override { return static_cast<std::uint32_t>(info_.sampleRate * 4.0); }
     // audio::InstrumentProcessor - audio thread. Silence in, note events with it.
     void Render(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
                 std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override;

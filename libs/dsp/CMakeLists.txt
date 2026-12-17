@@ -6,7 +6,10 @@ add_library(rgsdaw_dsp STATIC
     src/Effect.cpp
     src/Biquad.cpp
     src/Eq.cpp
-    src/Compressor.cpp)
+    src/Compressor.cpp
+    src/Dynamics.cpp
+    src/Delay.cpp
+    src/Reverb.cpp)
 add_library(rgsdaw::dsp ALIAS rgsdaw_dsp)
 target_include_directories(rgsdaw_dsp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(rgsdaw_dsp PUBLIC cxx_std_20)

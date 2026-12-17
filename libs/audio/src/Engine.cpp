@@ -128,6 +128,7 @@ void Engine::SwapInNewGraph() noexcept {
                         track.appliedPan = old.appliedPan;
                         track.held = old.held;
                         track.instrumentNext = old.instrumentNext;
+                        track.tailLeft = old.tailLeft; // a tail still ringing keeps ringing
                         track.scheduleChanged = track.schedule != old.schedule;
                         // Sends keep their ramp when they still go to the same bus.
                         for (SendNode& send : track.sends) {
@@ -349,6 +350,20 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
             }
         }
 
+        if (audible) {
+            // While it sounds, its chain's tail is kept topped up.
+            std::uint32_t tail = 0;
+            for (const auto& insert : track.inserts) tail = std::max(tail, insert->TailFrames());
+            track.tailLeft = tail;
+        } else if (track.tailLeft > 0 && !track.inserts.empty()) {
+            // Silent source, but a reverb or delay is still ringing: run the
+            // chain on silence until its tail is out.
+            std::memset(scratchL, 0, frames * sizeof(float));
+            std::memset(scratchR, 0, frames * sizeof(float));
+            track.tailLeft = track.tailLeft > frames ? track.tailLeft - frames : 0;
+            mono = false;
+            audible = true;
+        }
         if (!audible) {
             continue;
         }

@@ -11,6 +11,9 @@
 
 #include "rgsdaw/dsp/Biquad.h"
 #include "rgsdaw/dsp/Compressor.h"
+#include "rgsdaw/dsp/Delay.h"
+#include "rgsdaw/dsp/Dynamics.h"
+#include "rgsdaw/dsp/Reverb.h"
 #include "rgsdaw/dsp/Eq.h"
 #include "rgsdaw/model/Edits.h"
 
@@ -20,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <set>
+#include <utility>
 
 namespace rgsdaw::app {
 
@@ -142,12 +146,14 @@ void DawApp::SyncEffects() {
                 // Parameters first, so Prepare's reset starts from them.
                 const auto params = made->Params();
                 for (std::size_t i = 0; i < params.size(); ++i) made->SetParam(i, slot.Param(params[i].id, params[i].def));
+                made->SetTempo(undo_.Document().tempo);
                 made->Prepare(rate, kEffectMaxFrames);
                 fx = std::move(made);
             }
             const auto params = fx->Params();
             for (std::size_t i = 0; i < params.size(); ++i) fx->SetParam(i, slot.Param(params[i].id, params[i].def));
             fx->SetBypass(slot.bypass);
+            fx->SetTempo(undo_.Document().tempo);
             seen.insert(slot.id);
         }
     }
@@ -520,7 +526,8 @@ void DawApp::DrawEffectEditor(ui::Painter& p) {
         const std::string paramId = info.id;
         const ui::WidgetId wid = ui::MakeWidgetId(kWFxKnob, ed.slotId, static_cast<std::uint32_t>(idx));
         const std::string label = name != nullptr ? std::string(name) : std::string(info.name);
-        if (info.unit == dsp::ParamUnit::Choice || info.unit == dsp::ParamUnit::Toggle) {
+        const bool button = info.unit == dsp::ParamUnit::Toggle || (info.unit == dsp::ParamUnit::Choice && info.max - info.min < 2.5f);
+        if (button) {
             const ui::Rect btn{c.x - r * 1.9f, c.y - std::round(11 * s), r * 3.8f, std::round(22 * s)};
             Interact(wid, btn, [this, paramId, v, info](const ui::PointerEvent& e) {
                 if (e.kind == ui::PointerEventKind::Click || e.kind == ui::PointerEventKind::DoubleClick) {
@@ -783,7 +790,7 @@ void DawApp::DrawEffectEditor(ui::Painter& p) {
         for (float db : {6.0f, 12.0f, 18.0f}) p.Fill({grm.x, std::round(grm.y + grm.h * db / 24.0f), grm.w, line}, theme::Sk().borderSoft);
         small_->Draw(list_, {std::round(grm.x + (grm.w - small_->Measure("GR")) * 0.5f), graph.y}, "GR", theme::Sk().textDim);
         char grText[16];
-        std::snprintf(grText, sizeof grText, "%.1f", static_cast<double>(-gr));
+        std::snprintf(grText, sizeof grText, "%.1f", gr < 0.05f ? 0.0 : static_cast<double>(-gr));
         small_->Draw(list_, {std::round(grm.x + (grm.w - small_->Measure(grText)) * 0.5f), grm.Bottom() + std::round(3 * s)}, grText, theme::Sk().text);
 
         // Right: two rows of knobs.
@@ -801,14 +808,131 @@ void DawApp::DrawEffectEditor(ui::Painter& p) {
             knob(bottom[i], {cx, row2}, r, kc, nullptr);
         }
     } else {
-        // Any other effect: a plain grid of its knobs.
-        const float r = std::round(16 * s);
-        const float cell = std::round(90 * s);
-        const int perRow = std::max(1, static_cast<int>(body.w / cell));
-        for (std::size_t i = 0; i < params.size(); ++i) {
-            const int col = static_cast<int>(i) % perRow, rowN = static_cast<int>(i) / perRow;
-            knob(i, {body.x + cell * (static_cast<float>(col) + 0.5f), body.y + small_->LineHeight() + 8 * s + r + static_cast<float>(rowN) * (2 * r + 50 * s)}, r,
-                 theme::Sk().accent, nullptr);
+        // Delay, reverb, gate, limiter (and any other): a picture or meters
+        // on the left, rows of knobs on the right.
+        const ui::Rect pic{body.x, body.y, std::round(body.w * 0.40f), body.h};
+        const ui::Rect knobs{pic.Right() + std::round(22 * s), body.y, body.Right() - pic.Right() - std::round(22 * s), body.h};
+        std::vector<std::vector<std::size_t>> rows;
+        auto idx = [&](const char* id) { return static_cast<std::size_t>(std::max(0, fx->FindParam(id))); };
+        const std::string& type = slot->effect;
+        if (type == "delay") {
+            const bool sync = value(idx("sync")) >= 0.5f;
+            rows = {{idx("sync"), sync ? idx("division") : idx("time"), idx("feedback"), idx("pingpong")}, {idx("lowcut"), idx("highcut"), idx("mix")}};
+        } else if (type == "reverb") {
+            rows = {{idx("predelay"), idx("decay"), idx("damping"), idx("diffusion")}, {idx("lowcut"), idx("width"), idx("mix")}};
+        } else if (type == "gate") {
+            rows = {{idx("threshold"), idx("range")}, {idx("attack"), idx("hold"), idx("release")}};
+        } else if (type == "limiter") {
+            rows = {{idx("input"), idx("ceiling")}, {idx("release")}};
+        } else {
+            std::vector<std::size_t> row;
+            for (std::size_t i = 0; i < params.size(); ++i) {
+                row.push_back(i);
+                if (row.size() == 4) rows.push_back(std::exchange(row, {}));
+            }
+            if (!row.empty()) rows.push_back(row);
+        }
+        const float colW = knobs.w / 4.0f;
+        const float r = std::round(std::min(19.0f * s, colW * 0.24f));
+        const float rowStep = 2 * r + small_->LineHeight() * 2 + std::round(30 * s);
+        for (std::size_t ri = 0; ri < rows.size(); ++ri) {
+            const float cy = knobs.y + small_->LineHeight() + std::round(8 * s) + r + static_cast<float>(ri) * rowStep;
+            for (std::size_t ci = 0; ci < rows[ri].size(); ++ci) {
+                knob(rows[ri][ci], {std::round(knobs.x + colW * (static_cast<float>(ci) + 0.5f)), cy}, r, theme::Sk().accent, nullptr);
+            }
+        }
+
+        p.FillRound(pic, 6 * s, Darken(theme::Sk().well, 0.10f));
+        const ui::Color curveC = slot->bypass ? theme::Sk().textFaint : theme::Sk().accent;
+        auto label = [&](const std::string& t, float lx, float ly, ui::Color c) { small_->Draw(list_, {std::round(lx), std::round(ly)}, t, c); };
+        if (type == "delay") {
+            // The echoes over the next two seconds (or eight repeats): one bar
+            // each, its height the level; ping-pong alternates up (L) and down (R).
+            auto* delay = dynamic_cast<dsp::Delay*>(fx.get());
+            const double sec = delay != nullptr ? delay->DelaySeconds() : 0.375;
+            const double fb = static_cast<double>(value(idx("feedback"))) / 100.0;
+            const bool pingPong = value(idx("pingpong")) >= 0.5f;
+            const double span = std::max(sec * 8.5, 0.5);
+            const float midY = pingPong ? pic.y + pic.h * 0.5f : pic.Bottom() - std::round(18 * s);
+            const float full = pingPong ? pic.h * 0.5f - std::round(14 * s) : pic.h - std::round(34 * s);
+            p.Fill({pic.x + 6 * s, std::round(midY), pic.w - 12 * s, line}, theme::Sk().borderSoft);
+            const float barW = std::max(2.0f * s, std::round(4 * s));
+            double level = 1.0;
+            // The dry hit at 0, then each echo.
+            p.FillRound({pic.x + 8 * s, std::round(midY - full), barW, full}, s, theme::Sk().textDim);
+            for (int k = 1; k <= 16 && level > 0.001; ++k) {
+                const float tapX = pic.x + 8 * s + static_cast<float>(static_cast<double>(k) * sec / span) * (pic.w - 16 * s);
+                if (tapX > pic.Right() - 8 * s) break;
+                const float h = std::max(line, static_cast<float>(level) * full);
+                const bool down = pingPong && (k % 2 == 0);
+                p.FillRound({std::round(tapX), std::round(down ? midY : midY - h), barW, std::round(h)}, s, curveC);
+                level *= fb;
+                if (fb <= 0.0) break;
+            }
+            char t[48];
+            std::snprintf(t, sizeof t, "%.0f ms", sec * 1000.0);
+            label(t, pic.Right() - small_->Measure(t) - (pingPong ? 26 : 8) * s, pic.y + 6 * s, theme::Sk().textDim);
+            if (pingPong) {
+                label("L", pic.Right() - 16 * s, pic.y + 6 * s, theme::Sk().textFaint);
+                label("R", pic.Right() - 16 * s, pic.Bottom() - small_->LineHeight() - 6 * s, theme::Sk().textFaint);
+            }
+        } else if (type == "reverb") {
+            // The tail's level over time in dB: silent through the pre-delay,
+            // then falling 60 dB over the decay time.
+            const double pre = static_cast<double>(value(idx("predelay"))) / 1000.0;
+            const double decay = static_cast<double>(value(idx("decay"))) / 1000.0;
+            const double span = std::max(1.0, (pre + decay) * 1.15);
+            const ui::Rect g = pic.Inset(std::round(10 * s));
+            auto gxAt = [&](double t) { return g.x + static_cast<float>(t / span) * g.w; };
+            auto gyAt = [&](double db) { return g.y + static_cast<float>(-db / 66.0) * g.h; };
+            for (double db : {-20.0, -40.0, -60.0}) p.Fill({g.x, std::round(gyAt(db)), g.w, line}, theme::Sk().borderSoft);
+            const float preX = gxAt(pre);
+            p.Line({g.x, g.Bottom()}, {preX, g.Bottom()}, std::max(1.5f, 2.0f * s), curveC);
+            p.Line({preX, g.Bottom()}, {preX, gyAt(0.0)}, std::max(1.5f, 2.0f * s), curveC);
+            p.Line({preX, gyAt(0.0)}, {gxAt(pre + decay), gyAt(-60.0)}, std::max(1.5f, 2.0f * s), curveC);
+            char t[48];
+            std::snprintf(t, sizeof t, decay >= 1.0 ? "%.1f s to -60 dB" : "%.0f ms to -60 dB", decay >= 1.0 ? decay : decay * 1000.0);
+            label(t, g.Right() - small_->Measure(t), g.y, theme::Sk().textDim);
+            label("-60 dB", g.Right() - small_->Measure("-60 dB"), gyAt(-60.0) - small_->LineHeight() - 2 * s, theme::Sk().textFaint);
+        } else if (fx->HasMeters()) {
+            // Gate: its gain and the input against the threshold (0..-48 dB).
+            // Limiter: gain reduction (0..-24 dB). Bars grow down from 0 dB.
+            const bool gate = type == "gate";
+            const float scaleDb = gate ? 48.0f : 24.0f;
+            const float barW = std::round(22 * s);
+            const ui::Rect bars{pic.x + std::round(16 * s), pic.y + small_->LineHeight() + std::round(10 * s), pic.w - std::round(32 * s),
+                                pic.h - small_->LineHeight() * 2 - std::round(22 * s)};
+            auto bar = [&](float x, const char* name, float dbDown, ui::Color c, const std::string& text) {
+                const ui::Rect b{std::round(x), bars.y, barW, bars.h};
+                p.FillRound(b, 3 * s, Darken(theme::Sk().well, 0.18f));
+                const float f = std::clamp(dbDown / scaleDb, 0.0f, 1.0f);
+                if (f > 0.002f) p.FillRound({b.x, b.y, b.w, b.h * f}, 3 * s, c);
+                label(name, b.x + (b.w - small_->Measure(name)) * 0.5f, pic.y + 6 * s, theme::Sk().textDim);
+                label(text, b.x + (b.w - small_->Measure(text)) * 0.5f, b.Bottom() + 4 * s, theme::Sk().text);
+            };
+            for (float q : {0.25f, 0.5f, 0.75f}) {
+                const float db = q * scaleDb;
+                const float ly = std::round(bars.y + bars.h * q);
+                p.Fill({bars.x, ly, bars.w, line}, theme::Sk().borderSoft);
+                label("-" + std::to_string(static_cast<int>(db)), bars.Right() - small_->Measure("-36"), ly - small_->LineHeight() - s, theme::Sk().textFaint);
+            }
+            char t[24];
+            std::snprintf(t, sizeof t, "%.1f", ed.meter0 > -0.05f ? 0.0 : static_cast<double>(ed.meter0));
+            bar(bars.x, gate ? "Gain" : "GR", -ed.meter0, theme::Sk().warning, t);
+            if (gate) {
+                // Input level as a bar from the bottom of the scale up, with the threshold marked.
+                const ui::Rect b{std::round(bars.x + barW + 18 * s), bars.y, barW, bars.h};
+                p.FillRound(b, 3 * s, Darken(theme::Sk().well, 0.18f));
+                const float in = std::clamp(ed.meter1, -48.0f, 0.0f);
+                const float top = b.y + b.h * (-in / 48.0f);
+                if (ed.meter1 > -48.0f) p.FillRound({b.x, top, b.w, b.Bottom() - top}, 3 * s, theme::Sk().good);
+                const float th = std::clamp(value(idx("threshold")), -48.0f, 0.0f);
+                p.Fill({b.x - 3 * s, std::round(b.y + b.h * (-th / 48.0f)), b.w + 6 * s, std::max(line, 2 * s)}, theme::Sk().text);
+                label("In", b.x + (b.w - small_->Measure("In")) * 0.5f, pic.y + 6 * s, theme::Sk().textDim);
+                char it[24];
+                std::snprintf(it, sizeof it, "%.0f", static_cast<double>(std::max(ed.meter1, -99.0f)));
+                label(ed.meter1 > -99.0f ? it : "-", b.x + (b.w - small_->Measure(it)) * 0.5f, b.Bottom() + 4 * s, theme::Sk().text);
+            }
         }
     }
 }

@@ -1,7 +1,10 @@
 #include "rgsdaw/dsp/Effect.h"
 
 #include "rgsdaw/dsp/Compressor.h"
+#include "rgsdaw/dsp/Delay.h"
+#include "rgsdaw/dsp/Dynamics.h"
 #include "rgsdaw/dsp/Eq.h"
+#include "rgsdaw/dsp/Reverb.h"
 
 #include <algorithm>
 #include <cstring>
@@ -62,13 +65,19 @@ void Effect::Process(float* left, float* right, std::uint32_t frames) noexcept {
 }
 
 std::span<const EffectType> EffectTypes() noexcept {
-    static constexpr EffectType kTypes[] = {{"eq", "EQ"}, {"compressor", "Compressor"}};
+    // Mixing order, roughly: clean up, shape, glue, space, catch the peaks.
+    static constexpr EffectType kTypes[] = {{"eq", "EQ"},         {"gate", "Gate"},     {"compressor", "Compressor"},
+                                            {"delay", "Delay"},   {"reverb", "Reverb"}, {"limiter", "Limiter"}};
     return kTypes;
 }
 
 std::unique_ptr<Effect> CreateEffect(std::string_view typeId) {
     if (typeId == "eq") return std::make_unique<Eq>();
     if (typeId == "compressor") return std::make_unique<Compressor>();
+    if (typeId == "gate") return std::make_unique<Gate>();
+    if (typeId == "delay") return std::make_unique<Delay>();
+    if (typeId == "reverb") return std::make_unique<Reverb>();
+    if (typeId == "limiter") return std::make_unique<Limiter>();
     return nullptr;
 }
 

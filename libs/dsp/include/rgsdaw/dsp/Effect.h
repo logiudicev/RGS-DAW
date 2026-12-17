@@ -60,6 +60,10 @@ public:
     // stale meters (nothing playing through it) from live ones.
     std::uint32_t BlocksProcessed() const noexcept { return processed_.load(std::memory_order_relaxed); }
 
+    // The song's tempo, for tempo-synced effects (a delay in 1/8 notes). Any thread.
+    void SetTempo(double bpm) noexcept { tempo_.store(bpm > 1.0 ? bpm : 120.0, std::memory_order_relaxed); }
+    double Tempo() const noexcept { return tempo_.load(std::memory_order_relaxed); }
+
     // Not on the audio thread: sizes buffers. Call before Process.
     void Prepare(double sampleRate, std::uint32_t maxFrames);
     virtual void Reset() noexcept = 0;
@@ -79,6 +83,7 @@ private:
     std::array<std::atomic<float>, kMaxEffectParams> params_{};
     std::atomic<bool> bypass_{false};
     std::atomic<std::uint32_t> processed_{0};
+    std::atomic<double> tempo_{120.0};
     bool wasBypassed_ = false;
     double sampleRate_ = 48000.0;
     std::vector<float> dryL_, dryR_;
@@ -99,9 +104,17 @@ inline float GainToDb(float gain) noexcept;
 
 } // namespace rgsdaw::dsp
 
+#include <algorithm>
 #include <cmath>
 
 namespace rgsdaw::dsp {
 inline float DbToGain(float db) noexcept { return std::pow(10.0f, db * 0.05f); }
+// A wet effect's mix knob (0..1): dry at full up to 50%, then fading; wet
+// rising to full at 50%. So 25% is the dry signal plus the effect at half
+// level, and 100% is the effect alone (for a send bus).
+inline void MixGains(double mix, double& dry, double& wet) noexcept {
+    dry = std::min(1.0, 2.0 * (1.0 - mix));
+    wet = std::min(1.0, 2.0 * mix);
+}
 inline float GainToDb(float gain) noexcept { return gain > 1e-9f ? 20.0f * std::log10(gain) : -180.0f; }
 } // namespace rgsdaw::dsp
