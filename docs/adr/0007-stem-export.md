@@ -52,7 +52,9 @@ layout:
 - The live graph and the export both build their mixer graph with one
   function (apps/daw/render/MixGraph), so an export routes as the session
   sounds.
-
-## Not yet
-
-- `music/library.json` (the engine side's song index).
+- **The music folder's index.** After an export into `<music>/songs/<id>`,
+  the music folder is scanned and `<music>/library.json` rewritten
+  (libs/songfile/MusicLibrary): every song by ID with its folder and section
+  IDs, rebuilt from the manifests (which stay the truth). The scan's findings
+  about this song (bad links, tempo or key mismatches, duplicate IDs) come
+  back as export warnings.

@@ -65,6 +65,7 @@ struct StemExportResult {
     std::vector<std::string> warnings; // it exported, but look at these
     songfile::SongManifest manifest;   // what was written
     std::vector<std::filesystem::path> files;
+    std::filesystem::path libraryFile; // <music>/library.json, when refreshed
 };
 
 // Reports progress 0..1; returning false cancels.

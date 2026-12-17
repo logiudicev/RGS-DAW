@@ -9,6 +9,7 @@ add_executable(rgsdaw_unit_tests
     unit/songfile/TestManifestParser.cpp
     unit/songfile/TestManifestWriter.cpp
     unit/songfile/TestLoudness.cpp
+    unit/songfile/TestMusicLibrary.cpp
     unit/ui/TestGeometryAndText.cpp
     unit/ui/TestPainter.cpp
     unit/ui/TestControls.cpp

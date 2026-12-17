@@ -11,6 +11,7 @@
 #include "rgsdaw/model/Edits.h"
 #include "rgsdaw/model/Sections.h"
 #include "rgsdaw/songfile/SongFolder.h"
+#include "rgsdaw/songfile/MusicLibrary.h"
 
 #include <doctest/doctest.h>
 
@@ -308,6 +309,14 @@ TEST_CASE("each section exports the stems that play in it, isolated, with tails,
     CHECK(Peak(bass->left) > std::pow(10.0f, -24.0f / 20.0f) * 2.0f);
     CHECK(fs::exists(settings.songFolder / "source/daw-project.txt"));
     CHECK_FALSE(fs::exists(settings.songFolder / ".stems-staging"));
+    // The music folder's index lists the song.
+    CHECK(r.libraryFile == dir.path / "library.json");
+    std::string error;
+    const auto lib = songfile::LoadLibrary(dir.path, error);
+    REQUIRE_MESSAGE(lib, error);
+    REQUIRE(lib->Find("titans-main-theme") != nullptr);
+    CHECK(lib->Find("titans-main-theme")->folder == "songs/titans-main-theme");
+    CHECK(lib->Find("titans-main-theme")->sections == std::vector<songfile::SectionId>{{"verse"}, {"chorus"}});
 }
 
 TEST_CASE("plugin latency is compensated: stems start exactly at their section") {

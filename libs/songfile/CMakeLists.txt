@@ -27,7 +27,8 @@ add_library(rgsdaw_songfile STATIC
     src/ManifestParser.cpp
     src/ManifestWriter.cpp
     src/SongFolder.cpp
-    src/Loudness.cpp)
+    src/Loudness.cpp
+    src/MusicLibrary.cpp)
 add_library(rgsdaw::songfile ALIAS rgsdaw_songfile)
 
 target_include_directories(rgsdaw_songfile PUBLIC

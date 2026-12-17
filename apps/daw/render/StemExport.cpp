@@ -1,6 +1,7 @@
 #include "StemExport.h"
 
 #include "rgsdaw/songfile/Loudness.h"
+#include "rgsdaw/songfile/MusicLibrary.h"
 
 #include "SongSchedule.h"
 
@@ -293,6 +294,22 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
         for (const songfile::Stem& st : std::get<songfile::SectionAudio>(s.source).stems) result.files.push_back(settings.songFolder / st.file);
     }
     result.files.push_back(settings.songFolder / songfile::kManifestFileName);
+    // In a music folder (<music>/songs/<id>): refresh its index, and pass on
+    // what the scan found about this song (its links, links to it).
+    if (settings.songFolder.parent_path().filename() == songfile::kSongsFolderName) {
+        const fs::path music = settings.songFolder.parent_path().parent_path();
+        const songfile::LibraryScan scan = songfile::ScanMusicFolder(music);
+        std::string error;
+        if (songfile::SaveLibrary(music, scan.library, error)) {
+            result.libraryFile = music / songfile::kLibraryFileName;
+        } else {
+            result.warnings.push_back("The music folder's index wasn't updated: " + error);
+        }
+        const std::string here = std::string(songfile::kSongsFolderName) + "/" + settings.songFolder.filename().string();
+        for (const songfile::LibraryProblem& p : scan.problems) {
+            if (p.folder == here || p.message.find(manifest.id.value + ":") != std::string::npos) result.warnings.push_back(p.message);
+        }
+    }
     result.manifest = std::move(manifest);
     result.ok = true;
     return result;

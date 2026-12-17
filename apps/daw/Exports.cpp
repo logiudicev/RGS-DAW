@@ -322,6 +322,7 @@ void DawApp::DrawExportWindow(ui::Painter& p) {
                 }
                 text(detail, theme::Sk().textDim);
             }
+            if (!r.libraryFile.empty()) text("The music folder's index (" + r.libraryFile.filename().string() + ") lists it for the engine.", theme::Sk().textFaint);
         } else {
             text(r.cancelled ? "Cancelled. The song folder is as it was." : "Didn't export: " + r.error, r.cancelled ? theme::Sk().textDim : theme::Sk().danger, true);
         }
