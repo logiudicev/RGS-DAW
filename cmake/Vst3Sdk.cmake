@@ -7,7 +7,7 @@
 #                            linked by plughost
 #   rgsdaw::vst3_plugin_sdk  plugin-side base classes; linked only by our
 #                            test VST3 plugins
-# Linux only for now, like the rest of plugin hosting.
+# Linux and Windows (macOS next), like the rest of plugin hosting.
 
 FetchContent_Declare(vst3sdk
     GIT_REPOSITORY https://github.com/steinbergmedia/vst3sdk.git
@@ -52,15 +52,24 @@ add_library(rgsdaw_vst3_hosting STATIC
     ${VST3}/public.sdk/source/vst/hosting/connectionproxy.cpp
     ${VST3}/public.sdk/source/vst/hosting/eventlist.cpp
     ${VST3}/public.sdk/source/common/memorystream.cpp
-    ${VST3}/public.sdk/source/common/threadchecker_linux.cpp
     ${VST3}/public.sdk/source/vst/hosting/hostclasses.cpp
     ${VST3}/public.sdk/source/vst/hosting/module.cpp
-    ${VST3}/public.sdk/source/vst/hosting/module_linux.cpp
     ${VST3}/public.sdk/source/vst/hosting/parameterchanges.cpp
     ${VST3}/public.sdk/source/vst/hosting/pluginterfacesupport.cpp
     ${VST3}/public.sdk/source/vst/hosting/processdata.cpp)
 add_library(rgsdaw::vst3_hosting ALIAS rgsdaw_vst3_hosting)
 rgsdaw_vst3_target(rgsdaw_vst3_hosting)
+if(WIN32)
+    target_sources(rgsdaw_vst3_hosting PRIVATE
+        ${VST3}/public.sdk/source/common/threadchecker_win32.cpp
+        ${VST3}/public.sdk/source/vst/hosting/module_win32.cpp)
+    target_compile_definitions(rgsdaw_vst3_hosting PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(rgsdaw_vst3_hosting PUBLIC ole32 shell32 uuid)
+else()
+    target_sources(rgsdaw_vst3_hosting PRIVATE
+        ${VST3}/public.sdk/source/common/threadchecker_linux.cpp
+        ${VST3}/public.sdk/source/vst/hosting/module_linux.cpp)
+endif()
 
 add_library(rgsdaw_vst3_plugin_sdk STATIC
     ${RGSDAW_VST3_COMMON_SOURCES}
@@ -75,7 +84,14 @@ add_library(rgsdaw_vst3_plugin_sdk STATIC
     ${VST3}/public.sdk/source/vst/vsteditcontroller.cpp)
 add_library(rgsdaw::vst3_plugin_sdk ALIAS rgsdaw_vst3_plugin_sdk)
 rgsdaw_vst3_target(rgsdaw_vst3_plugin_sdk)
-# The Linux module entry points (ModuleEntry/ModuleExit) must be compiled into
-# each plugin: from a static library the linker would drop them, since nothing
-# in the plugin calls them, but hosts look them up by name.
-set(RGSDAW_VST3_PLUGIN_ENTRY "${VST3}/public.sdk/source/main/linuxmain.cpp")
+# The module entry points (ModuleEntry/ModuleExit on Linux, InitDll/ExitDll
+# and DllMain on Windows) must be compiled into each plugin: from a static
+# library the linker would drop them, since nothing in the plugin calls them,
+# but hosts look them up by name.
+if(WIN32)
+    set(RGSDAW_VST3_PLUGIN_ENTRY "${VST3}/public.sdk/source/main/dllmain.cpp")
+    target_link_libraries(rgsdaw_vst3_plugin_sdk PUBLIC ole32 uuid user32 gdi32)
+    target_compile_definitions(rgsdaw_vst3_plugin_sdk PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+else()
+    set(RGSDAW_VST3_PLUGIN_ENTRY "${VST3}/public.sdk/source/main/linuxmain.cpp")
+endif()

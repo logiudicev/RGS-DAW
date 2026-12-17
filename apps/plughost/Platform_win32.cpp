@@ -1,8 +1,11 @@
-// Platform layer for the Windows bridge (plughost built with winegcc and run
-// under our pinned Wine): Windows plugin DLLs, Wine-created threads.
+// Platform layer for Windows plugins: native Windows, and the Windows bridge
+// on Linux (plughost built with winegcc and run under our pinned Wine).
+// Windows plugin DLLs, Windows threads, Win32 editor windows.
 //
-// This is the only plughost file that includes <windows.h>; the rest of the
-// host stays POSIX code, which a Winelib program can call directly.
+// In the bridge this is the only plughost file that includes <windows.h>;
+// the rest of that host stays POSIX code, which a Winelib program can call
+// directly. The two differ only in plugin paths (Z:\ under Wine) and in how
+// a crash ends the process (see the __WINE__ blocks).
 
 #include "Platform.h"
 
@@ -17,7 +20,9 @@
 #include <csignal>
 #include <vector>
 
+#ifdef __WINE__
 #include <unistd.h>
+#endif
 
 namespace plughost {
 
@@ -45,9 +50,14 @@ std::string LastErrorText() {
 
 std::unique_ptr<Library> Library::Open(const std::string& path, std::string& error) {
     const std::vector<WCHAR> wide = Wide(PluginSidePath(path));
-    HMODULE module = LoadLibraryW(wide.data());
+    // Altered search path: DLLs a plugin ships beside itself load from its own folder.
+    HMODULE module = LoadLibraryExW(wide.data(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (module == nullptr) {
+#if defined(__WINE__)
         error = "cannot open Windows plugin: " + LastErrorText();
+#else
+        error = "cannot open plugin: " + LastErrorText();
+#endif
         return nullptr;
     }
     std::unique_ptr<Library> lib(new Library());
@@ -63,6 +73,7 @@ void* Library::Symbol(const char* name) const {
     return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle_), name));
 }
 
+#ifdef __WINE__
 // Our prefix maps drive Z: to the Linux root, as every Wine prefix does by
 // default, so /home/me/x.clap is Z:\home\me\x.clap to the plugin.
 std::string PluginSidePath(const std::string& path) {
@@ -71,6 +82,13 @@ std::string PluginSidePath(const std::string& path) {
     for (char c : path) out += c == '/' ? '\\' : c;
     return out;
 }
+#else
+std::string PluginSidePath(const std::string& path) {
+    std::string out = path;
+    for (char& c : out) c = c == '/' ? '\\' : c; // a native Windows path, with backslashes
+    return out;
+}
+#endif
 
 struct PluginThread::Impl {
     std::function<void()> body;
@@ -148,6 +166,7 @@ private:
     HWND hwnd_;
 };
 
+#ifdef __WINE__
 LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS*) {
     // Die by SIGSEGV, as a Linux plugin host would, so the DAW reports it the
     // same way. Wine has its own SIGSEGV handler; put the default action back
@@ -159,6 +178,16 @@ LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS*) {
     raise(SIGSEGV);
     _exit(128 + SIGSEGV);
 }
+#else
+LONG WINAPI OnUnhandledException(EXCEPTION_POINTERS* info) {
+    // End at once with the exception code as the exit code (no Windows Error
+    // Reporting dialog), which the DAW reports: "crashed (exception 0x...)".
+    TerminateProcess(GetCurrentProcess(), info != nullptr && info->ExceptionRecord != nullptr
+                                              ? info->ExceptionRecord->ExceptionCode
+                                              : 0xC0000005u);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
 } // namespace
 
 std::unique_ptr<EditorWindow> EditorWindow::Create(const std::string& title, int width, int height, std::string& error) {

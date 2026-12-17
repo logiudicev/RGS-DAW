@@ -37,7 +37,9 @@ bool LineReader::TakeBufferedLine(std::string& line) {
         scanned_ = buffer_.size();
         return false;
     }
-    line = buffer_.substr(0, newline);
+    // A Windows text-mode writer ends lines with "\r\n"; the protocol never uses '\r'.
+    const std::size_t end = newline > 0 && buffer_[newline - 1] == '\r' ? newline - 1 : newline;
+    line = buffer_.substr(0, end);
     buffer_.erase(0, newline + 1);
     scanned_ = 0;
     return true;

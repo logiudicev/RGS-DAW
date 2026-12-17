@@ -71,7 +71,7 @@ another process does not work on Wayland, and most plugin GUIs need X11.
   24.04's `wine64` 9.0 package; the shipped DAW will carry its own build in
   `lib/rgs-daw/wine`.
 - What differs from the Linux host is in `apps/plughost/Platform.h`:
-  `Platform_posix.cpp` and `Platform_wine.cpp`. Loading uses `LoadLibraryW`
+  `Platform_posix.cpp` and `Platform_win32.cpp`. Loading uses `LoadLibraryW`
   with the plugin's `Z:\` path. The audio thread is created with
   `CreateThread`, because Windows code needs a thread Wine made. A crash
   ends the process with SIGSEGV (the default action is put back first, so

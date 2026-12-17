@@ -142,14 +142,18 @@ rgsdaw_set_warnings(jack_smoke)
 add_test(NAME jack_smoke COMMAND jack_smoke)
 set_tests_properties(jack_smoke PROPERTIES SKIP_RETURN_CODE 77 LABELS audio)
 
-# --- Plugin hosting (Linux): test plugins and integration tests --------------
+# --- Plugin hosting (Linux, Windows): test plugins and integration tests -----
 if(TARGET rgsdaw::plugins)
     set(RGSDAW_TEST_PLUGIN_DIR "${CMAKE_BINARY_DIR}/test-plugins")
     function(rgsdaw_test_plugin name)
         add_library(${name} MODULE plugins/TestPlugins.cpp)
         target_link_libraries(${name} PRIVATE rgsdaw::clap)
+        if(WIN32)
+            target_link_libraries(${name} PRIVATE user32 gdi32)
+        endif()
         set_target_properties(${name} PROPERTIES PREFIX "" SUFFIX ".clap"
-            LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/${ARGV1}")
+            LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/${ARGV1}"
+            RUNTIME_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/${ARGV1}")
     endfunction()
     rgsdaw_test_plugin(rgsdaw-test-plugins good)
     rgsdaw_test_plugin(rgsdaw-test-crash-on-scan bad)
@@ -158,10 +162,17 @@ if(TARGET rgsdaw::plugins)
     target_compile_definitions(rgsdaw-test-hang-on-scan PRIVATE RGSDAW_TEST_BAD_SCAN=2)
 
     # VST3 test plugin as a real bundle: <name>.vst3/Contents/x86_64-linux/<name>.so
+    # (Windows: Contents/x86_64-win/<name>.vst3).
     add_library(rgsdaw-test-vst3 MODULE plugins/TestVst3Plugin.cpp ${RGSDAW_VST3_PLUGIN_ENTRY})
     target_link_libraries(rgsdaw-test-vst3 PRIVATE rgsdaw::vst3_plugin_sdk)
-    set_target_properties(rgsdaw-test-vst3 PROPERTIES PREFIX "" SUFFIX ".so"
-        LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/good/rgsdaw-test-vst3.vst3/Contents/x86_64-linux")
+    if(WIN32)
+        set(_vst3_dir "${RGSDAW_TEST_PLUGIN_DIR}/good/rgsdaw-test-vst3.vst3/Contents/x86_64-win")
+        set_target_properties(rgsdaw-test-vst3 PROPERTIES PREFIX "" SUFFIX ".vst3"
+            LIBRARY_OUTPUT_DIRECTORY "${_vst3_dir}" RUNTIME_OUTPUT_DIRECTORY "${_vst3_dir}")
+    else()
+        set_target_properties(rgsdaw-test-vst3 PROPERTIES PREFIX "" SUFFIX ".so"
+            LIBRARY_OUTPUT_DIRECTORY "${RGSDAW_TEST_PLUGIN_DIR}/good/rgsdaw-test-vst3.vst3/Contents/x86_64-linux")
+    endif()
 
     add_executable(plugin_tests unit/TestMain.cpp plugins/TestPluginHosting.cpp)
     target_link_libraries(plugin_tests PRIVATE rgsdaw::plugins rgsdaw::doctest)

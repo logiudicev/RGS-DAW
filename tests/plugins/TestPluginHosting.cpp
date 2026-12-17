@@ -11,18 +11,52 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <csignal>
+#endif
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <vector>
 
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 
 using namespace rgsdaw::plugins;
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 
 namespace {
+
+// Whether a process is still there.
+bool ProcessAlive(long pid) {
+#if defined(_WIN32)
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (h == nullptr) return false;
+    DWORD code = 0;
+    const bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    CloseHandle(h);
+    return alive;
+#else
+    return kill(static_cast<pid_t>(pid), 0) == 0;
+#endif
+}
+
+// How a test plugin's deliberate crash is described.
+#if defined(_WIN32)
+constexpr const char* kCrashWords = "access violation";
+#else
+constexpr const char* kCrashWords = "SIGSEGV";
+#endif
 
 const fs::path kGoodDir = fs::path(RGSDAW_TEST_PLUGIN_DIR) / "good";
 const fs::path kBadDir = fs::path(RGSDAW_TEST_PLUGIN_DIR) / "bad";
@@ -189,7 +223,7 @@ TEST_CASE("a plugin that crashes or hangs while loading is reported, not fatal")
 
 TEST_CASE("a file that isn't a plugin is reported") {
     const fs::path fake = fs::temp_directory_path() / "rgsdaw-not-a-plugin.clap";
-    { std::FILE* f = std::fopen(fake.c_str(), "w"); std::fputs("nope", f); std::fclose(f); }
+    { std::ofstream(fake) << "nope"; }
     const auto result = ScanPlugins(RGSDAW_PLUGHOST, {fake}, {}, 5000);
     CHECK(result.plugins.empty());
     REQUIRE(result.failures.size() == 1);
@@ -223,11 +257,11 @@ TEST_CASE("a line megabytes long is read whole") {
     ipc::Connection conn;
     std::string error;
     REQUIRE_MESSAGE(ipc::MakeConnection(conn, error), error);
-    ipc::Stream far(conn.childRead, conn.childWrite == conn.childRead ? conn.childRead : conn.childWrite);
+    ipc::Stream peer(conn.childRead, conn.childWrite); // the child's end, used here
     const std::string big(3 * 1024 * 1024, 'x');
     std::thread writer([&] {
-        WriteLine(far, big + "\tend");
-        far.CloseWrite();
+        WriteLine(peer, big + "\tend");
+        peer.CloseWrite();
     });
     LineReader reader(conn.ours);
     std::string line;
@@ -238,6 +272,26 @@ TEST_CASE("a line megabytes long is read whole") {
     CHECK(line.size() == big.size() + 4);
     CHECK(!reader.ReadLine(line, 1000)); // then the end of the stream
     CHECK(reader.Eof());
+}
+
+TEST_CASE("lines ended by a Windows text-mode writer (\\r\\n) read the same as \\n lines") {
+    ipc::Connection conn;
+    std::string error;
+    REQUIRE_MESSAGE(ipc::MakeConnection(conn, error), error);
+    ipc::Stream peer(conn.childRead, conn.childWrite);
+    const std::string data = "plugin\tid\tName\r\ndone\r\nlast\n\r\n";
+    REQUIRE(peer.Write(data.data(), data.size()));
+    peer.CloseWrite();
+    LineReader reader(conn.ours);
+    std::string line;
+    REQUIRE(reader.ReadLine(line, 2000));
+    CHECK(line == "plugin\tid\tName");
+    REQUIRE(reader.ReadLine(line, 2000));
+    CHECK(line == "done");
+    REQUIRE(reader.ReadLine(line, 2000));
+    CHECK(line == "last");
+    REQUIRE(reader.ReadLine(line, 2000));
+    CHECK(line.empty()); // a bare "\r\n" is an empty line, not a stray '\r'
 }
 
 } // TEST_SUITE
@@ -280,7 +334,7 @@ TEST_CASE("audio goes through the plugin process with exactly one block of laten
 TEST_CASE("a crashing plugin takes down only its own process; the slot goes silent") {
     std::atomic<int> changes{0};
     auto plugin = LaunchRunning(kCrashId, changes);
-    const auto pid = static_cast<pid_t>(plugin->ProcessId());
+    const long pid = plugin->ProcessId();
 
     constexpr std::size_t kFrames = 128;
     std::vector<float> l(kFrames), r(kFrames);
@@ -293,8 +347,8 @@ TEST_CASE("a crashing plugin takes down only its own process; the slot goes sile
     }
     REQUIRE(WaitFor([&] { return plugin->GetState() == RemotePlugin::State::Crashed; }, 5s));
     CHECK(blocks >= 99);
-    CHECK(plugin->Message().find("SIGSEGV") != std::string::npos);
-    CHECK(kill(pid, 0) != 0); // the host process is gone
+    CHECK(plugin->Message().find(kCrashWords) != std::string::npos);
+    CHECK(!ProcessAlive(pid)); // the host process is gone
 
     // After the crash the slot keeps being called by the audio thread and
     // outputs silence; nothing blocks or throws.
@@ -319,10 +373,10 @@ TEST_CASE("an unknown plugin id fails with a clear message") {
 TEST_CASE("destroying a running plugin ends its host process") {
     std::atomic<int> changes{0};
     auto plugin = LaunchRunning(kGainId, changes);
-    const auto pid = static_cast<pid_t>(plugin->ProcessId());
-    CHECK(kill(pid, 0) == 0);
+    const long pid = plugin->ProcessId();
+    CHECK(ProcessAlive(pid));
     plugin.reset();
-    CHECK(kill(pid, 0) != 0);
+    CHECK(!ProcessAlive(pid));
 }
 
 TEST_CASE("asking a plugin without a window for its editor reports it") {
@@ -365,7 +419,7 @@ TEST_CASE("VST3: audio goes through with exactly one block of latency") {
 TEST_CASE("VST3: a crashing plugin takes down only its own process") {
     std::atomic<int> changes{0};
     auto plugin = LaunchRunning(kVst3CrashId, changes, kVst3Bundle, 128);
-    const auto pid = static_cast<pid_t>(plugin->ProcessId());
+    const long pid = plugin->ProcessId();
     constexpr std::size_t kFrames = 128;
     std::vector<float> l(kFrames), r(kFrames);
     int blocks = 0;
@@ -377,8 +431,8 @@ TEST_CASE("VST3: a crashing plugin takes down only its own process") {
     }
     REQUIRE(WaitFor([&] { return plugin->GetState() == RemotePlugin::State::Crashed; }, 5s));
     CHECK(blocks >= 99);
-    CHECK(plugin->Message().find("SIGSEGV") != std::string::npos);
-    CHECK(kill(pid, 0) != 0);
+    CHECK(plugin->Message().find(kCrashWords) != std::string::npos);
+    CHECK(!ProcessAlive(pid));
     FillBlock(l, r, 7);
     plugin->Process(l.data(), r.data(), kFrames);
     CHECK(l == std::vector<float>(kFrames, 0.0f));

@@ -23,7 +23,7 @@ namespace {
 #if RGSDAW_HAVE_PLUGINS
 // Tooltip addition for plugins that run through the Windows bridge.
 std::string WindowsNote(const rgsdaw::plugins::PluginInfo& p) {
-    return rgsdaw::plugins::IsWindowsPlugin(p.path) ? "  (Windows plugin, runs through Wine)" : "";
+    return rgsdaw::plugins::NeedsBridge(p.path) ? "  (Windows plugin, runs through Wine)" : "";
 }
 #endif
 } // namespace

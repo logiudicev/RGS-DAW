@@ -6,6 +6,18 @@
 
 #include "Platform.h"
 
+// The poll() event bits AddFd uses (POSIX; on Windows AddFd is unused).
+#if RGSDAW_PLUGHOST_WIN32
+#ifndef POLLIN
+#define POLLIN 0x0001
+#define POLLOUT 0x0004
+#define POLLERR 0x0008
+#define POLLHUP 0x0010
+#endif
+#else
+#include <poll.h>
+#endif
+
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -69,7 +81,7 @@ private:
     std::map<int, Fd> fds_;
     std::mutex postMutex_;
     std::vector<std::function<void()>> posted_;
-    int wakePipe_[2] = {-1, -1};
+    std::intptr_t wake_[2] = {-1, -1}; // POSIX: a pipe; Windows: an event in wake_[0]
     std::unique_ptr<EditorWindow> window_;
     std::function<void()> onWindowClosed_;
     bool running_ = true;

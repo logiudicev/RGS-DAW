@@ -17,33 +17,60 @@ namespace rgsdaw::plugins {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+#if defined(_WIN32)
+constexpr char kListSeparator = ';';
+#else
+constexpr char kListSeparator = ':';
+#endif
+
+void AddList(std::vector<fs::path>& paths, const char* env) {
+    if (env == nullptr) return;
+    std::stringstream list(env);
+    std::string entry;
+    while (std::getline(list, entry, kListSeparator)) {
+        if (!entry.empty()) paths.emplace_back(entry);
+    }
+}
+
+std::string EnvOr(const char* name, const char* fallback = "") {
+    const char* v = std::getenv(name);
+    return v != nullptr && *v != '\0' ? std::string(v) : std::string(fallback);
+}
+
+} // namespace
+
+// Where each system's plugins are installed (the CLAP and VST3 specs' own
+// locations), after $CLAP_PATH and $VST3_PATH.
 std::vector<fs::path> DefaultSearchPaths() {
     std::vector<fs::path> paths;
-    if (const char* env = std::getenv("CLAP_PATH")) {
-        std::stringstream list(env);
-        std::string entry;
-        while (std::getline(list, entry, ':')) {
-            if (!entry.empty()) paths.emplace_back(entry);
-        }
-    }
-    if (const char* home = std::getenv("HOME")) {
-        paths.push_back(fs::path(home) / ".clap");
-    }
+    AddList(paths, std::getenv("CLAP_PATH"));
+#if defined(_WIN32)
+    const std::string common = EnvOr("COMMONPROGRAMFILES", "C:\\Program Files\\Common Files");
+    const std::string local = EnvOr("LOCALAPPDATA");
+    paths.push_back(fs::path(common) / "CLAP");
+    if (!local.empty()) paths.push_back(fs::path(local) / "Programs" / "Common" / "CLAP");
+    AddList(paths, std::getenv("VST3_PATH"));
+    paths.push_back(fs::path(common) / "VST3");
+    if (!local.empty()) paths.push_back(fs::path(local) / "Programs" / "Common" / "VST3");
+#elif defined(__APPLE__)
+    const std::string home = EnvOr("HOME");
+    if (!home.empty()) paths.push_back(fs::path(home) / "Library" / "Audio" / "Plug-Ins" / "CLAP");
+    paths.emplace_back("/Library/Audio/Plug-Ins/CLAP");
+    AddList(paths, std::getenv("VST3_PATH"));
+    if (!home.empty()) paths.push_back(fs::path(home) / "Library" / "Audio" / "Plug-Ins" / "VST3");
+    paths.emplace_back("/Library/Audio/Plug-Ins/VST3");
+#else
+    const std::string home = EnvOr("HOME");
+    if (!home.empty()) paths.push_back(fs::path(home) / ".clap");
     paths.emplace_back("/usr/lib/clap");
     paths.emplace_back("/usr/local/lib/clap");
-    // VST3 (Steinberg's Linux locations).
-    if (const char* env = std::getenv("VST3_PATH")) {
-        std::stringstream list(env);
-        std::string entry;
-        while (std::getline(list, entry, ':')) {
-            if (!entry.empty()) paths.emplace_back(entry);
-        }
-    }
-    if (const char* home = std::getenv("HOME")) {
-        paths.push_back(fs::path(home) / ".vst3");
-    }
+    AddList(paths, std::getenv("VST3_PATH"));
+    if (!home.empty()) paths.push_back(fs::path(home) / ".vst3");
     paths.emplace_back("/usr/lib/vst3");
     paths.emplace_back("/usr/local/lib/vst3");
+#endif
     return paths;
 }
 
@@ -69,7 +96,7 @@ const char* FormatOf(const fs::path& file) {
     fs::path p = file;
     if (!p.has_filename()) p = p.parent_path(); // trailing slash on a bundle
     const bool vst3 = p.extension() == ".vst3";
-    if (IsWindowsPlugin(p)) return vst3 ? "VST3 Win" : "CLAP Win";
+    if (NeedsBridge(p)) return vst3 ? "VST3 Win" : "CLAP Win";
     return vst3 ? "VST3" : "CLAP";
 }
 
@@ -82,13 +109,14 @@ std::vector<fs::path> FindPluginFiles(const std::vector<fs::path>& folders) {
              it != end; it.increment(ec)) {
             if (ec) break;
             const auto ext = it->path().extension();
-            if (ext == ".clap" && it->is_regular_file(ec)) {
+            // A plugin is a file, or a bundle (a folder: VST3 everywhere, CLAP
+            // on macOS) whose binary plughost finds inside.
+            if ((ext == ".clap" || ext == ".vst3") && it->is_directory(ec)) {
                 files.push_back(it->path());
-            } else if (ext == ".vst3" && it->is_directory(ec)) {
-                files.push_back(it->path()); // a bundle: plughost finds the binary inside
                 it.disable_recursion_pending();
                 continue;
             }
+            if ((ext == ".clap" || ext == ".vst3") && it->is_regular_file(ec)) files.push_back(it->path());
             if (it.depth() >= 2) it.disable_recursion_pending();
         }
     }
@@ -111,7 +139,14 @@ FileStamp StampOf(const fs::path& path) {
     // For a .vst3 bundle, the binary inside is what changes.
     fs::path file = path;
     if (fs::is_directory(path, ec)) {
-        file = path / "Contents" / "x86_64-linux" / (path.stem().string() + ".so");
+#if defined(_WIN32)
+        file = path / "Contents" / "x86_64-win" / path.filename();
+#elif defined(__APPLE__)
+        file = path / "Contents" / "MacOS" / path.stem();
+#else
+        file = path / "Contents" / (IsWindowsPlugin(path) ? "x86_64-win" : "x86_64-linux") /
+               (IsWindowsPlugin(path) ? path.filename().string() : path.stem().string() + ".so");
+#endif
     }
     FileStamp s;
     s.size = fs::file_size(file, ec);

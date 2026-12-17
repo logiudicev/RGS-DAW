@@ -1,11 +1,12 @@
 #pragma once
 // Which plugin host process runs a plugin, and how it is started.
 //
-// Linux plugins run in plughost. Windows plugins (CLAP DLLs and VST3 bundles
-// with Contents/x86_64-win) run in plughost-win - the same host built as a
-// Winelib program - under our pinned Wine, in the DAW's own Wine prefix,
-// never the user's (docs/adr/0003-plugin-hosting.md). Both speak the same
-// protocol and share audio the same way, so nothing past the launch differs.
+// Plugins built for the system the DAW runs on run in plughost. On Linux,
+// Windows plugins (CLAP DLLs and VST3 bundles with Contents/x86_64-win) run in
+// plughost-win - the same host built as a Winelib program - under our pinned
+// Wine, in the DAW's own Wine prefix, never the user's
+// (docs/adr/0003-plugin-hosting.md). On Windows they are native, in
+// plughost.exe; macOS has no bridge. All speak the same protocol.
 
 #include <filesystem>
 #include <string>
@@ -51,8 +52,8 @@ struct HostCommand {
 HostCommand HostCommandFor(const PluginHosts& hosts, const std::filesystem::path& plugin,
                            const std::vector<std::string>& args);
 
-// The DAW's environment with `extra` (NAME=value) added or replacing; for exec.
-std::vector<std::string> MergeEnvironment(const std::vector<std::string>& extra);
+// Whether `plugin` runs through the Windows bridge: a Windows plugin, on Linux.
+bool NeedsBridge(const std::filesystem::path& plugin);
 
 // Creates the Wine prefix if it doesn't exist yet (wineboot; takes seconds
 // the first time) and checks the Wine version. Empty on success, else why

@@ -29,6 +29,11 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32) && !defined(__WINE__)
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #if !RGSDAW_PLUGHOST_WIN32
 #include <poll.h>
 #endif
@@ -245,6 +250,9 @@ int HostMode(char** args) {
 
 int main(int argc, char** argv) {
     plughost::InstallCrashHandling();
+#if defined(_WIN32) && !defined(__WINE__)
+    _setmode(_fileno(stdout), _O_BINARY); // scan output is "\n"-terminated protocol lines, not text
+#endif
     if (argc == 3 && std::strcmp(argv[1], "--scan") == 0) return Scan(argv[2]);
     if (argc == 7 && std::strcmp(argv[1], "--host") == 0) return HostMode(argv + 2);
     std::fprintf(stderr, "usage: plughost --scan <file.clap | bundle.vst3> | --host <memory> <in> <out> <request> <done>\n");

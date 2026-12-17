@@ -3,21 +3,22 @@
 #include <algorithm>
 #include <thread>
 
-#include <poll.h>
 #include <unistd.h>
 
 namespace plughost {
 
 HostLoop::HostLoop() : mainThread_(std::this_thread::get_id()) {
-    if (pipe(wakePipe_) != 0) {
-        wakePipe_[0] = wakePipe_[1] = -1;
+    int fds[2];
+    if (pipe(fds) == 0) {
+        wake_[0] = fds[0];
+        wake_[1] = fds[1];
     }
 }
 
 HostLoop::~HostLoop() {
     DestroyEditorWindow();
-    if (wakePipe_[0] >= 0) close(wakePipe_[0]);
-    if (wakePipe_[1] >= 0) close(wakePipe_[1]);
+    if (wake_[0] >= 0) close(static_cast<int>(wake_[0]));
+    if (wake_[1] >= 0) close(static_cast<int>(wake_[1]));
 }
 
 HostLoop::TimerId HostLoop::AddTimer(std::uint32_t periodMs, std::function<void()> callback) {
@@ -39,9 +40,9 @@ void HostLoop::Post(std::function<void()> work) {
         std::lock_guard lock(postMutex_);
         posted_.push_back(std::move(work));
     }
-    if (wakePipe_[1] >= 0) {
+    if (wake_[1] >= 0) {
         const char byte = 1;
-        [[maybe_unused]] const auto n = write(wakePipe_[1], &byte, 1);
+        [[maybe_unused]] const auto n = write(static_cast<int>(wake_[1]), &byte, 1);
     }
 }
 
@@ -77,7 +78,7 @@ void HostLoop::Run() {
     while (running_) {
         // Wait for any registered fd, the wake pipe, the next timer, and (while
         // an editor window is open) window events every 16 ms.
-        std::vector<pollfd> pfds{{wakePipe_[0], POLLIN, 0}};
+        std::vector<pollfd> pfds{{static_cast<int>(wake_[0]), POLLIN, 0}};
         std::vector<int> order;
         for (const auto& [fd, entry] : fds_) {
             pfds.push_back({fd, entry.events, 0});
@@ -95,7 +96,7 @@ void HostLoop::Run() {
 
         if (pfds[0].revents & POLLIN) {
             char drain[64];
-            [[maybe_unused]] const auto n = read(wakePipe_[0], drain, sizeof(drain));
+            [[maybe_unused]] const auto n = read(static_cast<int>(wake_[0]), drain, sizeof(drain));
         }
         RunPosted();
         // Callbacks may add or remove fds and timers, so look each one up again.

@@ -4,7 +4,8 @@
 // pinned Wine): opening plugin binaries, the path a plugin is told it lives
 // at, and the threads that may call into a plugin.
 //
-// Platform_posix.cpp implements this for Linux, Platform_wine.cpp for Wine.
+// Platform_posix.cpp implements this for Linux; Platform_win32.cpp for
+// Windows, both native and under Wine (the bridge).
 // Everything else in plughost - the control protocol, shared memory, the
 // main loop - is the same POSIX code in both, which a Winelib program can use.
 

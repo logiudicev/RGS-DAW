@@ -78,7 +78,7 @@ if(RGSDAW_BRIDGE_PART STREQUAL "host")
         ${PH}/HostLoop.cpp
         ${PH}/ClapInstance.cpp
         ${PH}/Vst3Instance.cpp
-        ${PH}/Platform_wine.cpp
+        ${PH}/Platform_win32.cpp
         ${PH}/Vst3Module_wine.cpp
         ${RGSDAW_ROOT}/libs/plugins/src/Protocol.cpp
         ${RGSDAW_ROOT}/libs/plugins/src/Ipc_posix.cpp

@@ -1,18 +1,16 @@
 #include "rgsdaw/plugins/PluginHosts.h"
 
+#include "rgsdaw/plugins/Ipc.h"
+
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <thread>
 
-#include <fcntl.h>
-#include <signal.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-extern char** environ;
+#if !defined(_WIN32)
+#include <unistd.h> // getuid
+#endif
 
 namespace rgsdaw::plugins {
 
@@ -41,55 +39,52 @@ std::vector<std::string> WineEnvironment(const PluginHosts& hosts) {
 }
 
 // Runs a program to completion (or kills it after timeoutMs). Returns its
-// exit status as waitpid gives it, or -1 if it didn't start or timed out.
-int RunAndWait(const std::vector<std::string>& argv, const std::vector<std::string>& env, int timeoutMs,
+// exit status, or -1 if it didn't start, timed out or crashed.
+[[maybe_unused]] int RunAndWait(const std::vector<std::string>& argv, const std::vector<std::string>& env, int timeoutMs,
                std::string* output) {
-    int pipeFds[2] = {-1, -1};
-    if (output != nullptr && pipe2(pipeFds, O_CLOEXEC) != 0) return -1;
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    if (output != nullptr) posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
-    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-    std::vector<std::string> args = argv;
-    std::vector<char*> cargv;
-    for (std::string& a : args) cargv.push_back(a.data());
-    cargv.push_back(nullptr);
-    std::vector<std::string> merged = MergeEnvironment(env);
-    std::vector<char*> cenv;
-    for (std::string& e : merged) cenv.push_back(e.data());
-    cenv.push_back(nullptr);
-    pid_t pid = -1;
-    const int spawned = posix_spawn(&pid, cargv[0], &actions, nullptr, cargv.data(), cenv.data());
-    posix_spawn_file_actions_destroy(&actions);
-    if (output != nullptr) close(pipeFds[1]);
-    if (spawned != 0) {
-        if (output != nullptr) close(pipeFds[0]);
-        return -1;
+    ipc::Spawn spawn;
+    spawn.argv = argv;
+    spawn.env = env;
+    spawn.quietStderr = true;
+    ipc::Stream out;
+    ipc::Native childOut = ipc::kNone;
+    std::string error;
+    if (output != nullptr) {
+        if (!ipc::MakePipeFromChild(out, childOut, error)) return -1;
+        spawn.stdoutTo = childOut;
     }
+    ipc::Process process;
+    const bool started = process.Start(spawn, error);
+    ipc::CloseHandle(childOut);
+    if (!started) return -1;
     if (output != nullptr) {
         char buffer[256];
-        ssize_t n;
-        while ((n = read(pipeFds[0], buffer, sizeof(buffer))) > 0) output->append(buffer, static_cast<std::size_t>(n));
-        close(pipeFds[0]);
+        for (long n; (n = out.Read(buffer, sizeof buffer, timeoutMs)) > 0;) output->append(buffer, static_cast<std::size_t>(n));
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    int status = 0;
-    while (true) {
-        const pid_t done = waitpid(pid, &status, WNOHANG);
-        if (done == pid) return status;
-        if (std::chrono::steady_clock::now() > deadline) {
-            kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
-            return -1;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (!process.Wait(timeoutMs)) {
+        process.Kill();
+        process.Wait(-1);
+        return -1;
     }
+    return process.Crashed() ? -1 : process.ExitStatus();
 }
 
 } // namespace
 
 PluginHosts DefaultPluginHosts(const fs::path& binDir) {
     PluginHosts hosts;
+#if defined(_WIN32)
+    hosts.native = (binDir / "plughost.exe").string();
+    return hosts; // Windows plugins are native here: no bridge
+#elif defined(__APPLE__)
+    // In the app bundle plughost sits next to the program (Contents/MacOS),
+    // while binDir (SDL's base path) is Contents/Resources.
+    fs::path dir = binDir;
+    if (!dir.has_filename()) dir = dir.parent_path(); // a trailing slash
+    if (dir.filename() == "Resources") dir = dir.parent_path() / "MacOS";
+    hosts.native = (dir / "plughost").string();
+    return hosts; // no Windows plugins on macOS
+#else
     hosts.native = (binDir / "plughost").string();
     std::error_code ec;
     if (const fs::path bridge = binDir / "plughost-win.exe.so"; fs::is_regular_file(bridge, ec)) {
@@ -111,6 +106,7 @@ PluginHosts DefaultPluginHosts(const fs::path& binDir) {
         hosts.winePrefix = data + "/rgs-daw/wine";
     }
     return hosts;
+#endif
 }
 
 bool IsWindowsPlugin(const fs::path& plugin) {
@@ -119,9 +115,24 @@ bool IsWindowsPlugin(const fs::path& plugin) {
     return fs::is_regular_file(plugin, ec) && StartsWithMz(plugin);
 }
 
+bool NeedsBridge(const fs::path& plugin) {
+#if defined(_WIN32)
+    (void)plugin;
+    return false; // Windows plugins are native on Windows
+#else
+    return IsWindowsPlugin(plugin);
+#endif
+}
+
 HostCommand HostCommandFor(const PluginHosts& hosts, const fs::path& plugin, const std::vector<std::string>& args) {
     HostCommand cmd;
-    if (!IsWindowsPlugin(plugin)) {
+#if defined(__APPLE__)
+    if (IsWindowsPlugin(plugin)) {
+        cmd.error = "Windows plugins don't run on macOS";
+        return cmd;
+    }
+#endif
+    if (!NeedsBridge(plugin)) {
         cmd.argv.push_back(hosts.native);
     } else if (!hosts.HasBridge()) {
         cmd.error = hosts.bridge.empty() ? "Windows plugins need the Windows bridge, which this build doesn't include"
@@ -135,21 +146,12 @@ HostCommand HostCommandFor(const PluginHosts& hosts, const fs::path& plugin, con
     return cmd;
 }
 
-std::vector<std::string> MergeEnvironment(const std::vector<std::string>& extra) {
-    std::vector<std::string> out;
-    auto nameOf = [](const std::string& kv) { return kv.substr(0, kv.find('=')); };
-    for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
-        const std::string kv = *e;
-        bool replaced = false;
-        for (const std::string& x : extra) replaced = replaced || nameOf(x) == nameOf(kv);
-        if (!replaced) out.push_back(kv);
-    }
-    out.insert(out.end(), extra.begin(), extra.end());
-    return out;
-}
-
 std::string PrepareWinePrefix(const PluginHosts& hosts, int timeoutMs) {
     if (!hosts.HasBridge()) return "Windows plugins aren't available in this build";
+#if defined(_WIN32) || defined(__APPLE__)
+    (void)timeoutMs;
+    return "the Windows bridge is for Linux";
+#else
     // Wine needs the login session's runtime folder; without it it crashes at start.
     if (const fs::path run = "/run/user/" + std::to_string(getuid()); !fs::is_directory(run)) {
         return "Windows plugins need the folder " + run.string() + ", which a desktop login creates";
@@ -176,6 +178,7 @@ std::string PrepareWinePrefix(const PluginHosts& hosts, int timeoutMs) {
         return "cannot set up the Wine prefix at " + hosts.winePrefix;
     }
     return {};
+#endif
 }
 
 std::vector<fs::path> WindowsSearchPaths(const PluginHosts& hosts) {

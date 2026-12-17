@@ -24,11 +24,18 @@
 #include <cstdio>
 #include <map>
 
-#include <poll.h>
 
 // VST3 interfaces are COM-style: lifetime goes through release(), so they
 // have no virtual destructors by design.
 #pragma GCC diagnostic ignored "-Wnon-virtual-dtor"
+
+#if SMTG_OS_WINDOWS
+// The SDK defines this interface id only in Linux builds (commoniids.cpp);
+// our frame offers the interface everywhere (Windows plugins never ask).
+namespace Steinberg {
+DEF_CLASS_IID(Linux::IRunLoop)
+} // namespace Steinberg
+#endif
 
 namespace plughost {
 

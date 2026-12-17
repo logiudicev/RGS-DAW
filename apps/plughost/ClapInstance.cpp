@@ -16,7 +16,6 @@
 #include <map>
 #include <thread>
 
-#include <poll.h>
 
 namespace plughost {
 
@@ -230,7 +229,7 @@ public:
         if (std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0) {
             parent.win32 = reinterpret_cast<clap_hwnd>(handle);
         } else {
-            parent.x11 = handle;
+            parent.x11 = static_cast<clap_xwnd>(handle);
         }
         if (!gui->set_parent(plugin_, &parent)) {
             gui->destroy(plugin_);
@@ -327,7 +326,9 @@ private:
         if (std::strcmp(id, CLAP_EXT_LOG) == 0) return &self->log_;
         if (std::strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) return &self->threadCheck_;
         if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) return &self->timers_;
-        if (std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT) == 0) return &self->fds_;
+#if !RGSDAW_PLUGHOST_WIN32
+        if (std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT) == 0) return &self->fds_; // POSIX only (and Wine's POSIX side)
+#endif
         if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &self->gui_;
         if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &self->params_;
         if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &self->latency_;

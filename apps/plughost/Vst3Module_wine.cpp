@@ -14,11 +14,6 @@
 
 #include <sys/stat.h>
 
-// The SDK defines this interface id only in Linux builds (commoniids.cpp);
-// plughost's VST3 frame offers the interface in both builds.
-namespace Steinberg {
-DEF_CLASS_IID(Linux::IRunLoop)
-} // namespace Steinberg
 
 namespace VST3::Hosting {
 

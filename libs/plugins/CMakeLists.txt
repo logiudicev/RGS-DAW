@@ -1,8 +1,13 @@
 # rgsdaw::plugins - DAW side of out-of-process plugin hosting: shared-memory
-# audio exchange, control protocol, RemotePlugin, scanner. Linux only in
-# milestone 1 (memfd, futexes, posix_spawn).
+# audio exchange, control protocol, RemotePlugin, scanner. The operating
+# system parts are behind Ipc.h (Ipc_posix.cpp, Ipc_win32.cpp).
+if(WIN32)
+    set(_ipc src/Ipc_win32.cpp)
+else()
+    set(_ipc src/Ipc_posix.cpp)
+endif()
 add_library(rgsdaw_plugins STATIC
-    src/Ipc_posix.cpp
+    ${_ipc}
     src/PluginHosts.cpp
     src/Protocol.cpp
     src/RemotePlugin.cpp
