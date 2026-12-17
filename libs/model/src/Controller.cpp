@@ -255,6 +255,10 @@ void Controller::RegisterAll() {
                    nullptr, [this] { services_.ZoomOut(); }});
     commands_.Add({"view.zoom_reset", "Reset zoom to 100%", {{Letter('0'), kModCtrl}}, false, nullptr,
                    [this] { services_.ZoomReset(); }});
+    commands_.Add({"notes.select_all", "Select all notes in the Piano Roll", {{Letter('a'), kModCtrl}}, false, nullptr,
+                   [this] { services_.SelectAllNotes(); }});
+    commands_.Add({"notes.deselect", "Deselect notes", {{0x1Bu /* Escape */, kModNone}}, false, nullptr,
+                   [this] { services_.ClearNoteSelection(); }});
     commands_.Add({"view.skin_next", "Next skin", {}, true, nullptr, [this] { services_.NextSkin(); }});
     commands_.Add({"view.skin_previous", "Previous skin", {}, true, nullptr, [this] { services_.PreviousSkin(); }});
     commands_.Add({"view.skin_editor", "Skins: choose and edit", {{0x40000043u /* F10 */, kModNone}}, false, nullptr,

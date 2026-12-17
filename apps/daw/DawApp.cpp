@@ -641,6 +641,18 @@ void DawApp::ZoomIn() { SetZoom(model::NextUiZoom(settings_.uiZoom)); }
 void DawApp::ZoomOut() { SetZoom(model::PreviousUiZoom(settings_.uiZoom)); }
 void DawApp::ZoomReset() { SetZoom(1.0f); }
 
+// --- Notes -------------------------------------------------------------------
+
+void DawApp::SelectAllNotes() {
+    noteSel_.SelectAll(pianoNoteCount_);
+    DamageAll();
+}
+
+void DawApp::ClearNoteSelection() {
+    noteSel_.Clear();
+    DamageAll();
+}
+
 // --- Skins -------------------------------------------------------------------
 
 bool DawApp::LoadSkinFonts(const Skin& skin, std::string& error) {

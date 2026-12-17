@@ -22,7 +22,7 @@ enum WidgetKind : std::uint32_t {
     kWMixerStrip, kWMixerFader, kWMixerPan, kWMixerMute, kWMixerArm, kWMixerMonitor, kWMixerSlot, kWMixerBack,
     kWScroll, kWPickerRow, kWPickerBox, kWScrim, kWPalette,
     kWSkinWindow, kWSkinTitle, kWSkinButton, kWSkinListRow, kWSkinTab, kWSkinRow, kWSkinSV, kWSkinHue, kWSkinAlpha,
-    kWSkinSlider, kWSkinScroll, kWSkinSwatch,
+    kWSkinSlider, kWSkinScroll, kWSkinSwatch, kWPianoNote,
 };
 
 inline std::string PanText(float pan) {

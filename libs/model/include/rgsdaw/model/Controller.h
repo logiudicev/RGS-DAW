@@ -44,6 +44,9 @@ public:
     virtual void ZoomIn() {}
     virtual void ZoomOut() {}
     virtual void ZoomReset() {}
+    // Piano Roll note selection.
+    virtual void SelectAllNotes() {}
+    virtual void ClearNoteSelection() {}
     // Skins (the choice is saved in user settings).
     virtual void NextSkin() {}
     virtual void PreviousSkin() {}

@@ -20,6 +20,7 @@
 #include "rgsdaw/audio/Engine.h"
 #include "rgsdaw/audio/Recorder.h"
 #include "rgsdaw/model/ControlBindings.h"
+#include "rgsdaw/model/NoteSelection.h"
 #include "rgsdaw/model/Controller.h"
 #include "rgsdaw/model/UndoStack.h"
 #include "rgsdaw/model/UserSettings.h"
@@ -91,6 +92,8 @@ private:
     void ZoomOut() override;
     void ZoomReset() override;
     void SetZoom(float zoom);
+    void SelectAllNotes() override;
+    void ClearNoteSelection() override;
     void NextSkin() override;
     void PreviousSkin() override;
     void ToggleSkinEditor() override;
@@ -275,6 +278,8 @@ private:
     // Piano Roll
     bool pianoFold_ = false;
     bool pianoSnap_ = true;
+    model::NoteSelection noteSel_;
+    std::size_t pianoNoteCount_ = 0; // notes of the channel the Piano Roll shows
     float pianoScroll_ = -1.0f; // pixels from the top row; -1 = centre on the notes when next drawn
     std::uint64_t pianoViewKey_ = 0; // pattern / channel / fold the scroll belongs to
     // Mixer

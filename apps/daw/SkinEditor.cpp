@@ -27,8 +27,8 @@ constexpr ui::Color kPickClear{0, 0, 0, 0};         // colour-picker literal
 constexpr ui::Color kCheckDark{90, 90, 90, 255};    // colour-picker literal
 constexpr ui::Color kCheckLight{160, 160, 160, 255}; // colour-picker literal
 
-ui::Color Lighter(ui::Color c, float t) { return MixColor(c, {255, 255, 255, c.a}, t); }
-ui::Color Darker(ui::Color c, float t) { return MixColor(c, {0, 0, 0, c.a}, t); }
+ui::Color Lighter(ui::Color c, float t) { return Brighten(c, t); }
+ui::Color Darker(ui::Color c, float t) { return Darken(c, t); }
 
 std::string Fixed(float v, int decimals) {
     char t[32];

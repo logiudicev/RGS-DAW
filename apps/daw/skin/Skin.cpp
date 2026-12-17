@@ -262,6 +262,9 @@ ui::Color MixColor(ui::Color a, ui::Color b, float t) {
     return {m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), a.a};
 }
 
+ui::Color Brighten(ui::Color c, float t) { return MixColor(c, {255, 255, 255, c.a}, t); }
+ui::Color Darken(ui::Color c, float t) { return MixColor(c, {0, 0, 0, c.a}, t); }
+
 ui::Color BlendOver(ui::Color fg, ui::Color bg) {
     ui::Color c = MixColor(bg, fg, static_cast<float>(fg.a) / 255.0f);
     c.a = 255;

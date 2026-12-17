@@ -90,17 +90,22 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
     toggle(kWPianoSnap, "SNAP", pianoSnap_, [this] { pianoSnap_ = !pianoSnap_; }, "Snap new and moved notes to the scale");
     toggle(kWPianoFold, "FOLD", pianoFold_, [this] { pianoFold_ = !pianoFold_; }, "Show only the rows in the scale");
     const auto sel = controller_.SelectedTrack();
+    // The selection belongs to the pattern and channel shown here.
+    {
+        const model::Pattern* pp = undo_.Document().FindPattern(patternId);
+        const model::PatternChannel* pc = (pp != nullptr && sel) ? pp->Find(*sel) : nullptr;
+        pianoNoteCount_ = pc != nullptr ? pc->notes.size() : 0;
+        noteSel_.SyncTo(patternId, sel ? *sel : 0, pianoNoteCount_);
+    }
+    const std::string fitTip = noteSel_.Empty() ? "Fit all of this channel's notes to the scale"
+                                                : "Fit the " + std::to_string(noteSel_.Indices().size()) + " selected note" +
+                                                      (noteSel_.Indices().size() == 1 ? "" : "s") + " to the scale";
     toggle(kWPianoFit, "FIT", false,
            [this, patternId, sel] {
-               if (!sel) return;
-               const model::Pattern* pp = undo_.Document().FindPattern(patternId);
-               const model::PatternChannel* pc = pp ? pp->Find(*sel) : nullptr;
-               if (pc == nullptr) return;
-               std::vector<std::size_t> all(pc->notes.size());
-               for (std::size_t i = 0; i < all.size(); ++i) all[i] = i;
-               undo_.Do(model::MakeFitNotesToScale(undo_.Document(), patternId, *sel, all));
+               if (!sel || pianoNoteCount_ == 0) return;
+               undo_.Do(model::MakeFitNotesToScale(undo_.Document(), patternId, *sel, noteSel_.TargetsOrAll(pianoNoteCount_)));
            },
-           "Fit this channel's notes to the scale");
+           fitTip.c_str());
 
     // Keys, grid and velocity lane.
     const float keysW = std::round(theme::Sk().pianoKeyWidth * s);
@@ -148,7 +153,10 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
     auto wheel = [this](const ui::PointerEvent& e) {
         if (e.kind == ui::PointerEventKind::Wheel) pianoScroll_ -= e.wheel * 3 * theme::Sk().pianoRowHeight * scale_;
     };
-    Interact(ui::MakeWidgetId(kWPianoGrid), grid, wheel);
+    Interact(ui::MakeWidgetId(kWPianoGrid), grid, [this, wheel](const ui::PointerEvent& e) {
+        if (e.kind == ui::PointerEventKind::Click) noteSel_.Clear(); // click empty grid: deselect
+        wheel(e);
+    });
     Interact(ui::MakeWidgetId(kWPianoKeys), keys, wheel);
 
     const std::uint32_t steps = pat->lengthSteps;
@@ -182,14 +190,23 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
         const model::Track* t = doc.FindTrack(pc.trackId);
         const bool mine = sel && *sel == pc.trackId;
         const ui::Color color = t ? theme::PaletteColor(t->color) : theme::Sk().face;
-        for (const model::Note& note : pc.notes) {
+        for (std::size_t ni = 0; ni < pc.notes.size(); ++ni) {
+            const model::Note& note = pc.notes[ni];
             const auto it = std::find(rows.begin(), rows.end(), note.key);
             if (it == rows.end()) continue; // folded away
             const float y = top0 + static_cast<float>(it - rows.begin()) * rowH;
             const ui::Rect r{std::round(grid.x + static_cast<float>(note.start) * pxStep) + line, y + line,
                              std::max(3 * s, std::round(static_cast<float>(note.length) * pxStep) - line), rowH - 2 * line};
             if (mine) {
-                p.FillRoundGradientV(r, 3 * s, color, {std::uint8_t(color.r * 4 / 5), std::uint8_t(color.g * 4 / 5), std::uint8_t(color.b * 4 / 5), 255});
+                const ui::WidgetId nid = ui::MakeWidgetId(kWPianoNote, static_cast<std::uint32_t>(ni));
+                Interact(nid, r, [this, ni, wheel](const ui::PointerEvent& e) {
+                    if (e.kind == ui::PointerEventKind::Click) noteSel_.Click(ni, (e.mods & model::kModShift) != 0);
+                    if (e.kind == ui::PointerEventKind::Wheel) wheel(e);
+                });
+                const ui::ControlState ns = pointer_.StateOf(nid);
+                const ui::Color top = ns == ui::ControlState::Normal ? color : Brighten(color, 0.15f);
+                p.FillRoundGradientV(r, 3 * s, top, {std::uint8_t(color.r * 4 / 5), std::uint8_t(color.g * 4 / 5), std::uint8_t(color.b * 4 / 5), 255});
+                if (noteSel_.Contains(ni)) p.StrokeRound(r.Inset(-std::round(1 * s)), 4 * s, std::max(1.0f, std::round(1.5f * s)), theme::Sk().accent);
                 if (r.w > smallBold_->Measure("C#0") + 8 * s) {
                     smallBold_->Draw(list_, {r.x + 3 * s, CentredY(r, *smallBold_)}, NoteName(note.key), theme::Sk().clipLabelText);
                 }

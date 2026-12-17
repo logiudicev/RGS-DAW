@@ -200,6 +200,9 @@ std::string SkinFileName(const std::string& name);
 
 // Mixes b into a by t (0 = a, 1 = b), alpha from a.
 ui::Color MixColor(ui::Color a, ui::Color b, float t);
+// Towards white (Brighten) or black (Darken) by t, alpha kept: hover and pressed shades.
+ui::Color Brighten(ui::Color c, float t);
+ui::Color Darken(ui::Color c, float t);
 // Paints `fg` (with its alpha) over the opaque `bg`.
 ui::Color BlendOver(ui::Color fg, ui::Color bg);
 // The body of a playlist clip in `channel`'s colour: the colour mixed into the
