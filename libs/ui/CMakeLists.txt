@@ -1,6 +1,7 @@
 # rgsdaw::ui - GPU renderer, text, geometry and damage tracking.
 add_library(rgsdaw_ui STATIC
     src/Text.cpp
+    src/Painter.cpp
     src/Renderer.cpp)
 add_library(rgsdaw::ui ALIAS rgsdaw_ui)
 

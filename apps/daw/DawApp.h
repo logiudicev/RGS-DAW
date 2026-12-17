@@ -18,6 +18,7 @@
 #include "rgsdaw/model/Controller.h"
 #include "rgsdaw/model/UndoStack.h"
 #include "rgsdaw/ui/Geometry.h"
+#include "rgsdaw/ui/Painter.h"
 #include "rgsdaw/ui/Renderer.h"
 #include "rgsdaw/ui/Text.h"
 
@@ -109,9 +110,13 @@ private:
     void DrawPicker(float s, float pad);
 
     struct Layout {
-        ui::Rect header, meter, tracks, status;
+        ui::Rect header, transport, time, meter, tracks, status;
         float trackHeight = 0, trackGap = 0;
     };
+    // Small UI pieces shared by the track rows, status bar and picker.
+    float DrawKeycap(ui::Painter& p, float x, float centreY, const std::string& key);
+    void DrawSegmentMeter(ui::Painter& p, const ui::Rect& r, float level, bool vertical = false);
+    void DrawTrackRow(ui::Painter& p, const model::Track& track, const ui::Rect& row);
     Layout ComputeLayout() const;
 
     AppOptions options_;
@@ -120,7 +125,12 @@ private:
     ui::TextSystem text_;
     std::unique_ptr<ui::Font> regular_;
     std::unique_ptr<ui::Font> bold_;
+    std::unique_ptr<ui::Font> small_;     // captions, values
+    std::unique_ptr<ui::Font> smallBold_; // labels, keycaps
+    std::unique_ptr<ui::Font> time_;      // transport clock
     ui::DisplayList list_;
+    ui::ShapeSprites sprites_{text_.Atlas()};
+    std::uint64_t shownClockTenths_ = ~0ull; // transport clock as last drawn, in 0.1 s
     ui::DamageTracker damage_;
 
     audio::Engine engine_;

@@ -51,6 +51,16 @@ public:
         indices_.insert(indices_.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
     }
 
+    // Quad with one colour per corner: top-left, top-right, bottom-right, bottom-left.
+    void AddQuadColors(const Rect& r, UvRect uv, Color tl, Color tr, Color br, Color bl) {
+        const auto base = static_cast<std::uint32_t>(vertices_.size());
+        vertices_.push_back({r.x, r.y, uv.u0, uv.v0, tl.r, tl.g, tl.b, tl.a});
+        vertices_.push_back({r.Right(), r.y, uv.u1, uv.v0, tr.r, tr.g, tr.b, tr.a});
+        vertices_.push_back({r.Right(), r.Bottom(), uv.u1, uv.v1, br.r, br.g, br.b, br.a});
+        vertices_.push_back({r.x, r.Bottom(), uv.u0, uv.v1, bl.r, bl.g, bl.b, bl.a});
+        indices_.insert(indices_.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    }
+
     const std::vector<Vertex>& Vertices() const noexcept { return vertices_; }
     const std::vector<std::uint32_t>& Indices() const noexcept { return indices_; }
     bool Empty() const noexcept { return indices_.empty(); }

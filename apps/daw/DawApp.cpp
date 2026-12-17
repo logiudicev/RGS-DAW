@@ -504,7 +504,10 @@ bool DawApp::Init(std::string& error) {
     const auto fonts = AssetsDir() / "fonts";
     regular_ = text_.LoadFont(fonts / "Inter-Regular.ttf", error);
     bold_ = text_.LoadFont(fonts / "Inter-SemiBold.ttf", error);
-    if (!regular_ || !bold_) {
+    small_ = text_.LoadFont(fonts / "Inter-Regular.ttf", error);
+    smallBold_ = text_.LoadFont(fonts / "Inter-SemiBold.ttf", error);
+    time_ = text_.LoadFont(fonts / "Inter-SemiBold.ttf", error);
+    if (!regular_ || !bold_ || !small_ || !smallBold_ || !time_) {
         return false;
     }
 
@@ -703,6 +706,12 @@ void DawApp::UpdateMeter(double now) {
     if (inputsChanged) {
         damage_.Add(ComputeLayout().tracks);
     }
+    // Transport clock: redraw when its tenths digit changes (only while moving).
+    const double rate = device_ ? device_->SampleRate() : 48000.0;
+    const auto tenths = static_cast<std::uint64_t>(static_cast<double>(engine_.PositionFrames()) * 10.0 / rate);
+    if (tenths != shownClockTenths_) {
+        damage_.Add(ComputeLayout().transport);
+    }
 }
 
 // --- Drawing -----------------------------------------------------------------
@@ -715,14 +724,269 @@ DawApp::Layout DawApp::ComputeLayout() const {
     Layout l;
     l.header = {0, 0, w, std::round(theme::kHeaderHeight * s)};
     l.status = {0, h - std::round(theme::kStatusHeight * s), w, std::round(theme::kStatusHeight * s)};
-    const float meterW = std::round(140 * s);
-    const float transportW = std::round(130 * s);
-    l.meter = {w - pad - transportW - pad - meterW, l.header.y + std::round(12 * s), meterW,
-               l.header.h - std::round(24 * s)};
+    // Transport cluster in the middle of the header: 3 buttons and the clock.
+    const float clusterH = std::round(38 * s);
+    const float buttonW = std::round(36 * s);
+    const float timeW = std::round(112 * s);
+    const float clusterW = 3 * buttonW + timeW + std::round(4 * s) * 2 + std::round(10 * s);
+    l.transport = {std::round((w - clusterW) * 0.5f), std::round((l.header.h - clusterH) * 0.5f), clusterW, clusterH};
+    l.time = {l.transport.Right() - std::round(4 * s) - timeW, l.transport.y, timeW, clusterH};
+    // Narrow windows: the transport never covers the logo and app name.
+    const float leftReserve = std::round(150 * s);
+    if (l.transport.x < pad + leftReserve) {
+        l.transport.x = pad + leftReserve;
+        l.time.x = l.transport.Right() - std::round(4 * s) - timeW;
+    }
+    // Master meter on the right; it shrinks, then hides, before it would
+    // touch the transport (room for its label included).
+    const float meterH = std::round(18 * s);
+    const float labelRoom = std::round(66 * s);
+    const float meterW = std::min(std::round(168 * s), w - pad - (l.transport.Right() + pad + labelRoom));
+    l.meter = meterW >= std::round(60 * s)
+                  ? ui::Rect{w - pad - meterW, std::round((l.header.h - meterH) * 0.5f), meterW, meterH}
+                  : ui::Rect{};
     l.tracks = {pad, l.header.Bottom() + pad, w - 2 * pad, l.status.y - l.header.Bottom() - 2 * pad};
     l.trackHeight = std::round(theme::kTrackHeight * s);
-    l.trackGap = std::round(6 * s);
+    l.trackGap = std::round(theme::kTrackGap * s);
     return l;
+}
+
+namespace {
+
+float LevelToFraction(float level) {
+    const float db = level > 0.0f ? 20.0f * std::log10(level) : -60.0f;
+    return std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
+}
+
+ui::Color MeterColorAt(float fraction) {
+    const float db = -60.0f + 60.0f * fraction;
+    return db > -0.5f ? theme::kMeterClip : (db > -12.0f ? theme::kMeterHigh : theme::kMeterLow);
+}
+
+float CentredY(const ui::Rect& r, const ui::Font& f) { return std::round(r.y + (r.h - f.LineHeight()) * 0.5f); }
+
+} // namespace
+
+float DawApp::DrawKeycap(ui::Painter& p, float x, float centreY, const std::string& key) {
+    const float s = scale_;
+    const float h = std::round(18 * s);
+    const float w = std::round(smallBold_->Measure(key) + 12 * s);
+    const ui::Rect box{x, std::round(centreY - h * 0.5f), w, h};
+    p.FillRound(box, 4 * s, theme::kWell);
+    p.StrokeRound(box, 4 * s, std::max(1.0f, std::round(s)), theme::kBorder);
+    smallBold_->Draw(list_, {std::round(box.x + 6 * s), CentredY(box, *smallBold_)}, key, theme::kTextDim);
+    return w;
+}
+
+void DawApp::DrawSegmentMeter(ui::Painter& p, const ui::Rect& r, float level, bool) {
+    const float s = scale_;
+    const float seg = std::max(2.0f, std::round(3 * s));
+    const float gap = std::max(1.0f, std::round(s));
+    const int n = std::max(1, static_cast<int>((r.w + gap) / (seg + gap)));
+    const int lit = static_cast<int>(std::round(LevelToFraction(level) * static_cast<float>(n)));
+    for (int i = 0; i < n; ++i) {
+        const ui::Color c = MeterColorAt(static_cast<float>(i + 1) / static_cast<float>(n));
+        p.Fill({r.x + static_cast<float>(i) * (seg + gap), r.y, seg, r.h}, i < lit ? c : theme::WithAlpha(c, 26));
+    }
+}
+
+void DawApp::DrawTrackRow(ui::Painter& p, const model::Track& track, const ui::Rect& row) {
+    const float s = scale_;
+    const float pad = std::round(theme::kPadding * s);
+    const float line = std::max(1.0f, std::round(s));
+    const bool selected = controller_.SelectedTrack() == track.id;
+    const ui::Color trackColor = theme::TrackColor(track.id);
+    const bool isInput = track.source == model::TrackSource::Input;
+
+    // Card.
+    p.FillRound(row, theme::kCardRadius * s, selected ? theme::kCardSelected : theme::kCard);
+    p.Fill({row.x + theme::kCardRadius * s, row.y + line, row.w - 2 * theme::kCardRadius * s, line}, theme::kHighlight);
+    p.StrokeRound(row, theme::kCardRadius * s, selected ? std::round(1.5f * s) : line,
+                  selected ? theme::kAccent : theme::kBorderSoft);
+    // Colour strip.
+    p.FillRound({row.x + std::round(9 * s), row.y + std::round(12 * s), std::round(4 * s), row.h - std::round(24 * s)},
+                2 * s, track.muted ? theme::WithAlpha(trackColor, 80) : trackColor);
+
+    // Label/value block helper: a caption on top, content below.
+    const float topY = row.y + std::round(13 * s);
+    const float contentY = row.y + std::round(37 * s);
+    auto caption = [&](float x, const char* text) { smallBold_->Draw(list_, {x, topY}, text, theme::kTextFaint); };
+    auto valueRight = [&](float right, const std::string& text, ui::Color c) {
+        small_->Draw(list_, {std::round(right - small_->Measure(text)), topY}, text, c);
+    };
+
+    // Which columns fit: the plugin chip keeps at least pluginMin; the input
+    // meter goes first, then pan, then the gain fader; the name shrinks last.
+    const float gap = pad + std::round(6 * s);
+    const float gainW = std::round(130 * s);
+    const float panW = std::round(80 * s);
+    const float buttonsW = 3 * std::round(28 * s) + 2 * std::round(6 * s) + pad;
+    const float inputW = std::round(104 * s);
+    const float pluginMin = std::round(180 * s);
+    float nameW = std::round(176 * s);
+    const float avail = row.w - std::round(26 * s) - pad;
+    auto need = [&](bool in, bool pn, bool gn, float nw) {
+        return nw + pad + (gn ? gainW + gap : 0) + (pn ? panW + gap : 0) + buttonsW + (in ? inputW + gap : 0) + pluginMin;
+    };
+    bool showInput = true, showPan = true, showGain = true;
+    if (need(showInput, showPan, showGain, nameW) > avail) showInput = false;
+    if (need(showInput, showPan, showGain, nameW) > avail) showPan = false;
+    if (need(showInput, showPan, showGain, nameW) > avail) showGain = false;
+    if (need(showInput, showPan, showGain, nameW) > avail) {
+        nameW = std::max(std::round(90 * s), avail - need(false, false, false, 0.0f));
+    }
+
+    // Name and source.
+    float x = row.x + std::round(26 * s);
+    const float nameBlockY = std::round(row.y + (row.h - bold_->LineHeight() - small_->LineHeight()) * 0.5f);
+    bold_->Draw(list_, {x, nameBlockY}, FitText(*bold_, track.name, nameW), track.muted ? theme::kTextDim : theme::kText);
+    std::string source = track.SourceLabel();
+    if (track.take) source += track.armed ? "  -  take hidden while armed" : "  -  take";
+    small_->Draw(list_, {x, nameBlockY + bold_->LineHeight()}, FitText(*small_, source, nameW),
+                 isInput ? theme::kTextDim : theme::kTextFaint);
+    x += nameW + pad;
+
+    // Gain fader: -60..+12 dB.
+    if (showGain) {
+        const float w = gainW;
+        caption(x, "GAIN");
+        char gain[32];
+        std::snprintf(gain, sizeof(gain), "%+.1f dB", static_cast<double>(track.gainDb));
+        valueRight(x + w, gain, theme::kTextDim);
+        const float trackH = std::round(4 * s);
+        const ui::Rect bar{x, contentY, w, trackH};
+        p.FillRound(bar, trackH, theme::kWell);
+        const float frac = std::clamp((track.gainDb + 60.0f) / 72.0f, 0.0f, 1.0f);
+        const float knobX = std::round(bar.x + frac * bar.w);
+        p.FillRound({bar.x, bar.y, knobX - bar.x, trackH}, trackH, trackColor);
+        const float knob = std::round(12 * s);
+        p.DrawIcon(ui::Icon::Dot, {knobX - knob * 0.5f, bar.y + trackH * 0.5f - knob * 0.5f, knob, knob}, theme::kText);
+        x += w + gap;
+    }
+    // Pan: bipolar bar from the centre.
+    if (showPan) {
+        const float w = panW;
+        caption(x, "PAN");
+        const int panPercent = static_cast<int>(std::lround(std::fabs(track.pan) * 100.0f));
+        const std::string pan = panPercent == 0 ? "C" : (track.pan < 0 ? "L" : "R") + std::to_string(panPercent);
+        valueRight(x + w, pan, theme::kTextDim);
+        const float trackH = std::round(4 * s);
+        const ui::Rect bar{x, contentY, w, trackH};
+        p.FillRound(bar, trackH, theme::kWell);
+        const float mid = std::round(bar.x + bar.w * 0.5f);
+        const float end = std::round(mid + track.pan * bar.w * 0.5f);
+        p.Fill({std::min(mid, end), bar.y, std::fabs(end - mid), trackH}, trackColor);
+        p.Fill({mid - line * 0.5f, bar.y - std::round(3 * s), line, trackH + std::round(6 * s)}, theme::kTextFaint);
+        x += w + pad + std::round(6 * s);
+    }
+    // Toggle buttons: M(ute), A(rm), I(nput monitoring).
+    {
+        const float bw = std::round(28 * s);
+        const float bh = std::round(26 * s);
+        const float by = std::round(row.y + (row.h - bh) * 0.5f);
+        auto toggle = [&](const char* label, bool on, ui::Color onColor, bool enabled) {
+            const ui::Rect box{x, by, bw, bh};
+            if (on) {
+                p.FillRound(box, theme::kControlRadius * s, onColor);
+            } else {
+                p.FillRound(box, theme::kControlRadius * s, theme::kWell);
+                p.StrokeRound(box, theme::kControlRadius * s, line, theme::kBorderSoft);
+            }
+            const float tw = bold_->Measure(label);
+            bold_->Draw(list_, {std::round(box.x + (box.w - tw) * 0.5f), CentredY(box, *bold_)}, label,
+                        on ? theme::kTextOnColor : (enabled ? theme::kTextDim : theme::kBorder));
+            x = box.Right() + std::round(6 * s);
+        };
+        toggle("M", track.muted, theme::kWarning, true);
+        toggle("A", track.armed, theme::kDanger, isInput);
+        toggle("I", track.monitoring, theme::kGood, isInput);
+        x += pad - std::round(6 * s);
+    }
+    // Input meter, when there's room.
+    if (showInput) {
+        caption(x, "INPUT");
+        const ui::Rect well{x, contentY - std::round(3 * s), inputW, std::round(12 * s)};
+        if (isInput && (track.armed || track.monitoring)) {
+            const std::uint32_t first = track.stereo ? 0 : track.inputChannel;
+            const std::uint32_t count = track.stereo ? 2 : 1;
+            const float barH = std::floor((well.h - line * static_cast<float>(count - 1)) / static_cast<float>(count));
+            for (std::uint32_t c = 0; c < count; ++c) {
+                DrawSegmentMeter(p, {well.x, well.y + static_cast<float>(c) * (barH + line), well.w, barH},
+                                 inputMeters_[first + c]);
+            }
+        } else {
+            p.FillRound(well, 3 * s, theme::kWell);
+            if (isInput) valueRight(x + inputW, "A or I", theme::kTextFaint);
+        }
+        x += inputW + pad + std::round(6 * s);
+    }
+
+    // Plugin chip.
+    const float chipH = std::round(36 * s);
+    const ui::Rect chip{x, std::round(row.y + (row.h - chipH) * 0.5f), std::max(std::round(120 * s), row.Right() - pad - x),
+                        chipH};
+    std::string chipText = track.plugin ? track.plugin->name : "No plugin";
+    std::string chipNote;
+    ui::Color dot = theme::kTextFaint;
+    ui::Color textColor = track.plugin ? theme::kText : theme::kTextFaint;
+    std::vector<std::pair<std::string, std::string>> keys; // keycap, label
+    bool failed = false;
+    if (!track.plugin) keys.push_back({"P", "add"});
+#if RGSDAW_HAVE_PLUGINS
+    if (auto it = pluginSlots_.find(track.id); track.plugin && it != pluginSlots_.end()) {
+        using State = plugins::RemotePlugin::State;
+        switch (it->second.remote->GetState()) {
+        case State::Starting:
+            chipNote = "loading";
+            dot = theme::kWarning;
+            break;
+        case State::Running:
+            dot = theme::kGood;
+            keys.push_back({"E", "window"});
+            keys.push_back({"P", "change"});
+            break;
+        case State::Crashed:
+            chipNote = it->second.remote->Message();
+            dot = theme::kDanger;
+            failed = true;
+            keys.push_back({"R", "reload"});
+            break;
+        case State::Failed:
+            chipNote = "failed: " + it->second.remote->Message();
+            dot = theme::kDanger;
+            failed = true;
+            keys.push_back({"P", "change"});
+            break;
+        }
+    }
+#endif
+    p.FillRound(chip, 8 * s, failed ? theme::kDangerSoft : theme::kWell);
+    p.StrokeRound(chip, 8 * s, line, failed ? theme::WithAlpha(theme::kDanger, 140) : theme::kBorderSoft);
+    const float dotSize = std::round(8 * s);
+    float cx = chip.x + std::round(12 * s);
+    p.DrawIcon(ui::Icon::Dot, {cx, std::round(chip.y + (chip.h - dotSize) * 0.5f), dotSize, dotSize}, dot);
+    cx += dotSize + std::round(10 * s);
+    // Key hints from the right.
+    float kx = chip.Right() - std::round(10 * s);
+    const float midY = chip.y + chip.h * 0.5f;
+    for (auto k = keys.rbegin(); k != keys.rend(); ++k) {
+        const float labelW = small_->Measure(k->second);
+        const float capW = smallBold_->Measure(k->first) + std::round(12 * s);
+        const float total = capW + std::round(5 * s) + labelW;
+        if (kx - total < cx + std::round(120 * s)) break;
+        kx -= total;
+        DrawKeycap(p, kx, midY, k->first);
+        small_->Draw(list_, {kx + capW + std::round(5 * s), CentredY(chip, *small_)}, k->second, theme::kTextFaint);
+        kx -= std::round(12 * s);
+    }
+    const float room = kx - cx - std::round(8 * s);
+    const float nameDrawn = regular_->Draw(list_, {cx, CentredY(chip, *regular_)}, FitText(*regular_, chipText, room),
+                                           textColor);
+    if (!chipNote.empty()) {
+        const float noteX = cx + nameDrawn + std::round(10 * s);
+        small_->Draw(list_, {noteX, CentredY(chip, *small_)}, FitText(*small_, chipNote, kx - noteX - std::round(8 * s)),
+                     failed ? theme::kDanger : theme::kTextDim);
+    }
 }
 
 void DawApp::DrawFrame() {
@@ -731,163 +995,169 @@ void DawApp::DrawFrame() {
     const ui::Point white = text_.Atlas().WhiteUv();
     regular_->SetPixelSize(theme::kFontSize * s);
     bold_->SetPixelSize(theme::kTitleFontSize * s);
+    small_->SetPixelSize(theme::kSmallFontSize * s);
+    smallBold_->SetPixelSize(theme::kSmallFontSize * s);
+    time_->SetPixelSize(theme::kTimeFontSize * s);
     const float pad = std::round(theme::kPadding * s);
     const float line = std::max(1.0f, std::round(s));
-    auto centredY = [](const ui::Rect& r, const ui::Font& f) { return std::round(r.y + (r.h - f.LineHeight()) * 0.5f); };
 
     list_.Clear();
-    list_.AddRect({0, 0, static_cast<float>(pixelWidth_), static_cast<float>(pixelHeight_)}, theme::kBackground, white);
+    ui::Painter p(list_, sprites_, white);
+    p.Fill({0, 0, static_cast<float>(pixelWidth_), static_cast<float>(pixelHeight_)}, theme::kBackground);
 
-    // Header: app name, project name, master meter, transport state.
-    list_.AddRect(l.header, theme::kPanel, white);
-    list_.AddRect({0, l.header.Bottom() - line, l.header.w, line}, theme::kBorder, white);
-    const float nameW = bold_->Draw(list_, {pad, centredY(l.header, *bold_)}, "RGS-DAW", theme::kAccent);
-    const std::string projectLabel = undo_.Document().name + (IsDirty() ? "  (unsaved)" : "");
-    regular_->Draw(list_, {pad + nameW + pad, centredY(l.header, *regular_)}, projectLabel, theme::kText);
+    // --- Header ------------------------------------------------------------------
+    p.Fill(l.header, theme::kSurface);
+    p.Fill({0, l.header.Bottom() - line, l.header.w, line}, theme::kBorderSoft);
+    {
+        // Logo mark, name, project.
+        const float mark = std::round(26 * s);
+        const ui::Rect logo{pad, std::round((l.header.h - mark) * 0.5f), mark, mark};
+        p.FillRound(logo, 7 * s, theme::kAccent);
+        const float rw = bold_->Measure("R");
+        bold_->Draw(list_, {std::round(logo.x + (logo.w - rw) * 0.5f), CentredY(logo, *bold_)}, "R", theme::kTextOnColor);
+        float x = logo.Right() + std::round(10 * s);
+        // The wordmark and divider go when they'd squeeze the project name.
+        const float wordW = bold_->Measure("RGS-DAW") + std::round(28 * s);
+        if (l.transport.x - pad - x - wordW >= std::round(140 * s)) {
+            x += bold_->Draw(list_, {x, CentredY(l.header, *bold_)}, "RGS-DAW", theme::kText) + std::round(14 * s);
+            p.Fill({x, std::round(l.header.h * 0.5f - 9 * s), line, std::round(18 * s)}, theme::kBorder);
+            x += std::round(14 * s);
+        } else {
+            x += std::round(4 * s);
+        }
+        const float room = l.transport.x - pad - x;
+        const std::string& name = undo_.Document().name;
+        const bool showEdited = IsDirty() && room > std::round(150 * s);   // dot + "edited"
+        const bool showDot = IsDirty() && !showEdited && room > std::round(40 * s); // dot only
+        const float nameRoom = room - (showEdited ? std::round(70 * s) : (showDot ? std::round(20 * s) : 0.0f));
+        const float drawn = regular_->Draw(list_, {x, CentredY(l.header, *regular_)}, FitText(*regular_, name, nameRoom),
+                                           theme::kTextDim);
+        if (showEdited || showDot) {
+            const float dotSize = std::round(6 * s);
+            const float dx = x + drawn + std::round(10 * s);
+            p.DrawIcon(ui::Icon::Dot, {dx, std::round(l.header.h * 0.5f - dotSize * 0.5f), dotSize, dotSize}, theme::kAccent);
+        }
+        if (showEdited) {
+            const float dotSize = std::round(6 * s);
+            const float dx = x + drawn + std::round(10 * s);
+            small_->Draw(list_, {dx + dotSize + std::round(6 * s), CentredY(l.header, *small_)}, "edited", theme::kTextFaint);
+        }
+    }
+    {
+        // Transport: stop, play, record, clock.
+        const bool playing = engine_.IsPlaying();
+        const bool recordingNow = engine_.IsRecording();
+        p.FillRound(l.transport, 10 * s, theme::kWell);
+        p.StrokeRound(l.transport, 10 * s, line, theme::kBorderSoft);
+        const float inset = std::round(4 * s);
+        const float bw = std::round(36 * s);
+        const float bh = l.transport.h - 2 * inset;
+        const float icon = std::round(16 * s);
+        float bx = l.transport.x + inset;
+        auto button = [&](ui::Icon ic, bool active, ui::Color activeColor, ui::Color idleColor) {
+            const ui::Rect b{bx, l.transport.y + inset, bw, bh};
+            if (active) p.FillRound(b, 7 * s, theme::WithAlpha(activeColor, 40));
+            p.DrawIcon(ic, {std::round(b.x + (b.w - icon) * 0.5f), std::round(b.y + (b.h - icon) * 0.5f), icon, icon},
+                       active ? activeColor : idleColor);
+            bx += bw;
+        };
+        button(ui::Icon::Stop, !playing, theme::kText, theme::kTextDim);
+        button(ui::Icon::Play, playing && !recordingNow, theme::kGood, theme::kTextDim);
+        button(ui::Icon::Record, recordingNow, theme::kDanger, CanRecord() ? theme::WithAlpha(theme::kDanger, 200)
+                                                                            : theme::kTextFaint);
+        p.Fill({bx + std::round(5 * s), l.transport.y + std::round(10 * s), line, l.transport.h - std::round(20 * s)},
+               theme::kBorder);
+        const double rate = device_ ? device_->SampleRate() : 48000.0;
+        const auto ms = static_cast<std::uint64_t>(static_cast<double>(engine_.PositionFrames()) * 1000.0 / rate);
+        char clock[32];
+        std::snprintf(clock, sizeof(clock), "%02u:%02u.%u", static_cast<unsigned>(ms / 60000),
+                      static_cast<unsigned>((ms / 1000) % 60), static_cast<unsigned>((ms / 100) % 10));
+        const float cw = time_->Measure(clock);
+        time_->Draw(list_, {std::round(l.time.x + (l.time.w - cw) * 0.5f), CentredY(l.time, *time_)}, clock,
+                    recordingNow ? theme::kDanger : (playing ? theme::kText : theme::kTextDim));
+        shownClockTenths_ = ms / 100;
+    }
+    {
+        // Master meter (hidden on very narrow windows).
+        if (!l.meter.Empty()) {
+        const float labelW = smallBold_->Measure("MASTER");
+        smallBold_->Draw(list_, {l.meter.x - labelW - std::round(10 * s), CentredY(l.meter, *smallBold_)}, "MASTER",
+                         theme::kTextFaint);
+        p.FillRound(l.meter, 5 * s, theme::kWell);
+        const ui::Rect inner = l.meter.Inset(std::round(3 * s));
+        const float barH = std::floor((inner.h - line) * 0.5f);
+        DrawSegmentMeter(p, {inner.x, inner.y, inner.w, barH}, meterLeft_);
+        DrawSegmentMeter(p, {inner.x, inner.y + barH + line, inner.w, barH}, meterRight_);
+        }
+    }
 
-    list_.AddRect(l.meter, theme::kBackground, white);
-    const float barGap = line;
-    const float barH = std::floor((l.meter.h - barGap) * 0.5f);
-    auto drawBar = [&](float level, float y) {
-        const float db = level > 0.0f ? 20.0f * std::log10(level) : -60.0f;
-        const float fraction = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
-        const ui::Color c = db > -0.5f ? theme::kMeterClip : (db > -12.0f ? theme::kMeterHigh : theme::kMeterLow);
-        list_.AddRect({l.meter.x, y, std::round(l.meter.w * fraction), barH}, c, white);
-    };
-    drawBar(meterLeft_, l.meter.y);
-    drawBar(meterRight_, l.meter.y + barH + barGap);
-
-    const bool playing = engine_.IsPlaying();
-    const bool recordingNow = engine_.IsRecording();
-    const char* transport = recordingNow ? "RECORDING" : (playing ? "PLAYING" : "STOPPED");
-    const float transportW = bold_->Measure(transport);
-    const float dot = std::round(10 * s);
-    const float transportX = l.header.Right() - pad - transportW;
-    list_.AddRect({transportX - dot - std::round(8 * s), std::round(l.header.y + (l.header.h - dot) * 0.5f), dot, dot},
-                  recordingNow ? theme::kDanger : (playing ? theme::kGood : theme::kTextDim), white);
-    bold_->Draw(list_, {transportX, centredY(l.header, *bold_)}, transport,
-                recordingNow ? theme::kDanger : (playing ? theme::kGood : theme::kTextDim));
-
-    // Tracks.
+    // --- Tracks ------------------------------------------------------------------
     const auto& tracks = undo_.Document().tracks;
     float y = l.tracks.y;
     for (const model::Track& track : tracks) {
         const ui::Rect row{l.tracks.x, y, l.tracks.w, l.trackHeight};
         if (row.Bottom() > l.tracks.Bottom()) break;
-        const bool selected = controller_.SelectedTrack() == track.id;
-        list_.AddRect(row, theme::kPanelRaised, white);
-        list_.AddFrame(row, selected ? std::round(2 * s) : line, selected ? theme::kAccent : theme::kBorder, white);
-        // Columns: name | source (+ take) | gain | pan | M A I | input meter | plugin slot.
-        float x = row.x + pad;
-        bold_->Draw(list_, {x, centredY(row, *bold_)}, FitText(*bold_, track.name, std::round(80 * s)), theme::kText);
-        x += std::round(80 * s) + pad;
-        const bool isInput = track.source == model::TrackSource::Input;
-        std::string source = track.SourceLabel();
-        if (track.take) source += track.armed ? "  (take hidden while armed)" : "  + take";
-        const float sourceW = std::round(190 * s);
-        regular_->Draw(list_, {x, centredY(row, *regular_)}, FitText(*regular_, source, sourceW),
-                       isInput ? theme::kText : theme::kTextDim);
-        x += sourceW + pad;
-        char gain[32];
-        std::snprintf(gain, sizeof(gain), "%+.1f dB", static_cast<double>(track.gainDb));
-        regular_->Draw(list_, {x, centredY(row, *regular_)}, gain, theme::kText);
-        x += regular_->Measure("-60.0 dB") + pad;
-        const int panPercent = static_cast<int>(std::lround(std::fabs(track.pan) * 100.0f));
-        const std::string pan = panPercent == 0 ? "C" : (track.pan < 0 ? "L" : "R") + std::to_string(panPercent);
-        regular_->Draw(list_, {x, centredY(row, *regular_)}, pan, theme::kText);
-        x += regular_->Measure("R100") + pad;
-
-        // Toggle boxes: M(ute), A(rm), I(nput monitoring).
-        auto toggle = [&](const char* label, bool on, ui::Color onColor, bool enabled) {
-            const ui::Rect box{x, row.y + pad, std::round(26 * s), row.h - 2 * pad};
-            list_.AddRect(box, on ? onColor : theme::kPanel, white);
-            const float w = bold_->Measure(label);
-            bold_->Draw(list_, {std::round(box.x + (box.w - w) * 0.5f), centredY(box, *bold_)}, label,
-                        on ? theme::kBackground : (enabled ? theme::kTextDim : theme::kBorder));
-            x = box.Right() + std::round(4 * s);
-        };
-        toggle("M", track.muted, theme::kWarning, true);
-        toggle("A", track.armed, theme::kDanger, isInput);
-        toggle("I", track.monitoring, theme::kGood, isInput);
-        x += pad;
-
-        // Input meter: the track's input channel(s), while armed or monitoring.
-        const ui::Rect meter{x, row.y + pad, std::round(90 * s), row.h - 2 * pad};
-        list_.AddRect(meter, theme::kBackground, white);
-        if (isInput && (track.armed || track.monitoring)) {
-            const std::uint32_t first = track.stereo ? 0 : track.inputChannel;
-            const std::uint32_t count = track.stereo ? 2 : 1;
-            const float inBarH = std::floor((meter.h - line * static_cast<float>(count - 1)) / static_cast<float>(count));
-            for (std::uint32_t c = 0; c < count; ++c) {
-                const float level = inputMeters_[first + c];
-                const float db = level > 0.0f ? 20.0f * std::log10(level) : -60.0f;
-                const float fraction = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
-                const ui::Color color = db > -0.5f ? theme::kMeterClip : (db > -12.0f ? theme::kMeterHigh : theme::kMeterLow);
-                list_.AddRect({meter.x, meter.y + static_cast<float>(c) * (inBarH + line), std::round(meter.w * fraction), inBarH},
-                              color, white);
-            }
-        } else if (isInput) {
-            regular_->Draw(list_, {meter.x + std::round(4 * s), centredY(meter, *regular_)}, "A or I: level",
-                           theme::kBorder);
-        }
-        x = meter.Right() + pad;
-        const ui::Rect slot{x, row.y + pad, std::max(std::round(120 * s), row.Right() - pad - x), row.h - 2 * pad};
-        std::string slotText = track.plugin ? track.plugin->name : "No plugin (P)";
-        ui::Color slotColor = track.plugin ? theme::kText : theme::kTextDim;
-        ui::Color slotBack = theme::kPanel;
-#if RGSDAW_HAVE_PLUGINS
-        if (auto it = pluginSlots_.find(track.id); track.plugin && it != pluginSlots_.end()) {
-            using State = plugins::RemotePlugin::State;
-            switch (it->second.remote->GetState()) {
-            case State::Starting: slotText += "   loading..."; slotColor = theme::kTextDim; break;
-            case State::Running: slotText += "   (E window)"; break;
-            case State::Crashed:
-                slotText += "   " + it->second.remote->Message() + "   R to reload";
-                slotColor = theme::kText;
-                slotBack = {110, 30, 30, 255};
-                break;
-            case State::Failed:
-                slotText += "   failed: " + it->second.remote->Message();
-                slotColor = theme::kText;
-                slotBack = {110, 30, 30, 255};
-                break;
-            }
-        }
-#endif
-        list_.AddRect(slot, slotBack, white);
-        regular_->Draw(list_, {slot.x + pad, centredY(slot, *regular_)}, slotText, slotColor);
+        DrawTrackRow(p, track, row);
         y += l.trackHeight + l.trackGap;
     }
     if (tracks.empty()) {
-        const char* empty = "No tracks. Ctrl+T adds one.";
-        regular_->Draw(list_, {l.tracks.x, l.tracks.y}, empty, theme::kTextDim);
+        const float cy = std::round(l.tracks.y + l.tracks.h * 0.4f);
+        const char* msg = "No tracks yet";
+        const float mw = bold_->Measure(msg);
+        bold_->Draw(list_, {std::round(l.tracks.x + (l.tracks.w - mw) * 0.5f), cy}, msg, theme::kTextDim);
+        const float hintW = smallBold_->Measure("Ctrl T") + 12 * s + 8 * s + small_->Measure("adds one");
+        float hx = std::round(l.tracks.x + (l.tracks.w - hintW) * 0.5f);
+        const float hy = cy + bold_->LineHeight() + std::round(18 * s);
+        hx += DrawKeycap(p, hx, hy, "Ctrl T") + std::round(8 * s);
+        small_->Draw(list_, {hx, std::round(hy - small_->LineHeight() * 0.5f)}, "adds one", theme::kTextFaint);
     }
 
-    // Status bar: last undoable action, audio, GPU.
-    list_.AddRect(l.status, theme::kPanel, white);
-    list_.AddRect({0, l.status.y, l.status.w, line}, theme::kBorder, white);
-    std::string undoHint = undo_.CanUndo() ? "Ctrl+Z: " + undo_.UndoName() : "Nothing to undo";
-#if RGSDAW_HAVE_PLUGINS
-    if (const auto sel = controller_.SelectedTrack()) {
-        if (auto it = pluginSlots_.find(*sel); it != pluginSlots_.end() &&
-            it->second.remote->GetState() == plugins::RemotePlugin::State::Running &&
-            it->second.remote->Message() != it->second.remote->PluginName()) {
-            undoHint += "   |   " + it->second.remote->Message();
+    // --- Status bar ----------------------------------------------------------------
+    p.Fill(l.status, theme::kSurface);
+    p.Fill({0, l.status.y, l.status.w, line}, theme::kBorderSoft);
+    {
+        const float midY = l.status.y + l.status.h * 0.5f;
+        const float textY = CentredY(l.status, *small_);
+        // Right side: audio, input, GPU.
+        std::string input = "No input";
+        if (device_) {
+            const std::string selected = device_->SelectedInputDevice();
+            input = "In: " + (selected.empty() ? std::string("none") : selected) + " (" +
+                    std::to_string(device_->InputChannels()) + ")";
         }
-    }
+        const std::string sep = "   \xC2\xB7   "; // middle dot
+        const std::string right = input + sep + "GPU " + renderer_->DriverName();
+        float rx = l.status.Right() - pad - small_->Measure(right);
+        small_->Draw(list_, {rx, textY}, right, theme::kTextFaint);
+        rx -= small_->Measure(sep);
+        small_->Draw(list_, {rx, textY}, sep, theme::kTextFaint);
+        const float audioW = small_->Measure(audioStatus_);
+        rx -= audioW;
+        const float dotSize = std::round(6 * s);
+        small_->Draw(list_, {rx, textY}, audioStatus_, audioRunning_ ? theme::kTextDim : theme::kWarning);
+        p.DrawIcon(ui::Icon::Dot, {rx - dotSize - std::round(7 * s), std::round(midY - dotSize * 0.5f), dotSize, dotSize},
+                   audioRunning_ ? theme::kGood : theme::kWarning);
+        const float rightEdge = rx - dotSize - std::round(20 * s);
+
+        // Left side: commands, undo, notes.
+        float x = pad;
+        x += DrawKeycap(p, x, midY, "Ctrl K") + std::round(7 * s);
+        x += small_->Draw(list_, {x, textY}, "Commands", theme::kTextDim) + std::round(18 * s);
+        std::string undoText = undo_.CanUndo() ? undo_.UndoName() : "Nothing to undo";
+#if RGSDAW_HAVE_PLUGINS
+        if (const auto sel = controller_.SelectedTrack()) {
+            if (auto it = pluginSlots_.find(*sel); it != pluginSlots_.end() &&
+                it->second.remote->GetState() == plugins::RemotePlugin::State::Running &&
+                it->second.remote->Message() != it->second.remote->PluginName()) {
+                undoText += sep + it->second.remote->Message();
+            }
+        }
 #endif
-    if (!pluginNote_.empty()) undoHint += "   |   " + pluginNote_;
-    char status[384];
-    std::string input = "No input";
-    if (device_) {
-        const std::string selected = device_->SelectedInputDevice();
-        input = "In: " + (selected.empty() ? std::string("none") : selected) + " (" +
-                std::to_string(device_->InputChannels()) + ")";
+        if (!pluginNote_.empty()) undoText += sep + pluginNote_;
+        if (undo_.CanUndo()) x += DrawKeycap(p, x, midY, "Ctrl Z") + std::round(7 * s);
+        small_->Draw(list_, {x, textY}, FitText(*small_, undoText, rightEdge - x),
+                     undo_.CanUndo() ? theme::kTextDim : theme::kTextFaint);
     }
-    std::snprintf(status, sizeof(status), "Ctrl+K commands   |   %s   |   %s   |   %s   |   GPU: %s", undoHint.c_str(),
-                  audioStatus_.c_str(), input.c_str(), renderer_->DriverName().c_str());
-    regular_->Draw(list_, {pad, centredY(l.status, *regular_)}, status,
-                   audioRunning_ ? theme::kTextDim : theme::kWarning);
 
     if (picker_.IsOpen()) {
         DrawPicker(s, pad);
@@ -900,55 +1170,78 @@ void DawApp::DrawFrame() {
 }
 
 void DawApp::DrawPicker(float s, float pad) {
-    const ui::Point white = text_.Atlas().WhiteUv();
+    ui::Painter p(list_, sprites_, text_.Atlas().WhiteUv());
     const float w = static_cast<float>(pixelWidth_);
     const float h = static_cast<float>(pixelHeight_);
-    list_.AddRect({0, 0, w, h}, {0, 0, 0, 120}, white); // dim the app behind
+    const float line = std::max(1.0f, std::round(s));
+    p.Fill({0, 0, w, h}, theme::kScrim);
 
-    const float rowH = std::round(30 * s);
-    const float boxW = std::min(w - 2 * pad, std::round(560 * s));
+    const float rowH = std::round(34 * s);
+    const float inputH = std::round(42 * s);
+    const float footerH = std::round(34 * s);
+    const float boxW = std::min(w - 2 * pad, std::round(600 * s));
     const std::size_t rows = std::min<std::size_t>(picker_.VisibleCount(), kPickerRows);
-    const float boxH = rowH * static_cast<float>(rows + 1) + 3 * pad;
+    const float listH = rowH * static_cast<float>(std::max<std::size_t>(rows, 1));
+    const float boxH = std::round(8 * s) + inputH + std::round(8 * s) + listH + std::round(8 * s) + footerH;
     const ui::Rect box{std::round((w - boxW) * 0.5f), std::round(h * 0.12f), boxW, boxH};
-    list_.AddRect(box, theme::kPanelRaised, white);
-    list_.AddFrame(box, std::max(1.0f, std::round(s)), theme::kBorder, white);
+    const float radius = 12 * s;
+    p.Shadow(box, radius, std::round(18 * s), theme::kShadow);
+    p.FillRound(box, radius, theme::kCard);
+    p.StrokeRound(box, radius, line, theme::kBorder);
 
-    const ui::Rect input{box.x + pad, box.y + pad, box.w - 2 * pad, rowH};
-    list_.AddRect(input, theme::kBackground, white);
-    const float textY = std::round(input.y + (input.h - regular_->LineHeight()) * 0.5f);
+    // Search field.
+    const ui::Rect input{box.x + std::round(8 * s), box.y + std::round(8 * s), box.w - std::round(16 * s), inputH};
+    p.FillRound(input, 8 * s, theme::kWell);
+    p.StrokeRound(input, 8 * s, line, theme::kAccentSoft);
+    const float textY = CentredY(input, *regular_);
     const std::string& query = picker_.Query();
-    const float typed = query.empty()
-        ? regular_->Draw(list_, {input.x + pad, textY}, picker_.Prompt() + "...", theme::kTextDim) * 0.0f
-        : regular_->Draw(list_, {input.x + pad, textY}, query, theme::kText);
-    list_.AddRect({input.x + pad + typed + 1, input.y + std::round(6 * s), std::max(1.0f, std::round(s)),
-                   input.h - std::round(12 * s)},
-                  theme::kAccent, white); // caret
+    const float textX = input.x + std::round(14 * s);
+    const float typed = query.empty() ? 0.0f : regular_->Draw(list_, {textX, textY}, query, theme::kText);
+    if (query.empty()) regular_->Draw(list_, {textX, textY}, picker_.Prompt() + "...", theme::kTextFaint);
+    p.Fill({textX + typed + 1, input.y + std::round(11 * s), std::max(1.0f, std::round(1.5f * s)), input.h - std::round(22 * s)},
+           theme::kAccent); // caret
 
-    // Scroll so the selected row is always visible.
+    // Rows; scroll so the selected one is visible.
     const auto selected = static_cast<std::size_t>(picker_.Selected());
     const std::size_t first = selected >= rows ? selected - rows + 1 : 0;
-    float y = input.Bottom() + pad;
+    float y = input.Bottom() + std::round(8 * s);
     for (std::size_t i = first; i < first + rows; ++i) {
         const PickerItem& item = picker_.Visible(i);
-        const ui::Rect row{box.x + pad, y, box.w - 2 * pad, rowH};
-        if (static_cast<int>(i) == picker_.Selected()) {
-            list_.AddRect(row, theme::kSelection, white);
-        }
-        const float rowTextY = std::round(row.y + (row.h - regular_->LineHeight()) * 0.5f);
-        // The hint gets up to 40% of the row; the title gets the rest.
-        const std::string hint = item.hint.empty() ? std::string() : FitText(*regular_, item.hint, row.w * 0.4f);
-        const float hintW = hint.empty() ? 0.0f : regular_->Measure(hint);
+        const ui::Rect row{box.x + std::round(8 * s), y, box.w - std::round(16 * s), rowH};
+        const bool isSel = static_cast<int>(i) == picker_.Selected();
+        if (isSel) p.FillRound(row, 7 * s, theme::kSelection);
+        const float rowTextY = CentredY(row, *regular_);
+        const std::string hint = item.hint.empty() ? std::string() : FitText(*small_, item.hint, row.w * 0.42f);
+        const float hintW = hint.empty() ? 0.0f : small_->Measure(hint);
         const float titleRoom = row.w - 2 * pad - (hint.empty() ? 0.0f : hintW + 2 * pad);
-        regular_->Draw(list_, {row.x + pad, rowTextY}, FitText(*regular_, item.title, titleRoom), theme::kText);
+        regular_->Draw(list_, {row.x + pad, rowTextY}, FitText(*regular_, item.title, titleRoom),
+                       item.choose || isSel ? theme::kText : theme::kTextDim);
         if (!hint.empty()) {
-            regular_->Draw(list_, {row.Right() - pad - hintW, rowTextY}, hint, theme::kTextDim);
+            small_->Draw(list_, {row.Right() - pad - hintW, CentredY(row, *small_)}, hint,
+                         isSel ? theme::kTextDim : theme::kTextFaint);
         }
         y += rowH;
     }
     if (rows == 0) {
-        const char* hint = picker_.IsTextPrompt() ? "Enter to confirm, Esc to cancel" : "No matches";
-        regular_->Draw(list_, {box.x + 2 * pad, y + std::round(6 * s)}, hint, theme::kTextDim);
+        const char* hint = picker_.IsTextPrompt() ? "Type a name" : "No matches";
+        regular_->Draw(list_, {box.x + pad + std::round(8 * s), CentredY({box.x, y, box.w, rowH}, *regular_)}, hint,
+                       theme::kTextFaint);
+        y += rowH;
     }
+
+    // Footer: key hints.
+    y += std::round(8 * s);
+    p.Fill({box.x, y, box.w, line}, theme::kBorderSoft);
+    const float midY = y + footerH * 0.5f;
+    float x = box.x + pad + std::round(4 * s);
+    const float textY2 = std::round(midY - small_->LineHeight() * 0.5f);
+    auto hintPair = [&](const char* key, const char* label) {
+        x += DrawKeycap(p, x, midY, key) + std::round(6 * s);
+        x += small_->Draw(list_, {x, textY2}, label, theme::kTextFaint) + std::round(16 * s);
+    };
+    if (!picker_.IsTextPrompt()) hintPair("Up/Down", "move");
+    hintPair("Enter", picker_.IsTextPrompt() ? "confirm" : "choose");
+    hintPair("Esc", "close");
 }
 
 // --- Loop --------------------------------------------------------------------
