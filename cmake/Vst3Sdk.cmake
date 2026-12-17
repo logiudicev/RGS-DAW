@@ -92,8 +92,9 @@ add_library(rgsdaw_vst3_plugin_sdk STATIC
     ${VST3}/public.sdk/source/vst/vstparameters.cpp
     ${VST3}/public.sdk/source/vst/vstsinglecomponenteffect.cpp
     ${VST3}/public.sdk/source/common/pluginview.cpp
-    ${VST3}/base/source/timer.cpp
-    ${VST3}/public.sdk/source/vst/vsteditcontroller.cpp)
+    ${VST3}/base/source/timer.cpp)
+# (vsteditcontroller.cpp is not listed: vstsinglecomponenteffect.cpp includes
+# it, and a second copy is a duplicate-symbol error with MSVC.)
 add_library(rgsdaw::vst3_plugin_sdk ALIAS rgsdaw_vst3_plugin_sdk)
 rgsdaw_vst3_target(rgsdaw_vst3_plugin_sdk)
 # The module entry points (ModuleEntry/ModuleExit on Linux, InitDll/ExitDll
