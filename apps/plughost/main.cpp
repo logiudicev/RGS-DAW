@@ -16,6 +16,7 @@
 #include "PluginInstance.h"
 #include "Platform.h"
 
+#include "rgsdaw/plugins/Ipc.h"
 #include "rgsdaw/plugins/Protocol.h"
 #include "rgsdaw/plugins/SharedAudio.h"
 
@@ -28,11 +29,12 @@
 #include <thread>
 #include <vector>
 
+#if !RGSDAW_PLUGHOST_WIN32
 #include <poll.h>
-#include <sys/mman.h>
-#include <sys/socket.h>
+#endif
 
 using namespace rgsdaw::plugins;
+namespace ipc = rgsdaw::plugins::ipc;
 
 namespace {
 
@@ -55,7 +57,8 @@ int Scan(const std::string& path) {
 
 class Host {
 public:
-    Host(SharedAudio* shared, int controlFd) : shared_(shared), control_(controlFd), reader_(controlFd) {}
+    Host(SharedAudio* shared, ipc::Stream control, std::unique_ptr<ipc::Signal> request, std::unique_ptr<ipc::Signal> done)
+        : shared_(shared), control_(std::move(control)), reader_(control_), request_(std::move(request)), done_(std::move(done)) {}
 
     int Run() {
         std::string line;
@@ -91,7 +94,17 @@ public:
         Reply({"ok", plugin_->Name(), std::to_string(latency_), std::to_string(tail_)});
 
         audioThread_.Start([this] { AudioLoop(); });
-        loop_.AddFd(control_, POLLIN, [this](short revents) { OnControl(revents); });
+#if RGSDAW_PLUGHOST_WIN32
+        // Windows pipes can't be waited on with the window messages: a thread
+        // reads the commands and hands them to the main loop.
+        controlThread_ = std::thread([this] {
+            std::string command;
+            while (reader_.ReadLine(command, -1)) loop_.Post([this, command] { HandleCommand(command); });
+            loop_.Post([this] { loop_.Quit(); }); // the DAW went away
+        });
+#else
+        loop_.AddFd(static_cast<int>(control_.ReadHandle()), POLLIN, [this](short revents) { OnControl(revents); });
+#endif
         // Settings changes are noticed on any thread; tell the DAW from here.
         loop_.AddTimer(100, [this] {
             if (plugin_->TakeChanged()) Reply({"changed"});
@@ -117,7 +130,7 @@ private:
             const std::uint32_t requested = shared_->requestSeq.load(std::memory_order_acquire);
             if (shared_->stop.load(std::memory_order_acquire) != 0) break;
             if (requested == handled) {
-                FutexWait(shared_->requestSeq, handled, 100);
+                request_->Wait(shared_->requestSeq, handled, 100);
                 continue;
             }
             if (!started) started = plugin_->StartProcessing();
@@ -137,20 +150,15 @@ private:
             out.frames = frames;
             ++handled;
             shared_->doneSeq.store(handled, std::memory_order_release);
-            FutexWake(shared_->doneSeq); // an offline render (export) may be waiting for it
+            done_->Wake(shared_->doneSeq); // an offline render (export) may be waiting for it
         }
         if (started) plugin_->StopProcessing();
     }
 
-    void OnControl(short revents) {
+    void OnControl(short) {
         std::string line;
         while (reader_.TryReadLine(line)) HandleCommand(line);
-        if (revents & (POLLHUP | POLLERR)) {
-            loop_.Quit(); // DAW went away
-            return;
-        }
-        char probe;
-        if (recv(control_, &probe, 1, MSG_PEEK | MSG_DONTWAIT) == 0) loop_.Quit();
+        if (reader_.Eof()) loop_.Quit(); // the DAW went away
     }
 
     void HandleCommand(const std::string& line) {
@@ -192,16 +200,21 @@ private:
         }
         shared_->stop.store(1, std::memory_order_release);
         shared_->requestSeq.fetch_add(1, std::memory_order_release);
-        FutexWake(shared_->requestSeq);
+        request_->Wake(shared_->requestSeq);
         audioThread_.Join();
         plugin_.reset();
+        control_.CloseWrite();
+        if (controlThread_.joinable()) controlThread_.join(); // ends with the DAW's side of the pipe
     }
 
     void Reply(const std::vector<std::string>& fields) { WriteLine(control_, JoinFields(fields)); }
 
     SharedAudio* shared_;
-    int control_;
+    ipc::Stream control_;
     LineReader reader_;
+    std::unique_ptr<ipc::Signal> request_;
+    std::unique_ptr<ipc::Signal> done_;
+    std::thread controlThread_; // Windows: reads the control pipe
     plughost::HostLoop loop_;
     std::unique_ptr<plughost::PluginInstance> plugin_;
     std::uint32_t latency_ = 0; // last reported to the DAW
@@ -209,18 +222,22 @@ private:
     plughost::PluginThread audioThread_; // calls the plugin: a Wine thread in the Windows bridge
 };
 
-int HostMode(int shmFd, int controlFd) {
-    void* mapping = mmap(nullptr, sizeof(SharedAudio), PROT_READ | PROT_WRITE, MAP_SHARED, shmFd, 0);
-    if (mapping == MAP_FAILED) {
-        WriteLine(controlFd, JoinFields({"error", "plugin host cannot map shared memory"}));
+// --host <memory> <control in> <control out> <request signal> <done signal>
+int HostMode(char** args) {
+    auto handle = [](const char* text) { return std::strcmp(text, "-") == 0 ? ipc::kNone : ipc::ParseHandle(text); };
+    ipc::Stream control(handle(args[1]), handle(args[2]));
+    std::string error;
+    auto memory = ipc::SharedMemory::Open(handle(args[0]), sizeof(SharedAudio), error);
+    if (!memory) {
+        WriteLine(control, JoinFields({"error", "plugin host cannot map shared memory: " + error}));
         return 1;
     }
-    auto* shared = static_cast<SharedAudio*>(mapping);
+    auto* shared = static_cast<SharedAudio*>(memory->Data());
     if (shared->magic != kSharedAudioMagic || shared->version != kSharedAudioVersion) {
-        WriteLine(controlFd, JoinFields({"error", "plugin host version mismatch"}));
+        WriteLine(control, JoinFields({"error", "plugin host version mismatch"}));
         return 1;
     }
-    Host host(shared, controlFd);
+    Host host(shared, std::move(control), ipc::Signal::Open(handle(args[3])), ipc::Signal::Open(handle(args[4])));
     return host.Run();
 }
 
@@ -229,7 +246,7 @@ int HostMode(int shmFd, int controlFd) {
 int main(int argc, char** argv) {
     plughost::InstallCrashHandling();
     if (argc == 3 && std::strcmp(argv[1], "--scan") == 0) return Scan(argv[2]);
-    if (argc == 4 && std::strcmp(argv[1], "--host") == 0) return HostMode(std::atoi(argv[2]), std::atoi(argv[3]));
-    std::fprintf(stderr, "usage: plughost --scan <file.clap | bundle.vst3> | --host <shm fd> <socket fd>\n");
+    if (argc == 7 && std::strcmp(argv[1], "--host") == 0) return HostMode(argv + 2);
+    std::fprintf(stderr, "usage: plughost --scan <file.clap | bundle.vst3> | --host <memory> <in> <out> <request> <done>\n");
     return 2;
 }

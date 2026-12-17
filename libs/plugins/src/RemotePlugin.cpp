@@ -7,16 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
-
-#include <csignal>
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/mman.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-extern char** environ;
+#include <thread>
 
 namespace rgsdaw::plugins {
 
@@ -38,69 +29,59 @@ std::shared_ptr<RemotePlugin> RemotePlugin::Launch(const LaunchInfo& info, std::
     plugin->fifoR_.assign(kFifoFrames, 0.0f);
     plugin->SetBlockFrames(info.blockFrames > 0 ? info.blockFrames : info.maxFrames);
 
-    // Shared audio block.
-    const int memFd = memfd_create("rgsdaw-plugin-audio", MFD_CLOEXEC);
-    if (memFd < 0 || ftruncate(memFd, sizeof(SharedAudio)) != 0) {
-        error = std::string("cannot create shared memory: ") + std::strerror(errno);
-        if (memFd >= 0) close(memFd);
-        return nullptr;
-    }
-    void* mapping = mmap(nullptr, sizeof(SharedAudio), PROT_READ | PROT_WRITE, MAP_SHARED, memFd, 0);
-    if (mapping == MAP_FAILED) {
-        error = std::string("cannot map shared memory: ") + std::strerror(errno);
-        close(memFd);
-        return nullptr;
-    }
-    plugin->shared_ = new (mapping) SharedAudio();
+    // Shared audio block, the two wake-up signals and the control connection.
+    plugin->memory_ = ipc::SharedMemory::Create(sizeof(SharedAudio), error);
+    if (!plugin->memory_) return nullptr;
+    plugin->shared_ = new (plugin->memory_->Data()) SharedAudio();
+    plugin->request_ = ipc::Signal::Create(error);
+    plugin->done_ = ipc::Signal::Create(error);
+    if (!plugin->request_ || !plugin->done_) return nullptr;
+    ipc::Connection conn;
+    if (!ipc::MakeConnection(conn, error)) return nullptr;
 
-    // Control socket.
-    int sockets[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
-        error = std::string("cannot create control socket: ") + std::strerror(errno);
-        close(memFd);
-        return nullptr;
-    }
-
-    // Child gets the memory as fd 3 and its socket end as fd 4. A Windows
-    // plugin's host is started through Wine, which keeps those descriptors.
-    HostCommand cmd = HostCommandFor(info.hosts, info.pluginPath, {"--host", "3", "4"});
+    // The host gets them as inherited handles, named on its command line:
+    //   --host <memory> <control in> <control out> <request signal> <done signal>
+    // ("-" where there is nothing to pass). A Windows plugin's host on Linux is
+    // started through Wine, which keeps the descriptors.
+    ipc::Spawn spawn;
+    auto pass = [&](ipc::Native h) -> std::string {
+        if (h == ipc::kNone) return "-";
+        for (std::size_t k = 0; k < spawn.inherit.size(); ++k) {
+            if (spawn.inherit[k] == h) return ipc::HandleText(ipc::ChildHandle(spawn, k));
+        }
+        spawn.inherit.push_back(h);
+        return ipc::HandleText(ipc::ChildHandle(spawn, spawn.inherit.size() - 1));
+    };
+    const std::vector<std::string> hostArgs{"--host", pass(plugin->memory_->Handle()), pass(conn.childRead), pass(conn.childWrite),
+                                            pass(plugin->request_->ChildHandle()), pass(plugin->done_->ChildHandle())};
+    HostCommand cmd = HostCommandFor(info.hosts, info.pluginPath, hostArgs);
+    auto closeChildEnds = [&] {
+        ipc::CloseHandle(conn.childRead);
+        if (conn.childWrite != conn.childRead) ipc::CloseHandle(conn.childWrite);
+    };
     if (!cmd.error.empty()) {
         error = cmd.error;
-        close(memFd);
-        close(sockets[0]);
-        close(sockets[1]);
+        closeChildEnds();
         return nullptr;
     }
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, memFd, 3);
-    posix_spawn_file_actions_adddup2(&actions, sockets[1], 4);
-    std::vector<char*> argv;
-    for (std::string& a : cmd.argv) argv.push_back(a.data());
-    argv.push_back(nullptr);
-    std::vector<std::string> env = MergeEnvironment(cmd.env);
-    std::vector<char*> envp;
-    for (std::string& e : env) envp.push_back(e.data());
-    envp.push_back(nullptr);
-    const std::string exe = cmd.argv[0];
-    pid_t pid = -1;
-    const int spawned = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv.data(), envp.data());
-    posix_spawn_file_actions_destroy(&actions);
-    close(memFd);
-    close(sockets[1]);
-    if (spawned != 0) {
-        error = "cannot start plugin host " + exe + ": " + std::strerror(spawned);
-        close(sockets[0]);
+    spawn.argv = cmd.argv;
+    spawn.env = cmd.env;
+    std::string why;
+    const bool started = plugin->process_.Start(spawn, why);
+    closeChildEnds();
+    plugin->request_->ChildStarted();
+    plugin->done_->ChildStarted();
+    if (!started) {
+        error = "cannot start plugin host: " + why;
         return nullptr;
     }
-    plugin->pid_ = pid;
-    plugin->controlFd_ = sockets[0];
+    plugin->control_ = std::move(conn.ours);
 
     char rate[32];
     std::snprintf(rate, sizeof(rate), "%.0f", info.sampleRate);
     std::vector<std::string> load{"load", info.pluginPath, info.pluginId, rate, std::to_string(info.maxFrames)};
     if (!info.state.empty()) load.push_back(EncodeBase64(info.state));
-    WriteLine(plugin->controlFd_, JoinFields(load));
+    WriteLine(plugin->control_, JoinFields(load));
     plugin->watcher_ = std::thread([raw = plugin.get()] { raw->Watch(); });
     return plugin;
 }
@@ -110,29 +91,18 @@ RemotePlugin::~RemotePlugin() {
     if (shared_ != nullptr) {
         shared_->stop.store(1, std::memory_order_release);
         shared_->requestSeq.fetch_add(1, std::memory_order_release);
-        FutexWake(shared_->requestSeq);
+        request_->Wake(shared_->requestSeq);
     }
-    if (controlFd_ >= 0) {
-        shutdown(controlFd_, SHUT_RDWR); // host sees end of stream and exits
-    }
+    control_.CloseWrite(); // the host sees the end of the stream and exits
     // Give the host a moment to exit cleanly, then kill it.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kShutdownWaitMs);
-    while (!watcherDone_.load() && std::chrono::steady_clock::now() < deadline) {
+    while (watcher_.joinable() && !watcherDone_.load() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    if (!watcherDone_.load() && pid_ > 0) {
-        kill(pid_, SIGKILL);
-    }
-    if (watcher_.joinable()) {
-        watcher_.join();
-    }
-    if (controlFd_ >= 0) {
-        close(controlFd_);
-    }
-    if (shared_ != nullptr) {
-        shared_->~SharedAudio();
-        munmap(shared_, sizeof(SharedAudio));
-    }
+    if (!watcherDone_.load()) process_.Kill();
+    if (watcher_.joinable()) watcher_.join();
+    control_.Close();
+    if (shared_ != nullptr) shared_->~SharedAudio();
 }
 
 void RemotePlugin::SetState(State state, std::string message) {
@@ -158,7 +128,7 @@ std::string RemotePlugin::PluginName() const {
 
 void RemotePlugin::ShowEditor() {
     if (GetState() == State::Running) {
-        WriteLine(controlFd_, "editor");
+        WriteLine(control_, "editor");
     }
 }
 
@@ -188,7 +158,7 @@ bool RemotePlugin::StateRequest(const std::string& line, std::vector<std::string
     std::unique_lock lock(stateMutex_);
     stateReplied_ = false;
     lock.unlock();
-    if (!WriteLine(controlFd_, line)) {
+    if (!WriteLine(control_, line)) {
         error = "cannot reach the plugin host";
         return false;
     }
@@ -232,7 +202,7 @@ bool RemotePlugin::LoadState(const std::string& bytes, std::string& error, int t
 // Background thread: finishes loading, relays host messages, and notices
 // when the host process exits.
 void RemotePlugin::Watch() {
-    LineReader reader(controlFd_);
+    LineReader reader(control_);
     std::string line;
     if (reader.ReadLine(line, kLoadTimeoutMs)) {
         const auto fields = SplitFields(line);
@@ -249,7 +219,7 @@ void RemotePlugin::Watch() {
         }
     } else if (!destroying_.load()) {
         SetState(State::Failed, "plugin host did not answer in time");
-        kill(pid_, SIGKILL);
+        process_.Kill();
     }
 
     while (reader.ReadLine(line, -1)) {
@@ -288,21 +258,10 @@ void RemotePlugin::Watch() {
         stateReplied_ = true;
     }
     stateCv_.notify_all();
-    int status = 0;
-    waitpid(pid_, &status, 0);
+    process_.Wait(-1);
     if (!destroying_.load()) {
         const State was = GetState();
-        std::string reason;
-        if (WIFSIGNALED(status)) {
-            const int sig = WTERMSIG(status);
-            const char* name = sigabbrev_np(sig);
-            reason = std::string("crashed (signal ") + std::to_string(sig) + (name ? std::string(" SIG") + name : "") + ")";
-        } else {
-            reason = "plugin host exited (status " + std::to_string(WEXITSTATUS(status)) + ")";
-        }
-        if (was != State::Failed) {
-            SetState(State::Crashed, reason);
-        }
+        if (was != State::Failed) SetState(State::Crashed, process_.HowItEnded());
     }
     watcherDone_.store(true);
 }
@@ -328,7 +287,7 @@ bool RemotePlugin::WaitForHost(int timeoutMs) noexcept {
     for (std::uint32_t d = s.doneSeq.load(std::memory_order_acquire); d != sent_;
          d = s.doneSeq.load(std::memory_order_acquire)) {
         if (GetState() != State::Running || std::chrono::steady_clock::now() >= until) return false;
-        FutexWait(s.doneSeq, d, 5);
+        done_->Wait(s.doneSeq, d, 5);
     }
     return true;
 }
@@ -425,7 +384,7 @@ void RemotePlugin::Exchange(const audio::NoteEvent* events, std::uint32_t count,
 
     if (send) {
         s.requestSeq.store(n + 1, std::memory_order_release);
-        FutexWake(s.requestSeq);
+        request_->Wake(s.requestSeq);
         sent_ = n + 1;
     }
 }

@@ -10,6 +10,7 @@
 // launching a new RemotePlugin.
 
 #include "rgsdaw/audio/RenderGraph.h"
+#include "rgsdaw/plugins/Ipc.h"
 #include "rgsdaw/plugins/PluginHosts.h"
 #include "rgsdaw/plugins/SharedAudio.h"
 
@@ -53,7 +54,7 @@ public:
     State GetState() const noexcept { return state_.load(std::memory_order_acquire); }
     std::string Message() const;   // plugin name when running, reason when not
     std::string PluginName() const;
-    int ProcessId() const noexcept { return pid_; }
+    long ProcessId() const noexcept { return process_.Id(); }
     std::uint64_t LateBlocks() const noexcept { return lateBlocks_.load(std::memory_order_relaxed); }
     // True when the host has finished every block sent so far. Call only from
     // the thread that calls Process (tests use it to step block by block).
@@ -115,9 +116,12 @@ private:
 
     LaunchInfo info_;
     std::function<void()> onChange_;
-    int pid_ = -1;
-    int controlFd_ = -1;
-    SharedAudio* shared_ = nullptr;
+    ipc::Process process_;
+    ipc::Stream control_;
+    std::unique_ptr<ipc::SharedMemory> memory_;
+    std::unique_ptr<ipc::Signal> request_; // DAW -> host: a block to process
+    std::unique_ptr<ipc::Signal> done_;    // host -> DAW: a block is done
+    SharedAudio* shared_ = nullptr;        // in memory_
     std::thread watcher_;
     std::atomic<bool> watcherDone_{false};
     std::atomic<bool> destroying_{false};

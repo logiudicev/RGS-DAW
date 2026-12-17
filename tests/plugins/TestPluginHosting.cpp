@@ -220,18 +220,24 @@ TEST_CASE("base64 round-trips any bytes and rejects bad text") {
 }
 
 TEST_CASE("a line megabytes long is read whole") {
-    int fds[2];
-    REQUIRE(pipe(fds) == 0);
+    ipc::Connection conn;
+    std::string error;
+    REQUIRE_MESSAGE(ipc::MakeConnection(conn, error), error);
+    ipc::Stream far(conn.childRead, conn.childWrite == conn.childRead ? conn.childRead : conn.childWrite);
     const std::string big(3 * 1024 * 1024, 'x');
-    std::thread writer([&] { WriteLine(fds[1], big + "\tend"); close(fds[1]); });
-    LineReader reader(fds[0]);
+    std::thread writer([&] {
+        WriteLine(far, big + "\tend");
+        far.CloseWrite();
+    });
+    LineReader reader(conn.ours);
     std::string line;
     const auto start = std::chrono::steady_clock::now();
     REQUIRE(reader.ReadLine(line, 5000));
     CHECK(std::chrono::steady_clock::now() - start < 2s);
     writer.join();
-    close(fds[0]);
     CHECK(line.size() == big.size() + 4);
+    CHECK(!reader.ReadLine(line, 1000)); // then the end of the stream
+    CHECK(reader.Eof());
 }
 
 } // TEST_SUITE
@@ -274,7 +280,7 @@ TEST_CASE("audio goes through the plugin process with exactly one block of laten
 TEST_CASE("a crashing plugin takes down only its own process; the slot goes silent") {
     std::atomic<int> changes{0};
     auto plugin = LaunchRunning(kCrashId, changes);
-    const int pid = plugin->ProcessId();
+    const auto pid = static_cast<pid_t>(plugin->ProcessId());
 
     constexpr std::size_t kFrames = 128;
     std::vector<float> l(kFrames), r(kFrames);
@@ -313,7 +319,7 @@ TEST_CASE("an unknown plugin id fails with a clear message") {
 TEST_CASE("destroying a running plugin ends its host process") {
     std::atomic<int> changes{0};
     auto plugin = LaunchRunning(kGainId, changes);
-    const int pid = plugin->ProcessId();
+    const auto pid = static_cast<pid_t>(plugin->ProcessId());
     CHECK(kill(pid, 0) == 0);
     plugin.reset();
     CHECK(kill(pid, 0) != 0);
@@ -359,7 +365,7 @@ TEST_CASE("VST3: audio goes through with exactly one block of latency") {
 TEST_CASE("VST3: a crashing plugin takes down only its own process") {
     std::atomic<int> changes{0};
     auto plugin = LaunchRunning(kVst3CrashId, changes, kVst3Bundle, 128);
-    const int pid = plugin->ProcessId();
+    const auto pid = static_cast<pid_t>(plugin->ProcessId());
     constexpr std::size_t kFrames = 128;
     std::vector<float> l(kFrames), r(kFrames);
     int blocks = 0;

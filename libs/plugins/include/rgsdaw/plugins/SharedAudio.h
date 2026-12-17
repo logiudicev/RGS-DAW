@@ -1,9 +1,10 @@
 #pragma once
-// Audio exchange between the DAW and a plugin host process (Linux).
+// Audio exchange between the DAW and a plugin host process.
 //
-// One SharedAudio block lives in shared memory (memfd) mapped by both sides.
-// Requests are numbered. For request n the DAW writes the dry input to
-// in[n % 2], publishes requestSeq = n + 1 and wakes the host with a futex.
+// One SharedAudio block lives in shared memory (ipc::SharedMemory) mapped by
+// both sides. Requests are numbered. For request n the DAW writes the dry
+// input to in[n % 2], publishes requestSeq = n + 1 and wakes the host
+// (ipc::Signal).
 // The host processes in[n % 2] into out[n % 2] and publishes doneSeq = n + 1.
 // On its next block the DAW reads out[n % 2]. So the plugin adds exactly one
 // block of latency, and the DAW's audio thread never waits for the host: a
@@ -45,13 +46,6 @@ struct SharedAudio {
     AudioSlot out[2];
 };
 
-static_assert(std::atomic<std::uint32_t>::is_always_lock_free, "futexes need lock-free 32-bit atomics");
-
-// Futex helpers on a 32-bit atomic in shared memory (non-private futexes, so
-// they work across processes).
-// Wake never blocks and is safe on the audio thread.
-void FutexWake(std::atomic<std::uint32_t>& word) noexcept RGSDAW_NONBLOCKING;
-// Sleeps while word == expected, up to timeoutMs. Not for the audio thread.
-void FutexWait(std::atomic<std::uint32_t>& word, std::uint32_t expected, int timeoutMs) noexcept;
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free, "shared counters need lock-free 32-bit atomics");
 
 } // namespace rgsdaw::plugins

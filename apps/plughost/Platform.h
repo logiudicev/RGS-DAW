@@ -8,6 +8,13 @@
 // Everything else in plughost - the control protocol, shared memory, the
 // main loop - is the same POSIX code in both, which a Winelib program can use.
 
+// Native Windows (not the Winelib bridge, which is POSIX underneath).
+#if defined(_WIN32) && !defined(__WINE__)
+#define RGSDAW_PLUGHOST_WIN32 1
+#else
+#define RGSDAW_PLUGHOST_WIN32 0
+#endif
+
 #include <cstdint>
 #include <functional>
 #include <memory>

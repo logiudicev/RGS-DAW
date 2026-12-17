@@ -1,7 +1,7 @@
 #pragma once
 // Control messages between the DAW and a plugin host process: one message per
-// line, fields separated by tabs, over a Unix socket. Never used on the audio
-// thread. Messages:
+// line, fields separated by tabs, over an ipc::Stream (a socket on Linux and
+// macOS, pipes on Windows). Never used on the audio thread. Messages:
 //
 //   DAW -> host   load <path> <plugin id> <sample rate> <max frames> [<state>]
 //                     (state: base64, restored before "ok" so the first
@@ -22,6 +22,8 @@
 //                 plugin <id> <name> <vendor> <version> <features, comma separated>
 //                 done
 
+#include "rgsdaw/plugins/Ipc.h"
+
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,28 +33,27 @@ namespace rgsdaw::plugins {
 std::vector<std::string> SplitFields(std::string_view line);
 std::string JoinFields(const std::vector<std::string>& fields); // tabs and newlines in fields become spaces
 
-// Buffered line reader over a file descriptor.
+// Buffered line reader over a stream (which it doesn't own).
 class LineReader {
 public:
-    explicit LineReader(int fd) : fd_(fd) {}
+    explicit LineReader(ipc::Stream& stream) : stream_(stream) {}
     // Waits up to timeoutMs (-1 forever) for a full line. Returns false on
     // timeout, error or end of stream.
     bool ReadLine(std::string& line, int timeoutMs);
     // Returns a full line if one is already buffered or readable right now.
     bool TryReadLine(std::string& line);
-    int Fd() const noexcept { return fd_; }
     // True once the other end closed the stream (as opposed to a timeout).
     bool Eof() const noexcept { return eof_; }
 
 private:
     bool TakeBufferedLine(std::string& line);
-    int fd_;
+    ipc::Stream& stream_;
     std::string buffer_;
     std::size_t scanned_ = 0; // bytes of buffer_ already searched for '\n'
     bool eof_ = false;
 };
 
-bool WriteLine(int fd, const std::string& line);
+bool WriteLine(ipc::Stream& stream, const std::string& line);
 
 // Plugin state travels as base64 so it fits in one line. Decode returns false
 // on characters outside the alphabet or a bad length.

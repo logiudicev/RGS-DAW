@@ -2,6 +2,7 @@
 # audio exchange, control protocol, RemotePlugin, scanner. Linux only in
 # milestone 1 (memfd, futexes, posix_spawn).
 add_library(rgsdaw_plugins STATIC
+    src/Ipc_posix.cpp
     src/PluginHosts.cpp
     src/Protocol.cpp
     src/RemotePlugin.cpp

@@ -310,7 +310,7 @@ TEST_CASE("Windows instruments play note events at their frames (CLAP, MIDI-only
 TEST_CASE("a crashing Windows plugin is reported like a Linux one, with no Wine crash dialog") {
     REQUIRE(PrefixReady());
     auto plugin = LaunchRunning(kWinClap, "com.squashedbuggames.test.crash", 128);
-    const int pid = plugin->ProcessId();
+    const auto pid = static_cast<pid_t>(plugin->ProcessId());
     std::vector<float> l(128), r(128);
     int blocks = 0;
     while (plugin->GetState() == RemotePlugin::State::Running && blocks < 2000) {

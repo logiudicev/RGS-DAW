@@ -13,14 +13,6 @@
 #include <map>
 #include <sstream>
 
-#include <csignal>
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-extern char** environ;
-
 namespace rgsdaw::plugins {
 
 namespace fs = std::filesystem;
@@ -183,33 +175,26 @@ void ScanOne(const PluginHosts& hosts, const fs::path& file, int timeoutMs, Cach
         entry.failure = cmd.error;
         return;
     }
-    int pipeFds[2];
-    if (pipe2(pipeFds, O_CLOEXEC) != 0) {
-        entry.failure = "cannot create pipe";
+    ipc::Stream output;
+    ipc::Native childOut = ipc::kNone;
+    std::string why;
+    if (!ipc::MakePipeFromChild(output, childOut, why)) {
+        entry.failure = why;
         return;
     }
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
-    std::vector<char*> argv;
-    for (std::string& a : cmd.argv) argv.push_back(a.data());
-    argv.push_back(nullptr);
-    std::vector<std::string> env = MergeEnvironment(cmd.env);
-    std::vector<char*> envp;
-    for (std::string& e : env) envp.push_back(e.data());
-    envp.push_back(nullptr);
-    const std::string exe = cmd.argv[0];
-    pid_t pid = -1;
-    const int spawned = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv.data(), envp.data());
-    posix_spawn_file_actions_destroy(&actions);
-    close(pipeFds[1]);
-    if (spawned != 0) {
-        close(pipeFds[0]);
-        entry.failure = std::string("cannot start plugin host: ") + std::strerror(spawned);
+    ipc::Spawn spawn;
+    spawn.argv = cmd.argv;
+    spawn.env = cmd.env;
+    spawn.stdoutTo = childOut;
+    ipc::Process process;
+    const bool started = process.Start(spawn, why);
+    ipc::CloseHandle(childOut);
+    if (!started) {
+        entry.failure = "cannot start plugin host: " + why;
         return;
     }
 
-    LineReader reader(pipeFds[0]);
+    LineReader reader(output);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     bool finished = false;
     bool timedOut = false;
@@ -235,18 +220,18 @@ void ScanOne(const PluginHosts& hosts, const fs::path& file, int timeoutMs, Cach
             finished = true;
         }
     }
-    close(pipeFds[0]);
+    output.Close();
     if (!finished) {
-        kill(pid, SIGKILL); // never leave a stuck scan process behind
+        process.Kill(); // never leave a stuck scan process behind
     }
-    int status = 0;
-    waitpid(pid, &status, 0);
+    process.Wait(-1);
     if (timedOut) {
         entry.plugins.clear();
         entry.failure = "timed out after " + std::to_string(timeoutMs / 1000) + " s";
-    } else if (WIFSIGNALED(status)) {
+    } else if (process.Crashed()) {
         entry.plugins.clear();
-        entry.failure = "crashed while scanning (signal " + std::to_string(WTERMSIG(status)) + ")";
+        std::string how = process.HowItEnded(); // "crashed (...)"
+        entry.failure = "crashed while scanning" + how.substr(how.find(' '));
     } else if (!finished && entry.failure.empty()) {
         entry.failure = "scan ended unexpectedly";
     }

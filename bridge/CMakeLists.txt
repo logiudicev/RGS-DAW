@@ -81,6 +81,7 @@ if(RGSDAW_BRIDGE_PART STREQUAL "host")
         ${PH}/Platform_wine.cpp
         ${PH}/Vst3Module_wine.cpp
         ${RGSDAW_ROOT}/libs/plugins/src/Protocol.cpp
+        ${RGSDAW_ROOT}/libs/plugins/src/Ipc_posix.cpp
         ${VST3_HOST_COMMON_SOURCES}
         ${VST3}/public.sdk/source/vst/hosting/connectionproxy.cpp
         ${VST3}/public.sdk/source/vst/hosting/eventlist.cpp
