@@ -132,7 +132,7 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
             continue;
         }
         p.Fill({x, ruler.y + ruler.h * 0.45f, line, ruler.h * 0.55f}, theme::Sk().gridBar);
-        smallBold_->Draw(list_, {x + 4 * s, CentredY(ruler, *smallBold_) - std::round(2 * s)}, std::to_string(n), theme::Sk().textDim);
+        smallBold_->Draw(list_, {x + std::round(7 * s), CentredY(ruler, *smallBold_) - std::round(2 * s)}, std::to_string(n), theme::Sk().textDim);
     }
     ClearClip();
 

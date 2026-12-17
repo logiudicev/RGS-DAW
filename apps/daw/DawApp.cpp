@@ -1036,8 +1036,7 @@ float DawApp::DrawKeycap(ui::Painter& p, float x, float centreY, const std::stri
     const float h = std::round(18 * s);
     const float w = std::round(smallBold_->Measure(key) + 12 * s);
     const ui::Rect box{x, std::round(centreY - h * 0.5f), w, h};
-    p.FillRound(box, 4 * s, theme::Sk().well);
-    p.StrokeRound(box, 4 * s, std::max(1.0f, std::round(s)), theme::Sk().border);
+    p.FillRound(box, 4 * s, theme::Sk().well); // a shade, not an outline
     smallBold_->Draw(list_, {std::round(box.x + 6 * s), CentredY(box, *smallBold_)}, key, theme::Sk().textDim);
     return w;
 }

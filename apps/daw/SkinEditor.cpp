@@ -432,8 +432,9 @@ void DawApp::DrawSkinColorPicker(ui::Painter& p, const ui::Rect& r, ui::Color cu
     p.FillGradientV(sv, kPickClear, kPickBlack);
     p.StrokeRound(sv, 0, line, theme::Sk().border);
     const ui::Point knob{sv.x + hsv.s * sv.w, sv.y + (1 - hsv.v) * sv.h};
-    p.Circle(knob, std::round(7 * s), kPickWhite);
-    p.Circle(knob, std::round(5 * s), {current.r, current.g, current.b, 255});
+    const bool svActive = pointer_.StateOf(ui::MakeWidgetId(kWSkinSV)) != ui::ControlState::Normal;
+    p.Circle(knob, std::round((svActive ? 9.0f : 7.0f) * s), kPickWhite);
+    p.Circle(knob, std::round((svActive ? 7.0f : 5.0f) * s), {current.r, current.g, current.b, 255});
     const std::uint8_t a = current.a;
     auto setHsv = [this, set, a](Hsv h) {
         skinEditor_.hsv = h;
@@ -457,7 +458,8 @@ void DawApp::DrawSkinColorPicker(ui::Painter& p, const ui::Rect& r, ui::Color cu
                         FromHsv({static_cast<float>(i + 1) * 60.0f, 1, 1}, 255));
     }
     const float hx = hue.x + hsv.h / 360.0f * hue.w;
-    p.FillRound({std::round(hx - 3 * s), hue.y - std::round(3 * s), std::round(6 * s), hue.h + std::round(6 * s)}, 2 * s, kPickWhite);
+    const float hxW = pointer_.StateOf(ui::MakeWidgetId(kWSkinHue)) != ui::ControlState::Normal ? 4.0f : 3.0f;
+    p.FillRound({std::round(hx - hxW * s), hue.y - std::round(3 * s), std::round(2 * hxW * s), hue.h + std::round(6 * s)}, 2 * s, kPickWhite);
     Interact(ui::MakeWidgetId(kWSkinHue), hue.Inset(-std::round(4 * s)), [this, hue, setHsv](const ui::PointerEvent& e) {
         if (e.kind != ui::PointerEventKind::Click && e.kind != ui::PointerEventKind::DragStart && e.kind != ui::PointerEventKind::Drag) return;
         Hsv h = skinEditor_.hsv;
@@ -476,7 +478,8 @@ void DawApp::DrawSkinColorPicker(ui::Painter& p, const ui::Rect& r, ui::Color cu
     }
     p.FillGradientH(alpha, {current.r, current.g, current.b, 0}, {current.r, current.g, current.b, 255});
     const float ax = alpha.x + static_cast<float>(a) / 255.0f * alpha.w;
-    p.FillRound({std::round(ax - 3 * s), alpha.y - std::round(3 * s), std::round(6 * s), alpha.h + std::round(6 * s)}, 2 * s, kPickWhite);
+    const float axW = pointer_.StateOf(ui::MakeWidgetId(kWSkinAlpha)) != ui::ControlState::Normal ? 4.0f : 3.0f;
+    p.FillRound({std::round(ax - axW * s), alpha.y - std::round(3 * s), std::round(2 * axW * s), alpha.h + std::round(6 * s)}, 2 * s, kPickWhite);
     Interact(ui::MakeWidgetId(kWSkinAlpha), alpha.Inset(-std::round(4 * s)), [alpha, set, current](const ui::PointerEvent& e) {
         if (e.kind != ui::PointerEventKind::Click && e.kind != ui::PointerEventKind::DragStart && e.kind != ui::PointerEventKind::Drag) return;
         ui::Color c = current;
@@ -863,7 +866,10 @@ void DawApp::DrawSkinEditor(ui::Painter& p) {
                     DamageAll();
                 }
             });
-            p.FillRound(row, 6 * s, sel ? theme::Sk().rowSelected : theme::Sk().rowAlt);
+            const ui::ControlState slotState = pointer_.StateOf(id);
+            p.FillRound(row, 6 * s, sel ? theme::Sk().rowSelected
+                                        : (slotState == ui::ControlState::Pressed ? theme::Sk().wellPressed
+                                                                                  : (slotState == ui::ControlState::Hover ? theme::Sk().rowHover : theme::Sk().rowAlt)));
             if (sel) p.FillRound({row.x, row.y + std::round(8 * s), std::round(2 * s), row.h - std::round(16 * s)}, s, theme::Sk().accent);
             const PanelImage* img = m.Image(slot);
             const float ix = row.x + std::round(12 * s);

@@ -61,8 +61,12 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
             if (e.kind == ui::PointerEventKind::Click) controller_.Select(id);
             if (e.kind == ui::PointerEventKind::Wheel) rackScroll_ -= e.wheel * std::round(2 * (theme::Sk().rackRowHeight + theme::Sk().rackRowGap) * scale_);
         });
-        const bool hover = pointer_.Hovered() == rowId;
-        p.FillRound(row, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, selected ? theme::Sk().rowSelected : (hover ? theme::Sk().rowHover : theme::Sk().rowAlt));
+        const ui::ControlState rowState = pointer_.StateOf(rowId);
+        ui::Color rowColor = theme::Sk().rowAlt;
+        if (selected) rowColor = theme::Sk().rowSelected;
+        else if (rowState == ui::ControlState::Pressed) rowColor = MixColor(theme::Sk().rowHover, theme::Sk().rowSelected, 0.6f);
+        else if (rowState == ui::ControlState::Hover) rowColor = theme::Sk().rowHover;
+        p.FillRound(row, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, rowColor);
         if (selected) p.FillRound({row.x, row.y + 3 * s, std::round(2 * s), row.h - 6 * s}, s, theme::Sk().accent);
         float x = row.x + std::round(6 * s);
         const float cy = row.y + row.h * 0.5f;

@@ -136,7 +136,12 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
             if (e.kind == ui::PointerEventKind::Click) controller_.Select(id);
             wheel(e);
         });
-        p.FillRound(strip, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, selected ? theme::Sk().rowSelected : theme::Sk().panelBody);
+        const ui::ControlState stripState = pointer_.StateOf(sid);
+        ui::Color stripColor = theme::Sk().panelBody;
+        if (selected) stripColor = theme::Sk().rowSelected;
+        else if (stripState == ui::ControlState::Pressed) stripColor = MixColor(theme::Sk().rowHover, theme::Sk().rowSelected, 0.6f);
+        else if (stripState == ui::ControlState::Hover) stripColor = MixColor(theme::Sk().panelBody, theme::Sk().rowHover, 0.7f);
+        p.FillRound(strip, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, stripColor);
         if (selected) p.FillRound({strip.x, strip.y + 6 * s, std::round(2 * s), strip.h - 12 * s}, s, theme::Sk().accent);
 
         // Colour bar and name.
