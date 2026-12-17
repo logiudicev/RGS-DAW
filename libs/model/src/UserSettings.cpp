@@ -53,6 +53,10 @@ UserSettingsLoad ParseUserSettings(const std::string& text) {
             out.problems.push_back("skin must be a name; using the default skin");
         }
     }
+    if (const auto it = root.find("musicFolder"); it != root.end()) {
+        if (it->is_string()) out.settings.musicFolder = it->get<std::string>();
+        else out.problems.push_back("musicFolder must be a path; stem export will ask");
+    }
     return out;
 }
 
@@ -67,6 +71,7 @@ std::string WriteUserSettings(const UserSettings& s) {
     nlohmann::ordered_json j;
     j["uiZoom"] = std::round(s.uiZoom * 100.0f) / 100.0f;
     j["skin"] = s.skin;
+    if (!s.musicFolder.empty()) j["musicFolder"] = s.musicFolder;
     return j.dump(2) + "\n";
 }
 

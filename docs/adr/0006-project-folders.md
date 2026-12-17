@@ -45,3 +45,6 @@ Recordings must never be lost, and a project has to be movable as one unit.
   instead of a plugin `instrument` (never both). Samples added from a library
   are copied into the song's `samples/` folder so the song stays
   self-contained; an absolute path is accepted only if that copy failed.
+- **8**: Stem export. `sections` (name, kind, tags, beat range) marked on the
+  Playlist, a bus's `stem` (drums, guitars, bass, leads, vocals; one bus per
+  stem), and an optional `songId` (else the name in kebab-case). See ADR 0007.

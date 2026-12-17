@@ -23,11 +23,11 @@ enum WidgetKind : std::uint32_t {
     kWScroll, kWPickerRow, kWPickerBox, kWScrim, kWPalette,
     kWSkinWindow, kWSkinTitle, kWSkinButton, kWSkinListRow, kWSkinTab, kWSkinRow, kWSkinSV, kWSkinHue, kWSkinAlpha,
     kWSkinSlider, kWSkinScroll, kWSkinSwatch, kWPianoNote,
-    kWPlaylistTool, kWPlaylistMarker, kWPlaylistLaneColor, kWPlaylistLaneMute, kWPlaylistLaneSolo, kWPlaylistLaneEdge,
+    kWPlaylistTool, kWPlaylistMarker, kWPlaylistSectionStrip, kWPlaylistSection, kWPlaylistSectionEdge, kWPlaylistLaneColor, kWPlaylistLaneMute, kWPlaylistLaneSolo, kWPlaylistLaneEdge,
     kWBrowserDrag,
     kWMixerRoute, kWMixerSend, kWMixerAddSend, kWMixerBusStrip, kWMixerBusFader, kWMixerBusPan, kWMixerBusMute, kWMixerBusName,
     kWMixerBusRoute, kWMixerAddBus,
-    kWInsertPanel, kWInsertRow, kWInsertBypass, kWFxWindow, kWFxTitle, kWFxButton, kWFxKnob, kWFxHandle,
+    kWExportWindow, kWExportButton, kWInsertPanel, kWInsertRow, kWInsertBypass, kWFxWindow, kWFxTitle, kWFxButton, kWFxKnob, kWFxHandle,
 };
 
 inline std::string PanText(float pan) {

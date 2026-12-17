@@ -1,4 +1,5 @@
 #include "DawApp.h"
+#include "render/MixGraph.h"
 #include "DrawUtil.h"
 #include "WidgetIds.h"
 
@@ -28,7 +29,6 @@ std::filesystem::path AssetsDir() {
 
 namespace {
 
-float DbToLinear(float db) { return std::pow(10.0f, db / 20.0f); }
 
 constexpr double kMeterFrameSeconds = 1.0 / 30.0;
 constexpr float kMeterFallDbPerSecond = 24.0f;
@@ -58,6 +58,10 @@ std::string FitText(ui::Font& font, const std::string& text, float width) {
 DawApp::DawApp(AppOptions options) : options_(options) {}
 
 DawApp::~DawApp() {
+    if (exportWin_.worker.joinable()) { // quitting mid-export: stop it, leave the folder as it was
+        exportWin_.cancel.store(true);
+        exportWin_.worker.join();
+    }
     if (device_) {
         device_->Stop(); // no audio callbacks after this
     }
@@ -84,6 +88,11 @@ std::uint64_t DawApp::BeatFrame(double beat) const {
 }
 
 void DawApp::TogglePlay() {
+    if (exporting_ && !engine_.IsPlaying()) {
+        pluginNote_ = "Exporting stems: playback waits until it's done";
+        DamageAll();
+        return;
+    }
     if (engine_.IsRecording()) {
         StopRecording();
     } else if (engine_.IsPlaying()) {
@@ -774,68 +783,37 @@ void DawApp::SyncWithDocument() {
 void DawApp::PushGraph() {
     SyncEffects();
     SyncSamplers();
-    auto graph = std::make_unique<audio::RenderGraph>();
-    graph->sampleRate = device_ ? device_->SampleRate() : 48000.0;
-    graph->maxBlockFrames = 2048;
-    for (const model::Track& track : undo_.Document().tracks) {
-        audio::TrackNode node;
-        node.id = track.id;
-        node.source = track.source == model::TrackSource::Input ? audio::SourceKind::Input : audio::SourceKind::TestTone;
-        node.toneHz = track.toneHz;
-        node.toneLevel = 0.2f;
-        node.stereo = track.stereo;
-        node.inputLeft = track.stereo ? 0 : track.inputChannel; // stereo = inputs 1+2
-        node.inputRight = 1;
-        node.monitor = track.monitoring;
-        node.armed = track.armed;
-        if (track.take && !track.armed) node.takeStream = TakeStreamFor(*track.take);
-        if (recorder_.IsRecording()) node.record = recorder_.StreamFor(track.id);
-        node.gain = DbToLinear(track.gainDb);
-        node.pan = track.pan;
-        node.muted = track.muted;
-        node.inserts = BuildInsertChain(track.inserts);
-        if (auto sampler = SamplerFor(track.id)) node.instrument = std::move(sampler);
-#if RGSDAW_HAVE_PLUGINS
-        if (auto it = pluginSlots_.find(InstrumentKey(track.id)); it != pluginSlots_.end()) {
-            node.instrument = it->second.remote;
-        }
-#endif
-        node.meterSlot = static_cast<std::uint32_t>(graph->tracks.size()); // = row index
-        graph->tracks.push_back(node);
-    }
-    // Mixer buses, feeders first; meter slots after the channels, in Mixer order.
     const model::Project& doc = undo_.Document();
-    const std::vector<std::uint32_t> order = doc.BusOrder();
-    auto indexOf = [&](std::uint32_t busId) -> std::int32_t {
-        for (std::size_t i = 0; i < order.size(); ++i) if (order[i] == busId) return static_cast<std::int32_t>(i);
-        return -1;
+    MixProcessors processors;
+    processors.insert = [this](model::InsertOwner, const model::InsertSlot& slot) -> std::shared_ptr<audio::InsertProcessor> {
+        if (slot.IsPlugin()) {
+#if RGSDAW_HAVE_PLUGINS
+            if (slot.bypass || exporting_) return nullptr; // plugins: bypass takes the slot out; an export has them
+            if (auto it = pluginSlots_.find(InsertKey(slot.id)); it != pluginSlots_.end()) return it->second.remote;
+#endif
+            return nullptr;
+        }
+        return EffectFor(slot.id); // our effects stay in when bypassed and crossfade
     };
-    for (std::uint32_t busId : order) {
-        const model::MixerBus* b = doc.FindBus(busId);
-        audio::BusNode bus;
-        bus.id = busId;
-        bus.gain = DbToLinear(b->gainDb);
-        bus.pan = b->pan;
-        bus.muted = b->muted;
-        bus.outputIndex = b->outputBus == model::kMasterBus ? -1 : indexOf(b->outputBus);
-        bus.inserts = BuildInsertChain(b->inserts);
-        for (std::size_t i = 0; i < doc.buses.size(); ++i) {
-            if (doc.buses[i].id == busId) bus.meterSlot = static_cast<std::uint32_t>(doc.tracks.size() + i);
-        }
-        if (bus.meterSlot >= audio::kMaxTrackMeters) bus.meterSlot = 0xFFFFFFFFu;
-        graph->buses.push_back(std::move(bus));
-    }
-    graph->masterInserts = BuildInsertChain(doc.masterInserts);
-    if (previewSampler_) graph->auditions.push_back(previewSampler_);
+    processors.instrument = [this](const model::Track& track) -> std::shared_ptr<audio::InstrumentProcessor> {
+        if (auto sampler = SamplerFor(track.id)) return sampler;
+#if RGSDAW_HAVE_PLUGINS
+        if (exporting_) return nullptr;
+        if (auto it = pluginSlots_.find(InstrumentKey(track.id)); it != pluginSlots_.end()) return it->second.remote;
+#endif
+        return nullptr;
+    };
+    auto graph = BuildMixGraph(doc, device_ ? device_->SampleRate() : 48000.0, 2048, processors);
+    // What's live only: inputs, monitoring, recording, streamed takes, previews.
     for (audio::TrackNode& node : graph->tracks) {
-        const model::Track* t = doc.FindTrack(node.id);
-        if (t == nullptr) continue;
-        node.outputIndex = t->outputBus == model::kMasterBus ? -1 : indexOf(t->outputBus);
-        for (const model::Send& send : t->sends) {
-            const std::int32_t at = indexOf(send.busId);
-            if (at >= 0) node.sends.push_back({at, DbToLinear(send.levelDb), send.preFader, -1.0f});
-        }
+        const model::Track* track = doc.FindTrack(node.id);
+        if (track == nullptr) continue;
+        node.monitor = track->monitoring;
+        node.armed = track->armed;
+        if (track->take && !track->armed) node.takeStream = TakeStreamFor(*track->take);
+        if (recorder_.IsRecording()) node.record = recorder_.StreamFor(track->id);
     }
+    if (previewSampler_) graph->auditions.push_back(previewSampler_);
     // What plays: the Playlist (song mode) or the selected pattern, looped.
     scheduledSongMode_ = songMode_;
     scheduledPattern_ = controller_.SelectedPattern();
@@ -1180,6 +1158,11 @@ void DawApp::HandleKey(const SDL_Event& event) {
         ToggleSkinEditor();
         return;
     }
+    if (exportWin_.open && event.key.key == SDLK_ESCAPE) {
+        if (!exportWin_.running) exportWin_.open = false;
+        DamageAll();
+        return;
+    }
     if (effectEditor_.open && event.key.key == SDLK_ESCAPE) {
         CloseEffectEditor();
         DamageAll();
@@ -1473,7 +1456,8 @@ int DawApp::Run() {
                                  std::any_of(trackPeaks_.begin(), trackPeaks_.end(), [](const ui::PeakHold& h) { return h.Value() > 0.0f; });
         const bool animating = engine_.IsPlaying() || meterLeft_ > 0.0f || meterRight_ > 0.0f || inputsShown ||
                                tracksShown || masterPeakL_.Value() > 0.0f || masterPeakR_.Value() > 0.0f ||
-                               InputMetersActive() || effectMetersLive_ || (previewSampler_ && previewSampler_->Busy());
+                               InputMetersActive() || effectMetersLive_ || (previewSampler_ && previewSampler_->Busy()) ||
+                               exportWin_.running;
         if (damage_.Empty()) {
             SDL_Event event;
             const bool got = animating
@@ -1492,6 +1476,7 @@ int DawApp::Run() {
         }
         SyncWithDocument();
         effectMetersLive_ = UpdateEffectMeters();
+        PollExport();
         UpdateWindowTitle();
         engine_.CollectGarbage();
         if (engine_.IsPlaying()) ReportStreamMisses();

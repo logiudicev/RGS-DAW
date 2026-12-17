@@ -107,22 +107,6 @@ std::shared_ptr<dsp::Effect> DawApp::EffectFor(std::uint32_t slotId) const {
     return it == effects_.end() ? nullptr : it->second;
 }
 
-std::vector<std::shared_ptr<audio::InsertProcessor>> DawApp::BuildInsertChain(const std::vector<model::InsertSlot>& slots) const {
-    std::vector<std::shared_ptr<audio::InsertProcessor>> chain;
-    for (const model::InsertSlot& slot : slots) {
-        if (slot.IsPlugin()) {
-#if RGSDAW_HAVE_PLUGINS
-            if (slot.bypass) continue; // plugins: bypass takes the slot out of the chain
-            if (auto it = pluginSlots_.find(InsertKey(slot.id)); it != pluginSlots_.end()) chain.push_back(it->second.remote);
-#endif
-            continue;
-        }
-        // Our effects stay in the chain when bypassed and crossfade in and out.
-        if (auto fx = EffectFor(slot.id)) chain.push_back(std::move(fx));
-    }
-    return chain;
-}
-
 std::vector<PickerItem> DawApp::BuiltInEffectItems(model::InsertOwner owner) {
     std::vector<PickerItem> items;
     for (const dsp::EffectType& t : dsp::EffectTypes()) {

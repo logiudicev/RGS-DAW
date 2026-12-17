@@ -82,6 +82,8 @@ public:
     // Project files.
     virtual void NewProject() {}
     virtual void SaveProject() {}
+    virtual void ExportStems() {}
+    virtual void AddStemBuses() {}
     virtual void SaveProjectAs() {}
     virtual void OpenProject() {}
 };

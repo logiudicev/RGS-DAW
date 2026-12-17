@@ -1,0 +1,343 @@
+// Stem export end to end: a small song with two sections and stem buses,
+// rendered into a song folder, then read back: which stems each section has,
+// what's in each file, tails, the manifest, no Master limiter, re-export and
+// cancelling.
+
+#include "StemExport.h"
+
+#include "SongSchedule.h"
+#include "rgsdaw/audio/WavFile.h"
+#include "rgsdaw/dsp/Effect.h"
+#include "rgsdaw/model/Edits.h"
+#include "rgsdaw/model/Sections.h"
+#include "rgsdaw/songfile/SongFolder.h"
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <filesystem>
+#include <cstdlib>
+#include <random>
+
+using namespace rgsdaw;
+using namespace rgsdaw::app;
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr double kRate = 48000.0;
+constexpr double kPi = 3.14159265358979323846;
+
+struct TempDir {
+    fs::path path;
+    TempDir() {
+        std::random_device rd;
+        path = fs::temp_directory_path() / ("rgsdaw-stems-" + std::to_string(rd()));
+        fs::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        if (std::getenv("RGSDAW_KEEP_TEST_FILES") == nullptr) fs::remove_all(path, ec);
+        else MESSAGE("kept " << path.string());
+    }
+};
+
+model::Project Apply(model::Project p, std::unique_ptr<model::Edit> edit) {
+    REQUIRE(edit != nullptr);
+    edit->Apply(p);
+    return p;
+}
+
+// Kick (1 kHz tone) on every beat of the verse; Bass (112 Hz tone) on every
+// step of both; Click (3 kHz) in the verse, routed to no stem. Verse = bars
+// 1-2, Chorus = bars 3-4, at 120 BPM. A reverb on the Drums bus, a hard
+// limiter on Master.
+model::Project Song() {
+    model::Project p;
+    p.name = "Titans Main Theme";
+    p.tempo = 120.0;
+    model::Track kick, bass, click;
+    kick.id = 1;
+    kick.name = "Kick";
+    kick.toneHz = 1000.0f;
+    bass.id = 2;
+    bass.name = "Bass";
+    bass.toneHz = 112.0f; // steps restart the tone 8 times a second: a multiple of 8 Hz keeps it on one line
+    click.id = 3;
+    click.name = "Click";
+    click.toneHz = 3000.0f;
+    p.tracks = {kick, bass, click};
+    p.nextTrackId = 4;
+    model::Pattern verse{1, "Verse", 0, 16, std::nullopt, {}};
+    model::PatternChannel& k = verse.Ensure(1);
+    k.steps.assign(16, false);
+    k.steps[0] = k.steps[4] = k.steps[8] = k.steps[12] = true;
+    model::PatternChannel& b = verse.Ensure(2);
+    b.steps.assign(16, true);
+    model::PatternChannel& c = verse.Ensure(3);
+    c.steps.assign(16, false);
+    c.steps[2] = true;
+    model::Pattern chorus{2, "Chorus", 1, 16, std::nullopt, {}};
+    chorus.Ensure(2).steps.assign(16, true);
+    p.patterns = {verse, chorus};
+    p.nextPatternId = 3;
+    auto clip = [](std::uint32_t id, double start, std::uint32_t pattern) {
+        model::Clip cl;
+        cl.id = id;
+        cl.startBeat = start;
+        cl.lengthBeats = 4.0;
+        cl.patternId = pattern;
+        return cl;
+    };
+    p.clips = {clip(1, 0, 1), clip(2, 4, 1), clip(3, 8, 2), clip(4, 12, 2)};
+    p.nextClipId = 5;
+    p = Apply(p, model::MakeAddStemBuses(p));
+    const std::uint32_t drums = p.StemBusFor(songfile::StemBus::Drums)->id;
+    const std::uint32_t bassBus = p.StemBusFor(songfile::StemBus::Bass)->id;
+    p.tracks[0].outputBus = drums;
+    p.tracks[1].outputBus = bassBus;
+    model::InsertSlot reverb;
+    reverb.effect = "reverb";
+    reverb.SetParam("decay", 1500.0f);
+    reverb.SetParam("mix", 50.0f);
+    p = Apply(p, model::MakeAddInsert(p, model::InsertOwner::ForBus(drums), reverb, "Reverb"));
+    model::InsertSlot limiter;
+    limiter.effect = "limiter";
+    limiter.SetParam("ceiling", -24.0f);
+    p = Apply(p, model::MakeAddInsert(p, model::InsertOwner::Master(), limiter, "Limiter"));
+    model::SongSection v{0, "Verse", songfile::SectionKind::Verse, {"low-intensity"}, 0.0, 8.0};
+    model::SongSection ch{0, "Chorus", songfile::SectionKind::Chorus, {"high-intensity", "vocal"}, 8.0, 16.0};
+    p = Apply(p, model::MakeAddSection(p, v));
+    p = Apply(p, model::MakeAddSection(p, ch));
+    return p;
+}
+
+// Fresh effects for each render, as the app makes them.
+StemExportSources Sources() {
+    StemExportSources s;
+    s.processors = [] {
+        MixProcessors m;
+        m.insert = [](model::InsertOwner, const model::InsertSlot& slot) -> std::shared_ptr<audio::InsertProcessor> {
+            auto fx = dsp::CreateEffect(slot.effect);
+            if (!fx) return nullptr;
+            const auto params = fx->Params();
+            for (std::size_t i = 0; i < params.size(); ++i) fx->SetParam(i, slot.Param(params[i].id, params[i].def));
+            fx->Prepare(kRate, 2048);
+            fx->SetBypass(slot.bypass);
+            return std::shared_ptr<audio::InsertProcessor>(std::move(fx));
+        };
+        return m;
+    };
+    return s;
+}
+
+// Level of one frequency in a stretch of samples (Goertzel), as amplitude.
+double ToneLevel(const std::vector<float>& x, std::size_t from, std::size_t to, double hz) {
+    const double w = 2 * kPi * hz / kRate, coeff = 2 * std::cos(w);
+    double s1 = 0, s2 = 0;
+    for (std::size_t i = from; i < to; ++i) {
+        const double s0 = static_cast<double>(x[i]) + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    const double power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    return 2.0 * std::sqrt(std::max(0.0, power)) / static_cast<double>(to - from);
+}
+
+std::shared_ptr<audio::Clip> Read(const fs::path& file) {
+    audio::WavInfo info;
+    std::string error;
+    auto clip = audio::ReadWav(file, info, error);
+    REQUIRE_MESSAGE(clip != nullptr, error);
+    CHECK(info.sampleRate == 48000);
+    CHECK(info.channels == 2);
+    return clip;
+}
+
+float Peak(const std::vector<float>& v) {
+    float p = 0;
+    for (float x : v) p = std::max(p, std::fabs(x));
+    return p;
+}
+
+} // namespace
+
+TEST_SUITE("daw/StemExport") {
+
+TEST_CASE("a section's schedule keeps what starts inside it, cut at its end") {
+    audio::TrackSchedule s;
+    s.notes = {{100, 300, 440, 0.2f, 60, 0.8f}, {900, 1500, 440, 0.2f, 60, 0.8f}, {2000, 2100, 440, 0.2f, 60, 0.8f}};
+    s.audio = {{0, 5000, 10}};
+    s.longestNote = 600;
+    const audio::TrackSchedule cut = CutSchedule(s, 500, 1200);
+    REQUIRE(cut.notes.size() == 1); // the note from 100 belongs to the section before
+    CHECK(cut.notes[0].start == 900);
+    CHECK(cut.notes[0].end == 1200);
+    REQUIRE(cut.audio.size() == 1);
+    CHECK(cut.audio[0].start == 500);
+    CHECK(cut.audio[0].end == 1200);
+    CHECK(cut.audio[0].sourceOffset == 510);
+}
+
+TEST_CASE("the plan says what's missing and which channels reach no stem") {
+    model::Project p;
+    CHECK_FALSE(PlanStemExport(p).problem.empty());
+    p = Song();
+    const StemExportPlan plan = PlanStemExport(p);
+    CHECK(plan.problem.empty());
+    CHECK(plan.sectionIds == std::vector<std::string>{"verse", "chorus"});
+    CHECK(plan.stems.size() == 5);
+    CHECK(plan.unrouted == std::vector<std::string>{"Click"});
+}
+
+TEST_CASE("each section exports the stems that play in it, isolated, with tails, and a valid manifest") {
+    TempDir dir;
+    const model::Project p = Song();
+    StemExportSettings settings;
+    settings.songFolder = dir.path / "songs" / p.ExportSongId();
+    settings.projectFolder = "/projects/Titans";
+    std::vector<double> reported;
+    const StemExportResult r = ExportStems(p, settings, Sources(), [&](double f) {
+        reported.push_back(f);
+        return true;
+    });
+    REQUIRE_MESSAGE(r.ok, r.error);
+    CHECK(p.ExportSongId() == "titans-main-theme");
+    CHECK(reported.back() == doctest::Approx(1.0));
+    CHECK(std::is_sorted(reported.begin(), reported.end()));
+    REQUIRE(r.warnings.size() == 1);
+    CHECK(r.warnings[0].find("Click") != std::string::npos);
+
+    // The manifest on disk is what was reported, and it reads back.
+    const auto loaded = songfile::LoadSongFolder(settings.songFolder);
+    REQUIRE(loaded.errors.empty());
+    REQUIRE(loaded.manifest);
+    CHECK(*loaded.manifest == r.manifest);
+    CHECK(songfile::FindMissingStemFiles(settings.songFolder, *loaded.manifest).empty());
+    const auto& m = *loaded.manifest;
+    CHECK(m.id.value == "titans-main-theme");
+    CHECK(m.title == "Titans Main Theme");
+    REQUIRE(m.sections.size() == 2);
+    const auto& verse = std::get<songfile::SectionAudio>(m.sections[0].source);
+    const auto& chorus = std::get<songfile::SectionAudio>(m.sections[1].source);
+    CHECK(m.sections[0].id.value == "verse");
+    CHECK(m.sections[0].kind == songfile::SectionKind::Verse);
+    CHECK(m.sections[1].tags == std::vector<std::string>{"high-intensity", "vocal"});
+    CHECK(verse.barCount == 2);
+    CHECK(verse.tempoBpm == 120.0);
+    // The verse has drums and bass; the chorus only bass (drums are silent there).
+    REQUIRE(verse.stems.size() == 2);
+    CHECK(verse.stems[0].bus == songfile::StemBus::Drums);
+    CHECK(verse.stems[0].file == "stems/verse/drums.wav");
+    CHECK(verse.stems[1].bus == songfile::StemBus::Bass);
+    REQUIRE(chorus.stems.size() == 1);
+    CHECK(chorus.stems[0].bus == songfile::StemBus::Bass);
+    // The drums' reverb gives the verse a long tail; the chorus only the bass's release.
+    CHECK(verse.tailSeconds > 0.5);
+    CHECK(verse.tailSeconds < 3.0);
+    CHECK(chorus.tailSeconds < 0.3);
+
+    // Files: the section's length plus its tail, every stem the same length.
+    const std::size_t body = 8 * 24000; // 2 bars of 4 beats at 120 BPM
+    const auto drums = Read(settings.songFolder / "stems/verse/drums.wav");
+    const auto bass = Read(settings.songFolder / "stems/verse/bass.wav");
+    CHECK(drums->Frames() == bass->Frames());
+    CHECK(static_cast<double>(drums->Frames()) == doctest::Approx(static_cast<double>(body) + verse.tailSeconds * kRate).epsilon(0.001));
+    // Isolated: the drums file has the kick, not the bass; the bass file the reverse;
+    // neither has the click, which reaches no stem.
+    CHECK(ToneLevel(drums->left, 0, body, 1000.0) > 0.01);
+    CHECK(ToneLevel(drums->left, 0, body, 112.0) < 0.001);
+    CHECK(ToneLevel(bass->left, 0, body, 112.0) > 0.01);
+    CHECK(ToneLevel(bass->left, 0, body, 1000.0) < 0.001);
+    CHECK(ToneLevel(drums->left, 0, body, 3000.0) < 0.001);
+    // After the last bar the drums still ring (the reverb), the end fades to zero.
+    CHECK(Peak(std::vector<float>(drums->left.begin() + body + 4800, drums->left.begin() + body + 9600)) > 0.001f);
+    CHECK(drums->left.back() == 0.0f);
+    // No Master limiter on export: the bass is far over its -24 dB ceiling.
+    CHECK(Peak(bass->left) > std::pow(10.0f, -24.0f / 20.0f) * 2.0f);
+    CHECK(fs::exists(settings.songFolder / "source/daw-project.txt"));
+    CHECK_FALSE(fs::exists(settings.songFolder / ".stems-staging"));
+}
+
+TEST_CASE("exporting again replaces the old stems; cancelling leaves them as they were") {
+    TempDir dir;
+    model::Project p = Song();
+    StemExportSettings settings;
+    settings.songFolder = dir.path / "song";
+    REQUIRE(ExportStems(p, settings, Sources()).ok);
+    REQUIRE(fs::exists(settings.songFolder / "stems/chorus/bass.wav"));
+
+    // Cancel halfway: the folder is untouched.
+    int calls = 0;
+    p = Apply(p, model::MakeRemoveSection(p, p.sections[1].id));
+    const StemExportResult cancelled = ExportStems(p, settings, Sources(), [&](double) { return ++calls < 2; });
+    CHECK(cancelled.cancelled);
+    CHECK_FALSE(cancelled.ok);
+    CHECK(fs::exists(settings.songFolder / "stems/chorus/bass.wav"));
+    CHECK_FALSE(fs::exists(settings.songFolder / ".stems-staging"));
+
+    // Done for real without the chorus: its stems are gone, the manifest has one section.
+    REQUIRE(ExportStems(p, settings, Sources()).ok);
+    CHECK_FALSE(fs::exists(settings.songFolder / "stems/chorus"));
+    CHECK(fs::exists(settings.songFolder / "stems/verse/drums.wav"));
+    const auto loaded = songfile::LoadSongFolder(settings.songFolder);
+    REQUIRE(loaded.manifest);
+    CHECK(loaded.manifest->sections.size() == 1);
+}
+
+TEST_CASE("sections and stem buses in the model: ids, stems of channels, edits") {
+    model::Project p = Song();
+    CHECK(model::ToKebab("Verse A (live!)") == "verse-a-live");
+    CHECK(model::ToKebab("  --  ").empty());
+    model::SongSection again{0, "Verse", songfile::SectionKind::Verse, {}, 16.0, 24.0};
+    p = Apply(p, model::MakeAddSection(p, again));
+    CHECK(model::SectionExportIds(p) == std::vector<std::string>{"verse", "chorus", "verse-2"});
+    CHECK(model::StemOfTrack(p, 1) == songfile::StemBus::Drums);
+    CHECK_FALSE(model::StemOfTrack(p, 3).has_value());
+    // A bus routed into a stem bus belongs to that stem.
+    p = Apply(p, model::MakeAddBus(p, "Toms"));
+    const std::uint32_t toms = p.buses.back().id;
+    p = Apply(p, model::MakeSetBusOutput(p, toms, p.StemBusFor(songfile::StemBus::Drums)->id));
+    p.tracks[2].outputBus = toms;
+    CHECK(model::StemOfTrack(p, 3) == songfile::StemBus::Drums);
+    // One bus per stem: giving Toms the drums stem takes it from Drums.
+    const std::uint32_t drumsBus = p.StemBusFor(songfile::StemBus::Drums)->id;
+    p = Apply(p, model::MakeSetBusOutput(p, toms, model::kMasterBus));
+    p = Apply(p, model::MakeSetBusStem(p, toms, songfile::StemBus::Drums));
+    CHECK(p.StemBusFor(songfile::StemBus::Drums)->id == toms);
+    CHECK_FALSE(p.FindBus(drumsBus)->stem.has_value());
+    // Stem buses aren't added twice; bad sections and ids are refused.
+    p = Apply(p, model::MakeSetBusStem(p, drumsBus, songfile::StemBus::Drums));
+    CHECK(model::MakeAddStemBuses(p) == nullptr);
+    CHECK(model::MakeAddSection(p, {0, "Empty", songfile::SectionKind::Other, {}, 4.0, 4.0}) == nullptr);
+    CHECK(model::MakeAddSection(p, {0, "Bad tag", songfile::SectionKind::Other, {"Not Kebab"}, 0.0, 4.0}) == nullptr);
+    CHECK(model::MakeSetSongId(p, "Titans!") == nullptr);
+    p = Apply(p, model::MakeSetSongId(p, "titans-theme"));
+    CHECK(p.ExportSongId() == "titans-theme");
+}
+
+TEST_CASE("the mix graph routes as the Mixer does, with Master's fader applied") {
+    model::Project p = Song();
+    p.masterGainDb = -6.0f;
+    const std::uint32_t vocals = p.StemBusFor(songfile::StemBus::Vocals)->id;
+    p = Apply(p, model::MakeAddSend(p, 2, vocals, -12.0f));
+    int inserts = 0;
+    MixProcessors m;
+    m.insert = [&](model::InsertOwner, const model::InsertSlot&) -> std::shared_ptr<audio::InsertProcessor> {
+        ++inserts;
+        return nullptr;
+    };
+    const auto g = BuildMixGraph(p, kRate, 2048, m);
+    CHECK(g->masterGain == doctest::Approx(0.501).epsilon(0.01)); // the fader used to be left out
+    REQUIRE(g->tracks.size() == 3);
+    REQUIRE(g->buses.size() == 5);
+    // Kick goes to the Drums bus, Click to Master; the bass sends to Vocals at -12 dB.
+    CHECK(g->buses[static_cast<std::size_t>(g->tracks[0].outputIndex)].id == p.StemBusFor(songfile::StemBus::Drums)->id);
+    CHECK(g->tracks[2].outputIndex == -1);
+    REQUIRE(g->tracks[1].sends.size() == 1);
+    CHECK(g->buses[static_cast<std::size_t>(g->tracks[1].sends[0].busIndex)].id == vocals);
+    CHECK(g->tracks[1].sends[0].gain == doctest::Approx(0.251).epsilon(0.01));
+    CHECK(inserts == 2); // the Drums bus reverb and Master's limiter were each asked for
+}
+
+} // TEST_SUITE

@@ -22,6 +22,13 @@ target_include_directories(rgsdaw_daw_song PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/s
 target_link_libraries(rgsdaw_daw_song PUBLIC rgsdaw::model rgsdaw::audio)
 rgsdaw_set_warnings(rgsdaw_daw_song)
 
+# The mixer as an audio graph, and stem export: no UI, so the tests use it.
+add_library(rgsdaw_daw_render STATIC render/MixGraph.cpp render/StemExport.cpp)
+add_library(rgsdaw::daw_render ALIAS rgsdaw_daw_render)
+target_include_directories(rgsdaw_daw_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/render")
+target_link_libraries(rgsdaw_daw_render PUBLIC rgsdaw::model rgsdaw::audio rgsdaw::dsp rgsdaw::daw_song rgsdaw::songfile)
+rgsdaw_set_warnings(rgsdaw_daw_render)
+
 add_executable(rgs-daw
     main.cpp
     DawApp.cpp
@@ -32,9 +39,10 @@ add_executable(rgs-daw
     PianoRoll.cpp
     Mixer.cpp
     Inserts.cpp
-    Samplers.cpp)
+    Samplers.cpp
+    Exports.cpp)
 
-target_link_libraries(rgs-daw PRIVATE rgsdaw::core rgsdaw::ui rgsdaw::audio rgsdaw::dsp rgsdaw::model rgsdaw::daw_layout rgsdaw::daw_skin rgsdaw::daw_song)
+target_link_libraries(rgs-daw PRIVATE rgsdaw::core rgsdaw::ui rgsdaw::audio rgsdaw::dsp rgsdaw::model rgsdaw::daw_layout rgsdaw::daw_skin rgsdaw::daw_song rgsdaw::daw_render)
 rgsdaw_set_warnings(rgs-daw)
 set_target_properties(rgs-daw PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(TARGET rgsdaw::plugins)

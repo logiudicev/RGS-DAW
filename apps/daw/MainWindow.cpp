@@ -235,6 +235,10 @@ void DawApp::DrawFrame() {
         DrawSkinEditor(p);
         FlushTooltip(p);
     }
+    if (exportWin_.open) {
+        DrawExportWindow(p);
+        FlushTooltip(p);
+    }
     if (picker_.IsOpen()) {
         DrawPicker(s, pad);
         FlushTooltip(p);

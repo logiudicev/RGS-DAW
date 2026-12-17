@@ -22,6 +22,7 @@
 #include "WidgetIds.h"
 
 #include "rgsdaw/model/Edits.h"
+#include "rgsdaw/model/Sections.h"
 #include "rgsdaw/model/Timing.h"
 
 #include <SDL3/SDL.h>
@@ -417,9 +418,12 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
 
     const float headerW = std::min(std::round(theme::Sk().playlistHeaderWidth * s), std::round(area.w * 0.35f));
     const float rulerH = std::round((theme::Sk().rulerHeight + 14.0f) * s);
+    const float sectionH = std::round(22 * s); // the song's sections, under the ruler
     const ui::Rect ruler{area.x + headerW, area.y, area.w - headerW, rulerH};
-    const ui::Rect grid{area.x + headerW, area.y + rulerH, area.w - headerW, area.h - rulerH};
-    const ui::Rect heads{area.x, area.y + rulerH, headerW, area.h - rulerH};
+    const ui::Rect sectionStrip{area.x + headerW, area.y + rulerH, area.w - headerW, sectionH};
+    const float topH = rulerH + sectionH;
+    const ui::Rect grid{area.x + headerW, area.y + topH, area.w - headerW, area.h - topH};
+    const ui::Rect heads{area.x, area.y + topH, headerW, area.h - topH};
     const float ppb = std::max(2.0f, plPixelsPerBeat_ * s);
     const float line = std::max(1.0f, std::round(s));
     plScrollBeats_ = std::max(0.0, plScrollBeats_);
@@ -470,7 +474,7 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
     // Backgrounds.
     p.Fill(heads, theme::Sk().panelHeader);
     p.Fill(ruler, theme::Sk().ruler);
-    p.Fill({area.x, area.y, headerW, rulerH}, theme::Sk().ruler);
+    p.Fill({area.x, area.y, headerW, topH}, theme::Sk().ruler);
 
     // --- Grid (empty space): what a press does depends on the tool.
     const ui::WidgetId gridId = ui::MakeWidgetId(kWPlaylistGrid);
@@ -718,6 +722,8 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         smallBold_->Draw(list_, {x + std::round(7 * s), numY}, std::to_string(n), theme::Sk().textDim);
     }
     ClearClip();
+
+    DrawSectionStrip(p, sectionStrip, {area.x, sectionStrip.y, headerW, sectionH}, grid.x, ppb);
 
     // --- Lane headers: colour, name, mute and solo; drag the bottom edge to resize.
     SetClip(heads);
@@ -1138,6 +1144,261 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         const float hw = small_->Measure(hint);
         small_->Draw(list_, {std::round(grid.x + (grid.w - hw) * 0.5f), std::round(grid.y + grid.h * 0.5f)}, hint, theme::Sk().textFaint);
     }
+}
+
+} // namespace rgsdaw::app
+
+namespace rgsdaw::app {
+
+namespace {
+
+// Each kind of section has its own colour, so a song's shape reads at a glance.
+std::uint8_t SectionColor(songfile::SectionKind kind) {
+    switch (kind) {
+    case songfile::SectionKind::Intro: return 5;
+    case songfile::SectionKind::Verse: return 2;
+    case songfile::SectionKind::PreChorus: return 3;
+    case songfile::SectionKind::Chorus: return 0;
+    case songfile::SectionKind::Bridge: return 4;
+    case songfile::SectionKind::Breakdown: return 1;
+    case songfile::SectionKind::Solo: return 6;
+    case songfile::SectionKind::Interlude: return 7;
+    case songfile::SectionKind::Outro: return 5;
+    case songfile::SectionKind::Other: return 7;
+    }
+    return 7;
+}
+
+constexpr songfile::SectionKind kSectionKinds[] = {
+    songfile::SectionKind::Intro,     songfile::SectionKind::Verse, songfile::SectionKind::PreChorus, songfile::SectionKind::Chorus,
+    songfile::SectionKind::Bridge,    songfile::SectionKind::Breakdown, songfile::SectionKind::Solo, songfile::SectionKind::Interlude,
+    songfile::SectionKind::Outro,     songfile::SectionKind::Other};
+
+// "pre-chorus" -> "Pre-chorus".
+std::string KindLabel(songfile::SectionKind kind) {
+    std::string t(songfile::ToString(kind));
+    if (!t.empty()) t[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(t[0])));
+    return t;
+}
+
+} // namespace
+
+// The section strip: drag in empty space to mark a section; drag one to move
+// it, its edges to resize; double-click to rename; right-click for its kind,
+// tags, looping it, or removing it.
+void DawApp::DrawSectionStrip(ui::Painter& p, const ui::Rect& strip, const ui::Rect& head, float gridX, float ppb) {
+    const float s = scale_;
+    const model::Project& doc = undo_.Document();
+    const float line = std::max(1.0f, std::round(s));
+    auto beatToX = [&](double beat) { return gridX + static_cast<float>((beat - plScrollBeats_) * static_cast<double>(ppb)); };
+    p.Fill(strip, Darken(theme::Sk().ruler, 0.06f));
+    p.Fill({head.x, head.y, head.w + strip.w, line}, theme::Sk().borderSoft);
+    small_->Draw(list_, {head.x + std::round(10 * s), CentredY(head, *small_)}, "Sections", theme::Sk().textDim);
+
+    // Empty space: drag to mark a new section (bars, unless Alt).
+    const ui::WidgetId stripId = ui::MakeWidgetId(kWPlaylistSectionStrip);
+    Interact(stripId, strip, [this](const ui::PointerEvent& e) {
+        const model::Project& d = undo_.Document();
+        const std::uint32_t bp = std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar);
+        const Snap snap = (e.mods & model::kModAlt) ? Snap::None : Snap::Bar;
+        switch (e.kind) {
+        case ui::PointerEventKind::DragStart:
+            plSectionNew_ = true;
+            plSectionFrom_ = SnapBeat(PlBeatAtX(e.start.x), snap, bp, true);
+            plSectionTo_ = plSectionFrom_;
+            break;
+        case ui::PointerEventKind::Drag:
+            plSectionTo_ = SnapBeat(PlBeatAtX(e.position.x), snap, bp);
+            DamageAll();
+            break;
+        case ui::PointerEventKind::DragEnd: {
+            plSectionNew_ = false;
+            const double a = std::max(0.0, std::min(plSectionFrom_, plSectionTo_)), b = std::max(plSectionFrom_, plSectionTo_);
+            if (b - a < 0.25) break;
+            model::SongSection sec;
+            sec.name = "Section " + std::to_string(d.nextSectionId);
+            sec.startBeat = a;
+            sec.endBeat = b;
+            std::uint32_t id = 0;
+            undo_.Do(model::MakeAddSection(d, sec, &id));
+            RenameSection(id);
+            break;
+        }
+        default: break;
+        }
+    });
+    if (pointer_.StateOf(stripId) == ui::ControlState::Hover && doc.sections.empty()) {
+        DrawTooltip(p, strip, "Drag here to mark a section (verse, chorus...) for stem export");
+    }
+
+    SetClip(strip);
+    const ui::Rect band{strip.x, strip.y + std::round(2 * s), strip.w, strip.h - std::round(4 * s)};
+    for (const model::SongSection& sec : doc.sections) {
+        const float x0 = std::round(beatToX(sec.startBeat)), x1 = std::round(beatToX(sec.endBeat));
+        if (x1 < strip.x || x0 > strip.Right()) continue;
+        const ui::Rect r{x0, band.y, std::max(2.0f, x1 - x0 - line), band.h};
+        const std::uint32_t id = sec.id;
+        const ui::WidgetId wid = ui::MakeWidgetId(kWPlaylistSection, id);
+        Interact(wid, r, [this, id](const ui::PointerEvent& e) {
+            const model::Project& d = undo_.Document();
+            const model::SongSection* cur = d.FindSection(id);
+            if (cur == nullptr) return;
+            const std::uint32_t bp = std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar);
+            const Snap snap = (e.mods & model::kModAlt) ? Snap::None : Snap::Bar;
+            switch (e.kind) {
+            case ui::PointerEventKind::DoubleClick: RenameSection(id); break;
+            case ui::PointerEventKind::RightClick: SectionMenu(id); break;
+            case ui::PointerEventKind::DragStart:
+                ++plGesture_;
+                plSectionFrom_ = cur->startBeat;
+                break;
+            case ui::PointerEventKind::Drag: {
+                const double delta = SnapBeat(PlBeatAtX(e.position.x) - PlBeatAtX(e.start.x), snap, bp);
+                model::SongSection moved = *cur;
+                const double len = cur->endBeat - cur->startBeat;
+                moved.startBeat = std::max(0.0, plSectionFrom_ + delta);
+                moved.endBeat = moved.startBeat + len;
+                if (auto edit = model::MakeSetSection(d, moved, PlKey("section-move"))) undo_.Do(std::move(edit), true);
+                break;
+            }
+            default: break;
+            }
+        });
+        const ui::ControlState cs = pointer_.StateOf(wid);
+        const ui::Color c = theme::PaletteColor(SectionColor(sec.kind));
+        p.FillRound(r, 3 * s, cs == ui::ControlState::Normal ? Darken(c, 0.25f) : Darken(c, 0.12f));
+        p.Fill({r.x, r.y, std::max(line, std::round(2 * s)), r.h}, c);
+        const std::string label = sec.name + (sec.kind != songfile::SectionKind::Other && model::ToKebab(sec.name).rfind(std::string(songfile::ToString(sec.kind)), 0) != 0
+                                                  ? "  " + KindLabel(sec.kind)
+                                                  : std::string());
+        smallBold_->Draw(list_, {r.x + std::round(7 * s), CentredY(r, *smallBold_)}, FitText(*smallBold_, label, r.w - 12 * s), theme::Sk().textOnColor);
+        if (cs == ui::ControlState::Hover) {
+            std::string tip = sec.name + "  (" + KindLabel(sec.kind) + ")";
+            for (const std::string& t : sec.tags) tip += "  #" + t;
+            DrawTooltip(p, r, tip + "  -  drag to move, double-click to rename, right-click for more");
+        }
+        // Edges: drag to resize.
+        for (int end = 0; end < 2; ++end) {
+            const float hx = end == 0 ? r.x : r.Right();
+            const ui::Rect handle{hx - std::round(4 * s), r.y, std::round(8 * s), r.h};
+            const ui::WidgetId hid = ui::MakeWidgetId(kWPlaylistSectionEdge, id, static_cast<std::uint32_t>(end));
+            Interact(hid, handle, [this, id, end](const ui::PointerEvent& e) {
+                if (e.kind == ui::PointerEventKind::DragStart) ++plGesture_;
+                if (e.kind != ui::PointerEventKind::Drag) return;
+                const model::Project& d = undo_.Document();
+                const model::SongSection* cur = d.FindSection(id);
+                if (cur == nullptr) return;
+                const Snap snap = (e.mods & model::kModAlt) ? Snap::None : Snap::Bar;
+                const double b = SnapBeat(PlBeatAtX(e.position.x), snap, std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar));
+                model::SongSection sized = *cur;
+                if (end == 0) sized.startBeat = std::clamp(b, 0.0, cur->endBeat - 0.25);
+                else sized.endBeat = std::max(b, cur->startBeat + 0.25);
+                if (auto edit = model::MakeSetSection(d, sized, PlKey("section-edge"))) undo_.Do(std::move(edit), true);
+            });
+            if (pointer_.StateOf(hid) != ui::ControlState::Normal) {
+                p.FillRound({hx - std::round(1.5f * s), r.y, std::round(3 * s), r.h}, s, theme::Sk().text);
+            }
+        }
+    }
+    // The section being marked.
+    if (plSectionNew_) {
+        const float x0 = std::round(beatToX(std::min(plSectionFrom_, plSectionTo_))), x1 = std::round(beatToX(std::max(plSectionFrom_, plSectionTo_)));
+        p.FillRound({x0, band.y, std::max(2.0f, x1 - x0), band.h}, 3 * s, theme::Sk().accentSoft);
+        p.StrokeRound({x0, band.y, std::max(2.0f, x1 - x0), band.h}, 3 * s, line, theme::Sk().accent);
+    }
+    ClearClip();
+}
+
+void DawApp::RenameSection(std::uint32_t id) {
+    const model::SongSection* sec = undo_.Document().FindSection(id);
+    if (sec == nullptr) return;
+    picker_.OpenText("Name the section (verse, chorus, breakdown...)", sec->name, [this, id](const std::string& typed) {
+        std::string name = typed;
+        name.erase(0, name.find_first_not_of(' '));
+        name.erase(name.find_last_not_of(' ') + 1);
+        const model::Project& d = undo_.Document();
+        const model::SongSection* cur = d.FindSection(id);
+        if (cur == nullptr || name.empty()) return;
+        model::SongSection renamed = *cur;
+        renamed.name = name;
+        // A name that says its kind sets the kind ("Chorus 2" is a chorus), unless one was chosen.
+        if (cur->kind == songfile::SectionKind::Other) {
+            const std::string kebab = model::ToKebab(name);
+            for (const songfile::SectionKind k : kSectionKinds) {
+                const std::string word(songfile::ToString(k));
+                if (k != songfile::SectionKind::Other && kebab.rfind(word, 0) == 0) renamed.kind = k;
+            }
+        }
+        undo_.Do(model::MakeSetSection(d, renamed));
+        DamageAll();
+    });
+    SDL_StartTextInput(window_);
+    DamageAll();
+}
+
+void DawApp::SectionMenu(std::uint32_t id) {
+    const model::SongSection* sec = undo_.Document().FindSection(id);
+    if (sec == nullptr) return;
+    std::vector<PickerItem> items;
+    items.push_back({"Rename", "double-click", [this, id] { RenameSection(id); }});
+    items.push_back({"Loop this section", "song mode", [this, id] {
+                         const model::Project& d = undo_.Document();
+                         const model::SongSection* cur = d.FindSection(id);
+                         if (cur == nullptr) return;
+                         model::SongMarkers m = d.markers;
+                         m.loop = true;
+                         m.loopStartBeat = cur->startBeat;
+                         m.loopEndBeat = cur->endBeat;
+                         undo_.Do(model::MakeSetMarkers(d, m));
+                         songMode_ = true;
+                         songPositionBeat_ = cur->startBeat;
+                         engine_.Seek(BeatFrame(songPositionBeat_));
+                         SyncWithDocument();
+                     }});
+    std::string tags;
+    for (const std::string& t : sec->tags) tags += (tags.empty() ? "" : " ") + t;
+    items.push_back({"Tags...", tags.empty() ? "none" : tags, [this, id] {
+                         const model::SongSection* cur = undo_.Document().FindSection(id);
+                         if (cur == nullptr) return;
+                         std::string now;
+                         for (const std::string& t : cur->tags) now += (now.empty() ? "" : ", ") + t;
+                         picker_.OpenText("Tags for the engine's rules (high-intensity, vocal...)", now, [this, id](const std::string& typed) {
+                             const model::Project& d = undo_.Document();
+                             const model::SongSection* c = d.FindSection(id);
+                             if (c == nullptr) return;
+                             model::SongSection tagged = *c;
+                             tagged.tags.clear();
+                             std::string word;
+                             auto flush = [&] {
+                                 const std::string k = model::ToKebab(word);
+                                 if (!k.empty() && std::find(tagged.tags.begin(), tagged.tags.end(), k) == tagged.tags.end()) tagged.tags.push_back(k);
+                                 word.clear();
+                             };
+                             for (const char ch : typed) {
+                                 if (ch == ',') flush();
+                                 else word += ch;
+                             }
+                             flush();
+                             undo_.Do(model::MakeSetSection(d, tagged));
+                             DamageAll();
+                         });
+                         SDL_StartTextInput(window_);
+                     }});
+    for (const songfile::SectionKind k : kSectionKinds) {
+        items.push_back({"Kind: " + KindLabel(k), k == sec->kind ? "current" : "", [this, id, k] {
+                             const model::Project& d = undo_.Document();
+                             const model::SongSection* cur = d.FindSection(id);
+                             if (cur == nullptr) return;
+                             model::SongSection kinded = *cur;
+                             kinded.kind = k;
+                             undo_.Do(model::MakeSetSection(d, kinded));
+                         }});
+    }
+    items.push_back({"Remove section " + sec->name, "", [this, id] { undo_.Do(model::MakeRemoveSection(undo_.Document(), id)); }});
+    picker_.Open(sec->name, std::move(items));
+    pickerRefresh_ = nullptr;
+    SDL_StartTextInput(window_);
+    DamageAll();
 }
 
 } // namespace rgsdaw::app

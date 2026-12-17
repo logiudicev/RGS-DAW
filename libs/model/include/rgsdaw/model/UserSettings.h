@@ -15,6 +15,7 @@ inline constexpr float kMaxUiZoom = 2.0f;
 struct UserSettings {
     float uiZoom = 1.0f;          // multiplies the display scale
     std::string skin = "default"; // skin name
+    std::string musicFolder;      // where stem export writes: <musicFolder>/songs/<song id>; empty = ask
     bool operator==(const UserSettings&) const = default;
 };
 

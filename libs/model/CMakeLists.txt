@@ -11,6 +11,7 @@ add_library(rgsdaw_model STATIC
     src/Timing.cpp
     src/Arrangement.cpp
     src/Inserts.cpp
+    src/Sections.cpp
     src/SongKeys.cpp
     src/NoteSelection.cpp)
 add_library(rgsdaw::model ALIAS rgsdaw_model)

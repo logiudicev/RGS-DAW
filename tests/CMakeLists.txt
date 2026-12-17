@@ -36,6 +36,7 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestSkinImages.cpp
     unit/daw/TestSkinEditorModel.cpp
     unit/daw/TestSongSchedule.cpp
+    unit/daw/TestStemExport.cpp
     unit/daw/TestPlaylistGeometry.cpp
     unit/dsp/TestEffects.cpp
     unit/dsp/TestTimeEffects.cpp
@@ -51,6 +52,7 @@ target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::daw_layout
     rgsdaw::daw_skin
     rgsdaw::daw_song
+    rgsdaw::daw_render
     rgsdaw::doctest)
 
 rgsdaw_set_warnings(rgsdaw_unit_tests)

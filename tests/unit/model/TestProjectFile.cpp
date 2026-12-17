@@ -208,6 +208,29 @@ TEST_CASE("a format 5 channel plugin becomes the first slot of its chain") {
     CHECK(*again.project == *r.project);
 }
 
+TEST_CASE("sections, stem buses and the song id round-trip; bad ones are reported") {
+    Project p = MakeProject();
+    p.buses[0].stem = rgsdaw::songfile::StemBus::Drums;
+    p.songId = "titans-main-theme";
+    p.sections = {{1, "Intro", rgsdaw::songfile::SectionKind::Intro, {}, 0.0, 8.0},
+                  {2, "Chorus", rgsdaw::songfile::SectionKind::Chorus, {"high-intensity", "vocal"}, 8.0, 24.5}};
+    p.nextSectionId = 3;
+    const auto r = ParseProjectJson(WriteProjectJson(p));
+    REQUIRE(r.errors.empty());
+    REQUIRE(r.project);
+    CHECK(*r.project == p);
+
+    const auto bad = ParseProjectJson(R"({"schemaVersion":8,"name":"x","nextTrackId":1,"tracks":[],"songId":"Not Kebab",
+        "nextBusId":3,"buses":[{"id":1,"name":"A","stem":"drums"},{"id":2,"name":"B","stem":"drums"}],
+        "nextSectionId":2,"sections":[{"id":1,"name":"V","kind":"versey","startBeat":8,"endBeat":4,"tags":["Bad Tag"]}]})");
+    CHECK_FALSE(bad.project);
+    CHECK(HasErrorAt(bad, "/songId"));
+    CHECK(HasErrorAt(bad, "/buses/1/stem"));
+    CHECK(HasErrorAt(bad, "/sections/0/kind"));
+    CHECK(HasErrorAt(bad, "/sections/0/endBeat"));
+    CHECK(HasErrorAt(bad, "/sections/0/tags/0"));
+}
+
 TEST_CASE("bad insert chains are reported at their paths") {
     const auto both = ParseProjectJson(R"({"schemaVersion":6,"name":"x","nextTrackId":2,"nextInsertId":3,"tracks":[
         {"id":1,"name":"A","source":"tone","inserts":[

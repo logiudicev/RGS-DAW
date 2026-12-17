@@ -10,6 +10,7 @@
 #include "WidgetIds.h"
 
 #include "rgsdaw/model/Edits.h"
+#include "rgsdaw/model/Sections.h"
 
 #include <SDL3/SDL.h>
 
@@ -47,6 +48,17 @@ void DawApp::ChooseRoute(std::uint32_t trackId, std::uint32_t busId) {
     DamageAll();
 }
 
+void DawApp::AddStemBuses() {
+    if (auto edit = model::MakeAddStemBuses(undo_.Document())) {
+        undo_.Do(std::move(edit));
+        pluginNote_ = "Stem buses added: route each channel into one (its Mixer output) to export it";
+    } else {
+        pluginNote_ = "The song already has every stem bus";
+    }
+    SyncWithDocument();
+    DamageAll();
+}
+
 void DawApp::BusMenu(std::uint32_t busId) {
     const model::MixerBus* b = undo_.Document().FindBus(busId);
     if (b == nullptr) return;
@@ -58,6 +70,17 @@ void DawApp::BusMenu(std::uint32_t busId) {
                          });
                          SDL_StartTextInput(window_);
                      }});
+    // Stem export: which fixed stem this bus exports as.
+    for (const songfile::StemBus stem : model::kStemBuses) {
+        const model::MixerBus* holder = undo_.Document().StemBusFor(stem);
+        const std::string detail = b->stem == stem ? "current" : (holder != nullptr ? "now " + holder->name : "");
+        items.push_back({"Stem: " + model::StemBusName(stem), detail, [this, busId, stem] {
+                             undo_.Do(model::MakeSetBusStem(undo_.Document(), busId, stem));
+                         }});
+    }
+    if (b->stem) {
+        items.push_back({"Not a stem", "an ordinary bus", [this, busId] { undo_.Do(model::MakeSetBusStem(undo_.Document(), busId, std::nullopt)); }});
+    }
     const char* names[] = {"Orange", "Blue", "Green", "Purple", "Yellow", "Teal", "Pink", "Amber"};
     for (std::uint8_t i = 0; i < 8; ++i) {
         items.push_back({std::string("Colour: ") + names[i], i == b->color ? "current" : "",
@@ -514,6 +537,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
         const ui::Rect nameR{strip.x + 3 * s, y - 2 * s, strip.w - 6 * s, smallBold_->LineHeight() + 4 * s};
         const ui::WidgetId nid = ui::MakeWidgetId(kWMixerBusName, bid);
         Interact(nid, nameR, [this, bid](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) controller_.SelectOwner(model::InsertOwner::ForBus(bid)); // like anywhere on the strip
             if (e.kind == ui::PointerEventKind::DoubleClick) {
                 picker_.OpenText("Bus name", undo_.Document().BusName(bid), [this, bid](const std::string& typed) {
                     undo_.Do(model::MakeRenameBus(undo_.Document(), bid, typed));
@@ -528,10 +552,12 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
         const std::string name = FitText(*smallBold_, bus.name, strip.w - 10 * s);
         smallBold_->Draw(list_, {std::round(strip.x + (strip.w - smallBold_->Measure(name)) * 0.5f), y}, name,
                          bus.muted ? theme::Sk().textDim : theme::Sk().text);
-        if (pointer_.StateOf(nid) == ui::ControlState::Hover) DrawTooltip(p, nameR, "Double-click to rename - right-click for colour or remove");
+        if (pointer_.StateOf(nid) == ui::ControlState::Hover) DrawTooltip(p, nameR, "Double-click to rename - right-click for its stem, colour or remove");
         y += smallBold_->LineHeight() + std::round(6 * s);
-        const char* kind = "BUS";
-        small_->Draw(list_, {std::round(strip.x + (strip.w - small_->Measure(kind)) * 0.5f), y}, kind, theme::Sk().textFaint);
+        // A stem bus says which stem it exports as.
+        const std::string kind = bus.stem ? "STEM " + std::string(songfile::ToString(*bus.stem)) : std::string("BUS");
+        small_->Draw(list_, {std::round(strip.x + (strip.w - small_->Measure(kind)) * 0.5f), y}, FitText(*small_, kind, strip.w - 6 * s),
+                     bus.stem ? theme::Sk().accent : theme::Sk().textFaint);
         y += small_->LineHeight() + std::round(6 * s);
 
         const float bottomH = std::round(36 * s);
@@ -626,6 +652,18 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
                 undo_.Do(model::MakeAddBus(undo_.Document()));
                 SyncWithDocument();
             }
+            if (e.kind == ui::PointerEventKind::RightClick) {
+                std::vector<PickerItem> items;
+                items.push_back({"Add a bus", "click", [this] {
+                                     undo_.Do(model::MakeAddBus(undo_.Document()));
+                                     SyncWithDocument();
+                                 }});
+                items.push_back({"Add the stem buses", "Drums, Guitars, Bass, Leads, Vocals", [this] { AddStemBuses(); }});
+                picker_.Open("Mixer", std::move(items));
+                pickerRefresh_ = nullptr;
+                SDL_StartTextInput(window_);
+                DamageAll();
+            }
             wheel(e);
         });
         const ui::ControlState as = pointer_.StateOf(aid);
@@ -635,7 +673,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
         const ui::Color pc = as == ui::ControlState::Normal ? theme::Sk().textDim : theme::Sk().text;
         p.Line({cx - a, cy}, {cx + a, cy}, std::max(1.5f, 2 * s), pc);
         p.Line({cx, cy - a}, {cx, cy + a}, std::max(1.5f, 2 * s), pc);
-        if (as == ui::ControlState::Hover) DrawTooltip(p, add, "Add a bus");
+        if (as == ui::ControlState::Hover) DrawTooltip(p, add, "Add a bus - right-click to add the stem buses");
     }
 
     if (content > body.w) {

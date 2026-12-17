@@ -22,7 +22,7 @@ namespace rgsdaw::model {
 // (steps and notes) and playlist clips. 3: playlist lanes and markers.
 // 4: mixer buses and sends. 5: channel instruments. 6: insert chains on channels, buses and Master
 // (format 5's single "plugin" becomes slot 1). Older files still load.
-inline constexpr int kProjectSchemaVersion = 7;
+inline constexpr int kProjectSchemaVersion = 8;
 inline constexpr std::string_view kProjectFileName = "project.json";
 inline constexpr std::string_view kTakesFolderName = "takes";
 

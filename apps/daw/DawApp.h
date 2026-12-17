@@ -24,6 +24,7 @@
 #include "rgsdaw/audio/Recorder.h"
 #include "rgsdaw/dsp/Effect.h"
 #include "rgsdaw/dsp/Sampler.h"
+#include "StemExport.h"
 #include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/NoteSelection.h"
 #include "rgsdaw/model/Controller.h"
@@ -36,6 +37,7 @@
 #include "rgsdaw/ui/Text.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -82,6 +84,8 @@ private:
     void Quit() override;
     void NewProject() override;
     void SaveProject() override;
+    void ExportStems() override;
+    void AddStemBuses() override;
     void SaveProjectAs() override;
     void OpenProject() override;
     void ToggleRecord() override;
@@ -146,6 +150,7 @@ private:
     void SkinEditorUseImageFile(const std::string& slot, const std::filesystem::path& file);
     // Asks for a file: the system dialog where there is one, else a path prompt.
     // `done` runs on the UI thread with the chosen path.
+    void AskForFolder(const std::string& title, const std::string& suggested, std::function<void(const std::string&)> done);
     void AskForFile(bool save, const std::string& title, const std::string& suggested,
                     std::function<void(const std::string&)> done);
     void PollFileDialog();
@@ -187,7 +192,6 @@ private:
     std::map<std::uint32_t, std::shared_ptr<dsp::Effect>> effects_;
     void SyncEffects();
     std::shared_ptr<dsp::Effect> EffectFor(std::uint32_t slotId) const;
-    std::vector<std::shared_ptr<audio::InsertProcessor>> BuildInsertChain(const std::vector<model::InsertSlot>& slots) const;
 
     // Sampler channels: one sampler per channel, made again when its sample
     // changes; samples loaded once per file (with their waveform).
@@ -250,6 +254,7 @@ private:
     } effectEditor_;
     bool effectMetersLive_ = false;
     double effectsRate_ = 0.0; // the rate effects_ were prepared at
+    bool exporting_ = false;    // stem export has the plugins: the live graph leaves them out
     // Reads the open effect's meters; damages if they moved. True while they show something.
     bool UpdateEffectMeters();
     void InsertMenu(model::InsertOwner owner, std::uint32_t slotId);
@@ -417,6 +422,31 @@ private:
     std::vector<std::uint32_t> plSwept_;             // clips a Delete/Mute sweep already touched
     float plLaneDragStart_ = 0.0f;
     double plRulerDragStart_ = 0.0;
+    // The section strip: a section being marked (drag), or one being moved.
+    bool plSectionNew_ = false;
+    double plSectionFrom_ = 0.0, plSectionTo_ = 0.0;
+    void DrawSectionStrip(ui::Painter& p, const ui::Rect& strip, const ui::Rect& head, float gridX, float ppb);
+    void RenameSection(std::uint32_t id);
+
+    // Stem export: the window, and the export running on a worker thread.
+    struct ExportWindowState {
+        bool open = false;
+        bool running = false;
+        std::thread worker;
+        std::atomic<double> progress{0.0};
+        std::atomic<bool> cancel{false};
+        std::atomic<bool> done{false};
+        std::mutex mutex;
+        std::optional<StemExportResult> finished; // set by the worker (under mutex)
+        std::optional<StemExportResult> result;   // the last export's, shown in the window
+        std::string folder;                        // where it's writing
+    } exportWin_;
+    std::filesystem::path ExportSongFolder() const;
+    void ChooseMusicFolder(bool thenExport);
+    void StartExport();
+    void PollExport();
+    void DrawExportWindow(ui::Painter& p);
+    void SectionMenu(std::uint32_t id);
     std::optional<PanelId> focusPanel_;              // the panel clicked last: its keys apply
     void DrawPlaylistToolbar(ui::Painter& p, const ui::Rect& r);
     // Mixer routing: a picker of where a channel (trackId) or bus (busId) can go.

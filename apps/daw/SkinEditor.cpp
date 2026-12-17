@@ -367,6 +367,33 @@ void DawApp::AskForFile(bool save, const std::string& title, const std::string& 
     else SDL_ShowOpenFileDialog(callback, this, window_, nullptr, 0, location.empty() ? nullptr : location.c_str(), false);
 }
 
+// The same for a folder (falls back to typing its path, as AskForFile does).
+void DawApp::AskForFolder(const std::string& title, const std::string& suggested, std::function<void(const std::string&)> done) {
+    {
+        std::lock_guard<std::mutex> lock(fileDialogMutex_);
+        fileDialogDone_ = std::move(done);
+        fileDialogResult_.reset();
+        fileDialogTitle_ = title;
+        fileDialogSuggested_ = suggested;
+    }
+    auto callback = [](void* user, const char* const* files, int) {
+        auto* app = static_cast<DawApp*>(user);
+        {
+            std::lock_guard<std::mutex> lock(app->fileDialogMutex_);
+            if (files == nullptr) app->fileDialogResult_ = std::string();
+            else if (files[0] == nullptr) app->fileDialogDone_ = nullptr;
+            else app->fileDialogResult_ = std::string(files[0]);
+        }
+        app->WakeUi();
+    };
+    if (std::getenv("RGSDAW_NO_FILE_DIALOG") != nullptr) {
+        callback(this, nullptr, 0);
+        return;
+    }
+    const std::string location = suggested;
+    SDL_ShowOpenFolderDialog(callback, this, window_, location.empty() ? nullptr : location.c_str(), false);
+}
+
 void DawApp::PollFileDialog() {
     std::function<void(const std::string&)> done;
     std::string result, title, suggested;

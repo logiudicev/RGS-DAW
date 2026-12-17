@@ -1,0 +1,83 @@
+#pragma once
+// Stem export: the song's sections, each rendered per stem bus with its tail,
+// into a song folder (stems/<section>/<stem>.wav and song.json) the engine
+// plays from. No UI and no live session: everything it needs comes in.
+//
+// For each section and stem bus:
+//   - only the channels whose output reaches that stem bus play (sends still
+//     reach shared buses, so a shared reverb returns only this stem's sends);
+//   - notes and audio inside the section play; nothing after its end;
+//   - Master's inserts stay on except limiters (the engine limits whatever
+//     plays), and Master's fader applies;
+//   - it renders past the end until the stem's tail has died away (below the
+//     silence level) or the longest tail allowed.
+// Every stem in a section is cut to one length: the section plus its longest
+// tail. A stem silent all through a section isn't written or listed.
+//
+// The folder is written all at once: stems render into a staging folder,
+// which replaces stems/ only when everything has rendered; song.json is
+// written last (atomically). A failed or cancelled export leaves the old
+// export as it was.
+
+#include "MixGraph.h"
+
+#include "rgsdaw/audio/RenderGraph.h"
+#include "rgsdaw/model/Project.h"
+#include "rgsdaw/songfile/SongManifest.h"
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace rgsdaw::app {
+
+struct StemExportSettings {
+    std::filesystem::path songFolder;    // <music>/songs/<song-id>
+    std::filesystem::path projectFolder; // noted in source/ so the engine side can find the DAW project
+    double sampleRate = 48000.0;
+    double maxTailSeconds = 10.0;
+    double silenceDb = -80.0; // a tail ends, and a stem counts as silent, below this
+    double preRollSeconds = 0.0; // silence run through each render first (to settle plugins that carry state)
+};
+
+struct StemExportSources {
+    // Called for every render: insert and instrument processors that start
+    // clean (fresh effects and samplers). Plugins may be the live ones; the
+    // pre-roll settles them.
+    std::function<MixProcessors()> processors;
+    // A channel's whole take in memory, or null.
+    std::function<std::shared_ptr<const audio::Clip>(const model::Track&)> take;
+};
+
+struct StemExportResult {
+    bool ok = false;
+    bool cancelled = false;
+    std::string error;                 // why it failed
+    std::vector<std::string> warnings; // it exported, but look at these
+    songfile::SongManifest manifest;   // what was written
+    std::vector<std::filesystem::path> files;
+};
+
+// Reports progress 0..1; returning false cancels.
+using StemExportProgress = std::function<bool(double)>;
+
+StemExportResult ExportStems(const model::Project& project, const StemExportSettings& settings, const StemExportSources& sources,
+                             const StemExportProgress& progress = {});
+
+// What an export would do, for the export window: the sections, the stem
+// buses, and the channels that reach no stem bus (they won't be exported).
+struct StemExportPlan {
+    std::vector<std::string> sectionIds;
+    std::vector<songfile::StemBus> stems;
+    std::vector<std::string> unrouted; // channel names
+    std::string problem;               // why it can't export yet, or empty
+};
+StemExportPlan PlanStemExport(const model::Project& project);
+
+// The schedule of a whole song cut to one section: notes starting before
+// `end` (ending by `end` at the latest) and audio inside it.
+audio::TrackSchedule CutSchedule(const audio::TrackSchedule& schedule, std::uint64_t start, std::uint64_t end);
+
+} // namespace rgsdaw::app

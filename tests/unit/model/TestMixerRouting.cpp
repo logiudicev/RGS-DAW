@@ -105,7 +105,7 @@ TEST_CASE("bus fader, pan and mute stay in range; drags merge") {
 
 TEST_CASE("buses, outputs and sends save and load; broken routing is refused") {
     Project p = TwoChannels();
-    p.buses = {{1, "Drums", 2, -3.0f, 0.25f, false, 2, {}}, {2, "Glue", 5, 0.0f, 0.0f, true, kMasterBus, {}}};
+    p.buses = {{1, "Drums", 2, -3.0f, 0.25f, false, 2, {}, rgsdaw::songfile::StemBus::Drums}, {2, "Glue", 5, 0.0f, 0.0f, true, kMasterBus, {}, std::nullopt}};
     p.nextBusId = 3;
     p.tracks[0].outputBus = 1;
     p.tracks[1].sends = {{2, -9.0f, true}};

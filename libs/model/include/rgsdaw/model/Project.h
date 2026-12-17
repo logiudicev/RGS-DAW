@@ -4,6 +4,7 @@
 
 #include "rgsdaw/model/Scales.h"
 #include "rgsdaw/model/Timing.h"
+#include "rgsdaw/songfile/Enums.h"
 
 #include <cstdint>
 #include <optional>
@@ -74,6 +75,9 @@ struct MixerBus {
     bool muted = false;
     std::uint32_t outputBus = 0; // 0 = Master
     std::vector<InsertSlot> inserts;
+    // A stem bus: everything routed through it exports as this stem (one of
+    // the fixed buses every song uses). Unset: an ordinary bus.
+    std::optional<songfile::StemBus> stem;
     bool operator==(const MixerBus&) const = default;
 };
 inline constexpr std::uint32_t kMasterBus = 0;
@@ -190,6 +194,19 @@ struct SongMarkers {
 };
 inline constexpr float kMinLaneHeight = 24.0f, kMaxLaneHeight = 160.0f;
 
+// A section of the song, marked on the Playlist: what stem export cuts into
+// a manifest section (rendered with its tail), with its kind and tags for the
+// engine's rules. Sections may overlap (an alternate take of a chorus).
+struct SongSection {
+    std::uint32_t id = 0;
+    std::string name;      // "Verse A"; its export id is the kebab-case form ("verse-a")
+    songfile::SectionKind kind = songfile::SectionKind::Other;
+    std::vector<std::string> tags; // kebab-case ("high-intensity")
+    double startBeat = 0.0;
+    double endBeat = 16.0;  // > startBeat
+    bool operator==(const SongSection&) const = default;
+};
+
 inline constexpr double kMinTempo = 20.0;
 inline constexpr double kMaxTempo = 400.0;
 inline constexpr std::uint32_t kMaxPlaylistLanes = 500;
@@ -213,7 +230,15 @@ struct Project {
     std::uint32_t nextBusId = 1;
     std::vector<InsertSlot> masterInserts;
     std::uint32_t nextInsertId = 1;   // insert slot ids, project-wide
+    std::vector<SongSection> sections; // sorted by start
+    std::uint32_t nextSectionId = 1;
+    std::string songId;               // the manifest's song id; empty: made from the name
     bool operator==(const Project&) const = default;
+
+    const SongSection* FindSection(std::uint32_t id) const noexcept;
+    // The song id stem export uses: songId, else the name in kebab-case.
+    std::string ExportSongId() const;
+    const MixerBus* StemBusFor(songfile::StemBus stem) const noexcept;
 
     // An owner's insert chain, or nullptr if the owner doesn't exist.
     std::vector<InsertSlot>* InsertsOf(InsertOwner owner) noexcept;

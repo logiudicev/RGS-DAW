@@ -64,6 +64,19 @@ std::unique_ptr<Edit> MakeSetMonitoring(const Project& project, std::uint32_t tr
 // before and after the change; a run of the same mergeable edit (a drag) is
 // one undo step. Each returns null when nothing would change.
 std::unique_ptr<Edit> MakeSnapshotEdit(Project before, Project after, std::string name, std::string mergeKey = {});
+
+// Song sections (Sections.h). A section needs a name, a range with end after
+// start, and kebab-case tags; its id comes from nextSectionId.
+std::unique_ptr<Edit> MakeAddSection(const Project& project, SongSection section, std::uint32_t* newId = nullptr);
+// Replaces the section with the same id (name, kind, tags or range); a drag passes one mergeKey.
+std::unique_ptr<Edit> MakeSetSection(const Project& project, const SongSection& section, std::string mergeKey = {});
+std::unique_ptr<Edit> MakeRemoveSection(const Project& project, std::uint32_t sectionId);
+// A bus becomes a stem bus (taking the stem from any other bus), or an ordinary one.
+std::unique_ptr<Edit> MakeSetBusStem(const Project& project, std::uint32_t busId, std::optional<songfile::StemBus> stem);
+// Adds the fixed stem buses (Drums, Guitars, Bass, Leads, Vocals) the song lacks.
+std::unique_ptr<Edit> MakeAddStemBuses(const Project& project);
+// The manifest's song id: kebab-case, or empty for "from the name".
+std::unique_ptr<Edit> MakeSetSongId(const Project& project, std::string songId);
 std::unique_ptr<Edit> MakeSetTempo(const Project& project, double bpm);
 std::unique_ptr<Edit> MakeSetTimeSignature(const Project& project, TimeSignature ts);
 std::unique_ptr<Edit> MakeSetProjectKey(const Project& project, MusicalKey key);

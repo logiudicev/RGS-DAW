@@ -1,4 +1,5 @@
 #include "rgsdaw/model/ProjectFile.h"
+#include "rgsdaw/model/Sections.h"
 
 #include <nlohmann/json.hpp>
 
@@ -532,7 +533,7 @@ void ReadMixer(Reader& r, const Json& root, Project& p) {
                     r.Error(path, "must be an object");
                     continue;
                 }
-                r.RejectUnknown(j, path, {"id", "name", "color", "gainDb", "pan", "muted", "output", "inserts"});
+                r.RejectUnknown(j, path, {"id", "name", "color", "gainDb", "pan", "muted", "output", "inserts", "stem"});
                 MixerBus b;
                 std::int64_t v = 0;
                 if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) b.id = static_cast<std::uint32_t>(v);
@@ -545,6 +546,12 @@ void ReadMixer(Reader& r, const Json& root, Project& p) {
                 r.Bool(r.Get(j, path, "muted", false), path + "/muted", b.muted);
                 if (r.Integer(r.Get(j, path, "output", false), path + "/output", 0, 0xFFFFFFFF, v)) b.outputBus = static_cast<std::uint32_t>(v);
                 ReadInserts(r, r.Get(j, path, "inserts", false), path + "/inserts", b.inserts);
+                std::string stem;
+                if (r.String(r.Get(j, path, "stem", false), path + "/stem", stem)) {
+                    if (const auto parsed = songfile::ParseStemBus(stem); parsed && *parsed != songfile::StemBus::Other) b.stem = parsed;
+                    else r.Error(path + "/stem", "must be drums, guitars, bass, leads or vocals");
+                    if (b.stem && p.StemBusFor(*b.stem) != nullptr) r.Error(path + "/stem", "another bus is already the " + stem + " stem");
+                }
                 p.buses.push_back(std::move(b));
             }
         }
@@ -677,12 +684,78 @@ std::string WriteProjectJson(const Project& p) {
         Json j{{"id", b.id}, {"name", b.name}, {"color", b.color}, {"gainDb", b.gainDb}, {"pan", b.pan}, {"muted", b.muted}};
         if (b.outputBus != kMasterBus) j["output"] = b.outputBus;
         if (!b.inserts.empty()) j["inserts"] = InsertsJson(b.inserts);
+        if (b.stem) j["stem"] = std::string(songfile::ToString(*b.stem));
         buses.push_back(std::move(j));
     }
     if (!buses.empty()) root["buses"] = std::move(buses);
     if (!p.masterInserts.empty()) root["masterInserts"] = InsertsJson(p.masterInserts);
     root["nextInsertId"] = p.nextInsertId;
+    if (!p.songId.empty()) root["songId"] = p.songId;
+    root["nextSectionId"] = p.nextSectionId;
+    if (!p.sections.empty()) {
+        Json sections = Json::array();
+        for (const SongSection& sec : p.sections) {
+            Json j{{"id", sec.id}, {"name", sec.name}, {"kind", std::string(songfile::ToString(sec.kind))}, {"startBeat", sec.startBeat},
+                   {"endBeat", sec.endBeat}};
+            if (!sec.tags.empty()) j["tags"] = sec.tags;
+            sections.push_back(std::move(j));
+        }
+        root["sections"] = std::move(sections);
+    }
     return root.dump(2) + "\n";
+}
+
+// Song id and sections (format 8).
+void ReadSections(Reader& r, const Json& root, Project& p) {
+    if (r.String(r.Get(root, "", "songId", false), "/songId", p.songId) && ToKebab(p.songId) != p.songId) {
+        r.Error("/songId", "must be kebab-case (lowercase letters and digits, single dashes between)");
+    }
+    std::int64_t next = 1;
+    if (r.Integer(r.Get(root, "", "nextSectionId", false), "/nextSectionId", 1, 0xFFFFFFFF, next)) p.nextSectionId = static_cast<std::uint32_t>(next);
+    const Json* sections = r.Get(root, "", "sections", false);
+    if (sections == nullptr) return;
+    if (!sections->is_array()) {
+        r.Error("/sections", "must be an array");
+        return;
+    }
+    for (std::size_t i = 0; i < sections->size(); ++i) {
+        const std::string path = "/sections/" + std::to_string(i);
+        const Json& j = (*sections)[i];
+        if (!j.is_object()) {
+            r.Error(path, "must be an object");
+            continue;
+        }
+        r.RejectUnknown(j, path, {"id", "name", "kind", "tags", "startBeat", "endBeat"});
+        SongSection sec;
+        std::int64_t v = 0;
+        if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) sec.id = static_cast<std::uint32_t>(v);
+        if (sec.id != 0 && p.FindSection(sec.id) != nullptr) r.Error(path + "/id", "duplicate section id");
+        if (sec.id >= p.nextSectionId) r.Error(path + "/id", "must be below nextSectionId");
+        if (r.String(r.Get(j, path, "name", true), path + "/name", sec.name) && sec.name.empty()) r.Error(path + "/name", "must not be empty");
+        std::string kind;
+        if (r.String(r.Get(j, path, "kind", false), path + "/kind", kind)) {
+            if (const auto k = songfile::ParseSectionKind(kind)) sec.kind = *k;
+            else r.Error(path + "/kind", "unknown section kind \"" + kind + "\"");
+        }
+        if (const Json* tags = r.Get(j, path, "tags", false)) {
+            if (!tags->is_array()) r.Error(path + "/tags", "must be an array of strings");
+            else {
+                for (std::size_t t = 0; t < tags->size(); ++t) {
+                    const Json& tag = (*tags)[t];
+                    if (!tag.is_string() || ToKebab(tag.get<std::string>()) != tag.get<std::string>() || tag.get<std::string>().empty()) {
+                        r.Error(path + "/tags/" + std::to_string(t), "must be a kebab-case string");
+                    } else {
+                        sec.tags.push_back(tag.get<std::string>());
+                    }
+                }
+            }
+        }
+        Double(r, r.Get(j, path, "startBeat", true), path + "/startBeat", 0.0, 1e7, sec.startBeat);
+        Double(r, r.Get(j, path, "endBeat", true), path + "/endBeat", 0.0, 1e7, sec.endBeat);
+        if (!(sec.endBeat > sec.startBeat)) r.Error(path + "/endBeat", "must be after startBeat");
+        p.sections.push_back(std::move(sec));
+    }
+    std::stable_sort(p.sections.begin(), p.sections.end(), [](const SongSection& a, const SongSection& b) { return a.startBeat < b.startBeat; });
 }
 
 ProjectLoadResult ParseProjectJson(std::string_view text) {
@@ -702,7 +775,7 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
     }
     r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks", "tempo", "masterGainDb", "timeSignature", "key",
                                "nextPatternId", "patterns", "nextClipId", "clips", "lanes", "markers", "nextBusId", "buses",
-                               "masterInserts", "nextInsertId"});
+                               "masterInserts", "nextInsertId", "songId", "nextSectionId", "sections"});
 
     Project p;
     p.tracks.clear();
@@ -752,6 +825,7 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
             }
         }
     }
+    ReadSections(r, root, p);
     if (result.errors.empty()) result.project = std::move(p);
     return result;
 }
