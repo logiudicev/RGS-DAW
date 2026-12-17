@@ -27,11 +27,16 @@ public:
     virtual void OpenPalette() = 0;
     virtual void Quit() = 0;
     // Plugin actions (step 7). Default: not available.
-    virtual void ChoosePlugin(std::uint32_t trackId) { (void)trackId; }
+    // Mixer insert chains: opens the chooser of effects and plugins for an
+    // owner's chain; opens a slot's editor (our effect's panel or the plugin's
+    // window); reloads a crashed plugin slot.
+    virtual void ChooseInsert(InsertOwner owner) { (void)owner; }
     virtual bool CanChoosePlugin() const { return false; }
-    virtual void OpenPluginEditor(std::uint32_t trackId) { (void)trackId; }
-    virtual void ReloadPlugin(std::uint32_t trackId) { (void)trackId; }
-    virtual bool PluginNeedsReload(std::uint32_t trackId) const { (void)trackId; return false; }
+    virtual void OpenInsertEditor(InsertOwner owner, std::uint32_t slotId) { (void)owner; (void)slotId; }
+    virtual void ReloadInsert(InsertOwner owner, std::uint32_t slotId) { (void)owner; (void)slotId; }
+    virtual bool InsertNeedsReload(InsertOwner owner, std::uint32_t slotId) const { (void)owner; (void)slotId; return false; }
+    // What a slot is called in the Mixer and in undo text ("EQ", a plugin's name).
+    virtual std::string InsertLabel(const InsertSlot& slot) const { return slot.plugin ? slot.plugin->name : slot.effect; }
     // The channel's instrument: the same, for the plugin that makes its sound.
     virtual void ChooseInstrument(std::uint32_t trackId) { (void)trackId; }
     virtual void OpenInstrumentEditor(std::uint32_t trackId) { (void)trackId; }
@@ -90,7 +95,21 @@ public:
 
     // Selection is UI state: not saved, not undoable.
     std::optional<std::uint32_t> SelectedTrack() const noexcept { return selected_; }
-    void Select(std::optional<std::uint32_t> trackId) noexcept { selected_ = trackId; }
+    // Selecting a channel also makes it the Mixer's selected insert owner.
+    void Select(std::optional<std::uint32_t> trackId) noexcept {
+        selected_ = trackId;
+        mixerOwner_.reset();
+        selectedInsert_.reset();
+    }
+
+    // Mixer insert chains: whose chain the Mixer shows (a bus or Master when
+    // picked there, else the selected channel), and the selected slot in it.
+    InsertOwner SelectedOwner() const noexcept;
+    void SelectOwner(InsertOwner owner) noexcept;
+    std::optional<std::uint32_t> SelectedInsert() const noexcept; // only if it's in the owner's chain
+    void SelectInsert(std::optional<std::uint32_t> slotId) noexcept { selectedInsert_ = slotId; }
+    // Adds to the selected owner's chain (after the selected slot, else last) and selects it.
+    void AddInsert(InsertSlot slot);
 
     // The pattern the Channel Rack and Piano Roll show (UI state).
     std::uint32_t SelectedPattern() const noexcept { return selectedPattern_; }
@@ -100,7 +119,6 @@ public:
 
     // Adds a track with a default name and tone; selects it.
     void AddTrack();
-    void SetPluginForSelected(std::optional<PluginRef> plugin);
     void SetInstrumentForSelected(std::optional<PluginRef> instrument);
     // A new channel after the selected one, named after the instrument and playing it (one undo step).
     void AddInstrumentChannel(const PluginRef& instrument);
@@ -127,6 +145,9 @@ private:
     AppServices& services_;
     CommandRegistry commands_;
     std::optional<std::uint32_t> selected_;
+    std::optional<InsertOwner> mixerOwner_;
+    std::optional<std::uint32_t> selectedInsert_;
+    const InsertSlot* SelectedSlot() const noexcept;
     std::uint32_t selectedPattern_ = 1;
 };
 

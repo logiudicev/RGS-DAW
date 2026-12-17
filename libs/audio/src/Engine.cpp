@@ -353,9 +353,7 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
             continue;
         }
 
-        if (track.insert) {
-            track.insert->Process(scratchL, scratchR, frames);
-        }
+        for (const auto& insert : track.inserts) insert->Process(scratchL, scratchR, frames);
 
         // Fader, mute and pan, ramped across the chunk so changes never click.
         // Mono sources use constant-power pan: centred, both speakers get the
@@ -424,6 +422,7 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         float gl = startLR.left, gr = startLR.right, peakL = 0.0f, peakR = 0.0f;
         float* inL = bus.left.data();
         float* inR = bus.right.data();
+        for (const auto& insert : bus.inserts) insert->Process(inL, inR, frames);
         for (std::uint32_t i = 0; i < frames; ++i) {
             gl += stepL;
             gr += stepR;
@@ -442,6 +441,10 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         }
         bus.appliedPan = targetLR;
     }
+
+    // Master's insert chain, on the whole mix (a chunk is never longer than
+    // maxBlockFrames, which effects are prepared for).
+    for (const auto& insert : graph.masterInserts) insert->Process(left, right, frames);
 }
 
 void Engine::AddSend(RenderGraph& graph, SendNode& send, const float* srcL, const float* srcR, PanGains pan,

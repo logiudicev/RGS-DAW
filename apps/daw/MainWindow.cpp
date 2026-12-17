@@ -227,6 +227,10 @@ void DawApp::DrawFrame() {
     DrawStatusBar(p, l.status);
 
     FlushTooltip(p);
+    if (effectEditor_.open) {
+        DrawEffectEditor(p);
+        FlushTooltip(p);
+    }
     if (skinEditor_.open) {
         DrawSkinEditor(p);
         FlushTooltip(p);
@@ -662,6 +666,22 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         item.trackId = id;
         sections[2].push_back(std::move(item));
     }
+    // Our own effects come first in Effects.
+    for (const dsp::EffectType& t : dsp::EffectTypes()) {
+        const std::string typeId = t.id;
+        sections[4].push_back({t.name, "Built-in", theme::Sk().textFaint,
+                               [this, typeId] {
+                                   model::InsertSlot slot;
+                                   slot.effect = typeId;
+                                   const model::InsertOwner owner = controller_.SelectedOwner();
+                                   controller_.AddInsert(slot);
+                                   if (auto id = controller_.SelectedInsert()) {
+                                       SyncWithDocument();
+                                       OpenInsertEditor(owner, *id);
+                                   }
+                               },
+                               std::string("Add ") + t.name + " to the selected Mixer strip's effects"});
+    }
 #if RGSDAW_HAVE_PLUGINS
     {
         std::lock_guard lock(scanMutex_);
@@ -675,10 +695,11 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
             } else {
                 sections[4].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
                                        [this, ref] {
-                                           if (!controller_.SelectedTrack()) return;
-                                           controller_.SetPluginForSelected(ref);
+                                           model::InsertSlot slot;
+                                           slot.plugin = ref;
+                                           controller_.AddInsert(slot);
                                        },
-                                       "Add " + pi.name + " to the selected channel's insert" + WindowsNote(pi)});
+                                       "Add " + pi.name + " to the selected Mixer strip's effects" + WindowsNote(pi)});
             }
         }
     }

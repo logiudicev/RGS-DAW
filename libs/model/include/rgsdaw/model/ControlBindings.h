@@ -25,10 +25,6 @@ inline constexpr ControlBinding kControlBindings[] = {
     {"channel.pan_reset", "track.pan_centre", true},     // double-click the pan knob
     {"channel.pan_wheel_left", "track.pan_left", true},
     {"channel.pan_wheel_right", "track.pan_right", true},
-    {"channel.plugin_slot", "plugin.choose", true},
-    {"channel.plugin_window", "plugin.open_editor", true},
-    {"channel.plugin_reload", "plugin.reload", true},
-    {"channel.plugin_remove", "plugin.remove", true},
     {"channel.instrument_slot", "instrument.choose", true},
     {"channel.instrument_window", "instrument.open_editor", true},
     {"channel.instrument_reload", "instrument.reload", true},

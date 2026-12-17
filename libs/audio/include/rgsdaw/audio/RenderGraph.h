@@ -137,7 +137,9 @@ struct TrackNode {
     float gain = 1.0f;             // linear fader gain
     float pan = 0.0f;              // -1 .. +1
     bool muted = false;
-    std::shared_ptr<InsertProcessor> insert; // optional; released on the UI thread with the graph
+    // The Mixer insert chain, top to bottom (our effects and plugin slots);
+    // released on the UI thread with the graph.
+    std::vector<std::shared_ptr<InsertProcessor>> inserts;
     // Optional: makes the channel's sound from its scheduled notes (and the
     // preview note), in place of the built-in voice and the source.
     std::shared_ptr<InstrumentProcessor> instrument;
@@ -171,6 +173,7 @@ struct BusNode {
     bool muted = false;
     std::int32_t outputIndex = -1; // -1 = Master, else a LATER index into buses
     std::uint32_t meterSlot = 0xFFFFFFFFu;
+    std::vector<std::shared_ptr<InsertProcessor>> inserts; // on the bus's sum, before its fader
     std::vector<float> left, right; // sized maxBlockFrames by Prepare()
     // Audio-thread state, carried over by id.
     PanGains appliedPan{-1.0f, -1.0f};
@@ -179,6 +182,7 @@ struct BusNode {
 struct RenderGraph {
     double sampleRate = 48000.0;
     float masterGain = 1.0f;             // linear, applied after the track mix (ramped)
+    std::vector<std::shared_ptr<InsertProcessor>> masterInserts; // on the mix, before the master volume
     std::uint32_t maxBlockFrames = 1024; // scratch size; longer device blocks are split
     // Transport for a sequenced song (frames). Play starts at startFrame; with
     // loop on, playback wraps from loopEnd to loopStart; otherwise it stops at

@@ -30,9 +30,10 @@ add_executable(rgs-daw
     ChannelRack.cpp
     Playlist.cpp
     PianoRoll.cpp
-    Mixer.cpp)
+    Mixer.cpp
+    Inserts.cpp)
 
-target_link_libraries(rgs-daw PRIVATE rgsdaw::core rgsdaw::ui rgsdaw::audio rgsdaw::model rgsdaw::daw_layout rgsdaw::daw_skin rgsdaw::daw_song)
+target_link_libraries(rgs-daw PRIVATE rgsdaw::core rgsdaw::ui rgsdaw::audio rgsdaw::dsp rgsdaw::model rgsdaw::daw_layout rgsdaw::daw_skin rgsdaw::daw_song)
 rgsdaw_set_warnings(rgs-daw)
 set_target_properties(rgs-daw PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(TARGET rgsdaw::plugins)

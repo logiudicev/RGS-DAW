@@ -115,7 +115,7 @@ void DawApp::OpenPalette() {
         items.push_back({c->title, hint, [this, id] { controller_.Commands().Run(id); }});
     }
     picker_.Open("Run a command", std::move(items));
-    pluginPickerTrack_.reset();
+    pickerRefresh_ = nullptr;
     SDL_StartTextInput(window_);
 }
 
@@ -217,7 +217,7 @@ void DawApp::SaveProjectAs() {
         SaveTo(model::DefaultProjectsRoot() / folderName, typed.empty() ? folderName : typed);
         DamageAll();
     });
-    pluginPickerTrack_.reset();
+    pickerRefresh_ = nullptr;
     SDL_StartTextInput(window_);
 }
 
@@ -280,7 +280,7 @@ void DawApp::OpenProject() {
     }
     if (items.empty()) items.push_back({"No saved projects in " + model::DefaultProjectsRoot().string(), "", nullptr});
     picker_.Open(IsDirty() ? "Open a project (unsaved changes here)" : "Open a project", std::move(items));
-    pluginPickerTrack_.reset();
+    pickerRefresh_ = nullptr;
     SDL_StartTextInput(window_);
 }
 
@@ -431,7 +431,7 @@ void DawApp::ChooseInputDevice() {
     }
     if (items.empty()) items.push_back({"No input devices found", "", nullptr});
     picker_.Open("Choose an audio input device", std::move(items));
-    pluginPickerTrack_.reset();
+    pickerRefresh_ = nullptr;
     SDL_StartTextInput(window_);
 }
 
@@ -485,88 +485,95 @@ void DawApp::StartPluginScan() {
 
 bool DawApp::CanChoosePlugin() const { return true; }
 
-std::vector<PickerItem> DawApp::PluginPickerItems(std::uint32_t trackId, bool instrument) {
-    // Instrument slot: instruments only. Insert slot: effects first, then
-    // instruments (some plugins are listed as both, and some effects mislabel themselves).
+namespace {
+std::string PluginDetail(const plugins::PluginInfo& p, bool sayKind) {
+    std::string detail = sayKind ? std::string(plugins::IsInstrument(p) ? "Instrument  " : "Effect  ") : std::string();
+    if (!p.vendor.empty()) detail += p.vendor + "  ";
+    return detail + plugins::FormatOf(p.path);
+}
+} // namespace
+
+// The instrument chooser: instruments only. trackId 0: the choice becomes a new channel.
+std::vector<PickerItem> DawApp::InstrumentPickerItems(std::uint32_t trackId) {
     std::vector<PickerItem> items;
+    std::lock_guard lock(scanMutex_);
+    for (const plugins::PluginInfo& p : scanResult_.plugins) {
+        if (!plugins::IsInstrument(p)) continue;
+        model::PluginRef ref{p.path, p.id, p.name};
+        items.push_back({p.name, PluginDetail(p, false), [this, trackId, ref] {
+                             if (trackId == 0) {
+                                 controller_.AddInstrumentChannel(ref);
+                                 return;
+                             }
+                             controller_.Select(trackId);
+                             controller_.SetInstrumentForSelected(ref);
+                         }});
+    }
+    for (const plugins::ScanFailure& f : scanResult_.failures) {
+        items.push_back({std::filesystem::path(f.path).filename().string() + " (unavailable)", f.reason, nullptr});
+    }
+    if (!scanDone_) items.push_back({"Still scanning for plugins...", "", nullptr});
+    else if (items.empty()) items.push_back({"No instruments found (CLAP in ~/.clap, VST3 in ~/.vst3)", "", nullptr});
+    return items;
+}
+
+// The insert chooser: our own effects first, then plugin effects, then
+// plugin instruments (some effects list themselves as instruments).
+std::vector<PickerItem> DawApp::InsertPickerItems(model::InsertOwner owner) {
+    std::vector<PickerItem> items = BuiltInEffectItems(owner);
     std::lock_guard lock(scanMutex_);
     for (int pass = 0; pass < 2; ++pass) {
         for (const plugins::PluginInfo& p : scanResult_.plugins) {
-            const bool isInstrument = plugins::IsInstrument(p);
-            if (instrument ? !isInstrument : (isInstrument != (pass == 1))) continue;
-            if (instrument && pass == 1) continue;
-            model::PluginRef ref{p.path, p.id, p.name};
-            // The instrument chooser lists only instruments; the insert chooser says which is which.
-            std::string detail = instrument ? std::string() : std::string(isInstrument ? "Instrument  " : "Effect  ");
-            if (!p.vendor.empty()) detail += p.vendor + "  ";
-            detail += plugins::FormatOf(p.path);
-            items.push_back({p.name, detail, [this, trackId, ref, instrument] {
-                                 if (instrument && trackId == 0) {
-                                     controller_.AddInstrumentChannel(ref);
-                                     return;
-                                 }
-                                 controller_.Select(trackId);
-                                 if (instrument) controller_.SetInstrumentForSelected(ref);
-                                 else controller_.SetPluginForSelected(ref);
+            if (plugins::IsInstrument(p) != (pass == 1)) continue;
+            model::InsertSlot slot;
+            slot.plugin = model::PluginRef{p.path, p.id, p.name};
+            items.push_back({p.name, PluginDetail(p, true), [this, owner, slot] {
+                                 controller_.SelectOwner(owner);
+                                 controller_.AddInsert(slot);
                              }});
         }
     }
     for (const plugins::ScanFailure& f : scanResult_.failures) {
         items.push_back({std::filesystem::path(f.path).filename().string() + " (unavailable)", f.reason, nullptr});
     }
-    if (!scanDone_) {
-        items.push_back({"Still scanning for plugins...", "", nullptr});
-    } else if (items.empty()) {
-        items.push_back({instrument ? "No instruments found (CLAP in ~/.clap, VST3 in ~/.vst3)"
-                                    : "No plugins found (CLAP in ~/.clap, VST3 in ~/.vst3)",
-                         "", nullptr});
-    }
+    if (!scanDone_) items.push_back({"Still scanning for plugins...", "", nullptr});
     return items;
 }
 
-void DawApp::ChoosePlugin(std::uint32_t trackId) {
-    picker_.Open("Add an effect to the insert", PluginPickerItems(trackId, false));
-    pluginPickerTrack_ = trackId;
-    pluginPickerInstrument_ = false;
+void DawApp::ChooseInsert(model::InsertOwner owner) {
+    if (undo_.Document().InsertsOf(owner) == nullptr) return;
+    picker_.Open("Add an effect to " + undo_.Document().OwnerName(owner), InsertPickerItems(owner));
+    pickerRefresh_ = [this, owner] { return InsertPickerItems(owner); };
     SDL_StartTextInput(window_);
 }
 
 void DawApp::ChooseInstrument(std::uint32_t trackId) {
-    picker_.Open("Choose the channel's instrument", PluginPickerItems(trackId, true));
-    pluginPickerTrack_ = trackId;
-    pluginPickerInstrument_ = true;
+    picker_.Open("Choose the channel's instrument", InstrumentPickerItems(trackId));
+    pickerRefresh_ = [this, trackId] { return InstrumentPickerItems(trackId); };
     SDL_StartTextInput(window_);
 }
 
 void DawApp::ChooseInstrumentForNewChannel() {
-    picker_.Open("Add a channel with an instrument", PluginPickerItems(0, true));
-    pluginPickerTrack_ = 0;
-    pluginPickerInstrument_ = true;
+    picker_.Open("Add a channel with an instrument", InstrumentPickerItems(0));
+    pickerRefresh_ = [this] { return InstrumentPickerItems(0); };
     SDL_StartTextInput(window_);
 }
 
-void DawApp::OpenPluginSlotEditor(std::uint32_t trackId, bool instrument) {
-    if (auto it = pluginSlots_.find(SlotKey(trackId, instrument)); it != pluginSlots_.end()) {
-        it->second.remote->ShowEditor();
-    }
+void DawApp::OpenPluginSlotEditor(std::uint64_t key) {
+    if (auto it = pluginSlots_.find(key); it != pluginSlots_.end()) it->second.remote->ShowEditor();
 }
 
-void DawApp::ReloadPluginSlot(std::uint32_t trackId, bool instrument) {
-    if (auto it = pluginSlots_.find(SlotKey(trackId, instrument)); it != pluginSlots_.end()) {
+void DawApp::ReloadPluginSlot(std::uint64_t key) {
+    if (auto it = pluginSlots_.find(key); it != pluginSlots_.end()) {
         const model::PluginRef ref = it->second.ref;
-        LaunchPlugin(trackId, instrument, ref);
+        LaunchPlugin(key, ref);
         PushGraph();
         DamageAll();
     }
 }
 
-bool DawApp::PluginSlotNeedsReload(std::uint32_t trackId, bool instrument) const {
-    const SlotState st = PluginSlotState(trackId, instrument);
-    return st == SlotState::Crashed || st == SlotState::Failed;
-}
-
-DawApp::SlotState DawApp::PluginSlotState(std::uint32_t trackId, bool instrument) const {
-    const auto it = pluginSlots_.find(SlotKey(trackId, instrument));
+DawApp::SlotState DawApp::PluginSlotState(std::uint64_t key) const {
+    const auto it = pluginSlots_.find(key);
     if (it == pluginSlots_.end()) return SlotState::None;
     using State = plugins::RemotePlugin::State;
     switch (it->second.remote->GetState()) {
@@ -578,63 +585,68 @@ DawApp::SlotState DawApp::PluginSlotState(std::uint32_t trackId, bool instrument
     return SlotState::None;
 }
 
-void DawApp::OpenPluginEditor(std::uint32_t trackId) { OpenPluginSlotEditor(trackId, false); }
-void DawApp::ReloadPlugin(std::uint32_t trackId) { ReloadPluginSlot(trackId, false); }
-bool DawApp::PluginNeedsReload(std::uint32_t trackId) const { return PluginSlotNeedsReload(trackId, false); }
-void DawApp::OpenInstrumentEditor(std::uint32_t trackId) { OpenPluginSlotEditor(trackId, true); }
-void DawApp::ReloadInstrument(std::uint32_t trackId) { ReloadPluginSlot(trackId, true); }
-bool DawApp::InstrumentNeedsReload(std::uint32_t trackId) const { return PluginSlotNeedsReload(trackId, true); }
+void DawApp::OpenInstrumentEditor(std::uint32_t trackId) { OpenPluginSlotEditor(InstrumentKey(trackId)); }
+void DawApp::ReloadInstrument(std::uint32_t trackId) { ReloadPluginSlot(InstrumentKey(trackId)); }
+bool DawApp::InstrumentNeedsReload(std::uint32_t trackId) const {
+    const SlotState st = PluginSlotState(InstrumentKey(trackId));
+    return st == SlotState::Crashed || st == SlotState::Failed;
+}
 
-void DawApp::LaunchPlugin(std::uint32_t trackId, bool instrument, const model::PluginRef& ref) {
+void DawApp::LaunchPlugin(std::uint64_t key, const model::PluginRef& ref) {
     plugins::LaunchInfo info{pluginHosts_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048};
     std::string error;
     auto remote = plugins::RemotePlugin::Launch(info, [this] { WakeUi(); }, error);
     if (!remote) {
         pluginNote_ = error;
-        pluginSlots_.erase(SlotKey(trackId, instrument));
+        pluginSlots_.erase(key);
         return;
     }
     // The old host (if any) shuts down when the last graph using it is freed.
-    pluginSlots_[SlotKey(trackId, instrument)] = {ref, std::move(remote)};
+    pluginSlots_[key] = {ref, std::move(remote)};
 }
 
-// Starts or stops plugin hosts so they match the document.
+// Starts or stops plugin hosts so they match the document: every channel's
+// instrument and every plugin in an insert chain.
 void DawApp::SyncPlugins() {
     const model::Project& doc = undo_.Document();
-    auto wanted = [&](std::uint64_t key) -> const std::optional<model::PluginRef>* {
-        const model::Track* t = doc.FindTrack(static_cast<std::uint32_t>(key >> 1));
-        if (t == nullptr) return nullptr;
-        return (key & 1u) ? &t->instrument : &t->plugin;
-    };
-    for (auto it = pluginSlots_.begin(); it != pluginSlots_.end();) {
-        const auto* w = wanted(it->first);
-        it = (w == nullptr || !w->has_value()) ? pluginSlots_.erase(it) : std::next(it);
-    }
+    std::map<std::uint64_t, const model::PluginRef*> wanted;
     for (const model::Track& t : doc.tracks) {
-        for (const bool instrument : {false, true}) {
-            const std::optional<model::PluginRef>& ref = instrument ? t.instrument : t.plugin;
-            if (!ref) continue;
-            const auto it = pluginSlots_.find(SlotKey(t.id, instrument));
-            if (it == pluginSlots_.end() || !(it->second.ref == *ref)) LaunchPlugin(t.id, instrument, *ref);
+        if (t.instrument) wanted[InstrumentKey(t.id)] = &*t.instrument;
+    }
+    for (const auto& [chainOwner, chain] : doc.AllInsertChains()) {
+        for (const model::InsertSlot& slot : *chain) {
+            if (slot.plugin) wanted[InsertKey(slot.id)] = &*slot.plugin;
         }
+    }
+    for (auto it = pluginSlots_.begin(); it != pluginSlots_.end();) {
+        it = wanted.contains(it->first) ? std::next(it) : pluginSlots_.erase(it);
+    }
+    for (const auto& [key, ref] : wanted) {
+        const auto it = pluginSlots_.find(key);
+        if (it == pluginSlots_.end() || !(it->second.ref == *ref)) LaunchPlugin(key, *ref);
     }
 }
 
 #else
 
-std::vector<PickerItem> DawApp::PluginPickerItems(std::uint32_t, bool) { return {}; }
+std::vector<PickerItem> DawApp::InstrumentPickerItems(std::uint32_t) { return {}; }
+std::vector<PickerItem> DawApp::InsertPickerItems(model::InsertOwner owner) { return BuiltInEffectItems(owner); }
+void DawApp::ChooseInsert(model::InsertOwner owner) {
+    if (undo_.Document().InsertsOf(owner) == nullptr) return;
+    picker_.Open("Add an effect to " + undo_.Document().OwnerName(owner), InsertPickerItems(owner));
+    pickerRefresh_ = nullptr;
+    SDL_StartTextInput(window_);
+}
 void DawApp::ChooseInstrument(std::uint32_t) {}
 void DawApp::ChooseInstrumentForNewChannel() {}
 void DawApp::OpenInstrumentEditor(std::uint32_t) {}
 void DawApp::ReloadInstrument(std::uint32_t) {}
 bool DawApp::InstrumentNeedsReload(std::uint32_t) const { return false; }
-DawApp::SlotState DawApp::PluginSlotState(std::uint32_t, bool) const { return SlotState::None; }
+void DawApp::OpenPluginSlotEditor(std::uint64_t) {}
+void DawApp::ReloadPluginSlot(std::uint64_t) {}
+DawApp::SlotState DawApp::PluginSlotState(std::uint64_t) const { return SlotState::None; }
 void DawApp::StartPluginScan() {}
 bool DawApp::CanChoosePlugin() const { return false; }
-void DawApp::ChoosePlugin(std::uint32_t) {}
-void DawApp::OpenPluginEditor(std::uint32_t) {}
-void DawApp::ReloadPlugin(std::uint32_t) {}
-bool DawApp::PluginNeedsReload(std::uint32_t) const { return false; }
 void DawApp::SyncPlugins() {}
 
 #endif
@@ -733,6 +745,7 @@ void DawApp::SyncWithDocument() {
 }
 
 void DawApp::PushGraph() {
+    SyncEffects();
     auto graph = std::make_unique<audio::RenderGraph>();
     graph->sampleRate = device_ ? device_->SampleRate() : 48000.0;
     graph->maxBlockFrames = 2048;
@@ -752,11 +765,9 @@ void DawApp::PushGraph() {
         node.gain = DbToLinear(track.gainDb);
         node.pan = track.pan;
         node.muted = track.muted;
+        node.inserts = BuildInsertChain(track.inserts);
 #if RGSDAW_HAVE_PLUGINS
-        if (auto it = pluginSlots_.find(SlotKey(track.id, false)); it != pluginSlots_.end()) {
-            node.insert = it->second.remote;
-        }
-        if (auto it = pluginSlots_.find(SlotKey(track.id, true)); it != pluginSlots_.end()) {
+        if (auto it = pluginSlots_.find(InstrumentKey(track.id)); it != pluginSlots_.end()) {
             node.instrument = it->second.remote;
         }
 #endif
@@ -778,12 +789,14 @@ void DawApp::PushGraph() {
         bus.pan = b->pan;
         bus.muted = b->muted;
         bus.outputIndex = b->outputBus == model::kMasterBus ? -1 : indexOf(b->outputBus);
+        bus.inserts = BuildInsertChain(b->inserts);
         for (std::size_t i = 0; i < doc.buses.size(); ++i) {
             if (doc.buses[i].id == busId) bus.meterSlot = static_cast<std::uint32_t>(doc.tracks.size() + i);
         }
         if (bus.meterSlot >= audio::kMaxTrackMeters) bus.meterSlot = 0xFFFFFFFFu;
         graph->buses.push_back(std::move(bus));
     }
+    graph->masterInserts = BuildInsertChain(doc.masterInserts);
     for (audio::TrackNode& node : graph->tracks) {
         const model::Track* t = doc.FindTrack(node.id);
         if (t == nullptr) continue;
@@ -1123,7 +1136,7 @@ void DawApp::HandlePickerKey(const SDL_Event& event) {
     }
     if (!picker_.IsOpen()) {
         SDL_StopTextInput(window_);
-        pluginPickerTrack_.reset();
+        pickerRefresh_ = nullptr;
     }
     DamageAll();
 }
@@ -1135,6 +1148,11 @@ void DawApp::HandleKey(const SDL_Event& event) {
     }
     if (skinEditor_.open && event.key.key == SDLK_ESCAPE) {
         ToggleSkinEditor();
+        return;
+    }
+    if (effectEditor_.open && event.key.key == SDLK_ESCAPE) {
+        CloseEffectEditor();
+        DamageAll();
         return;
     }
     const model::KeyChord chord = ToChord(event.key);
@@ -1191,9 +1209,7 @@ void DawApp::HandleEvent(const SDL_Event& event) {
         if (event.type == wakeEvent_) {
             PollFileDialog();
             // A plugin loaded or crashed, or the scan found more plugins.
-            if (picker_.IsOpen() && pluginPickerTrack_) {
-                picker_.ReplaceItems(PluginPickerItems(*pluginPickerTrack_, pluginPickerInstrument_));
-            }
+            if (picker_.IsOpen() && pickerRefresh_) picker_.ReplaceItems(pickerRefresh_());
             DamageAll();
         }
         break;
@@ -1313,7 +1329,7 @@ void DawApp::DrawPicker(float s, float pad) {
         if (e.kind != ui::PointerEventKind::Click) return;
         picker_.Close();
         SDL_StopTextInput(window_);
-        pluginPickerTrack_.reset();
+        pickerRefresh_ = nullptr;
     });
 
     const float rowH = std::round(34 * s);
@@ -1366,7 +1382,7 @@ void DawApp::DrawPicker(float s, float pad) {
                 picker_.Choose();
                 if (!picker_.IsOpen()) {
                     SDL_StopTextInput(window_);
-                    pluginPickerTrack_.reset();
+                    pickerRefresh_ = nullptr;
                 }
             });
         }
@@ -1427,7 +1443,7 @@ int DawApp::Run() {
                                  std::any_of(trackPeaks_.begin(), trackPeaks_.end(), [](const ui::PeakHold& h) { return h.Value() > 0.0f; });
         const bool animating = engine_.IsPlaying() || meterLeft_ > 0.0f || meterRight_ > 0.0f || inputsShown ||
                                tracksShown || masterPeakL_.Value() > 0.0f || masterPeakR_.Value() > 0.0f ||
-                               InputMetersActive();
+                               InputMetersActive() || effectMetersLive_;
         if (damage_.Empty()) {
             SDL_Event event;
             const bool got = animating
@@ -1445,6 +1461,7 @@ int DawApp::Run() {
             break;
         }
         SyncWithDocument();
+        effectMetersLive_ = UpdateEffectMeters();
         UpdateWindowTitle();
         engine_.CollectGarbage();
         if (engine_.IsPlaying()) ReportStreamMisses();

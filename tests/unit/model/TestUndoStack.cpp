@@ -33,7 +33,14 @@ TEST_CASE("every edit undoes back to the exact previous document and redoes forw
     edits.push_back(MakeSetGain(start, 1, -3.0f));
     edits.push_back(MakeSetMute(start, 2, true));
     edits.push_back(MakeRenameTrack(start, 1, "Guitars"));
-    edits.push_back(MakeSetPlugin(start, 2, plugin));
+    {
+        InsertSlot slot;
+        slot.plugin = plugin;
+        edits.push_back(MakeAddInsert(start, InsertOwner::ForTrack(2), slot, plugin.name));
+        InsertSlot eq;
+        eq.effect = "eq";
+        edits.push_back(MakeAddInsert(start, InsertOwner::Master(), eq, "EQ"));
+    }
     edits.push_back(MakeAddTrack(MakeTrack(3), 1));
     edits.push_back(MakeRemoveTrack(start, 1));
 
@@ -153,18 +160,20 @@ TEST_CASE("choosing an instrument for an armed input channel disarms it in the s
     CHECK(undo.UndoName() == "Play Keys with Synth");
     undo.Undo();
     CHECK(undo.Document().FindTrack(1)->armed);
-    CHECK_FALSE(undo.Document().FindTrack(1)->plugin.has_value());
+    CHECK(undo.Document().FindTrack(1)->inserts.empty());
     // An insert effect leaves arming alone and doesn't make the input play notes.
-    undo.Do(MakeSetPlugin(undo.Document(), 1, PluginRef{"/p/comp.clap", "com.test.comp", "Comp"}));
+    InsertSlot comp;
+    comp.plugin = PluginRef{"/p/comp.clap", "com.test.comp", "Comp"};
+    undo.Do(MakeAddInsert(undo.Document(), InsertOwner::ForTrack(1), comp, "Comp"));
     CHECK(undo.Document().FindTrack(1)->armed);
     CHECK_FALSE(undo.Document().FindTrack(1)->PlaysNotes());
-    // Instrument and insert live side by side.
+    // Instrument and inserts live side by side.
     undo.Do(MakeSetInstrument(undo.Document(), 1, PluginRef{"/p/synth.clap", "com.test.synth", "Synth"}));
-    CHECK(undo.Document().FindTrack(1)->plugin->name == "Comp");
+    CHECK(undo.Document().FindTrack(1)->inserts.at(0).plugin->name == "Comp");
     CHECK(undo.Document().FindTrack(1)->instrument->name == "Synth");
     undo.Do(MakeSetInstrument(undo.Document(), 1, std::nullopt));
     CHECK(undo.UndoName() == "Remove Synth from Keys");
-    CHECK(undo.Document().FindTrack(1)->plugin.has_value());
+    CHECK(undo.Document().FindTrack(1)->inserts.size() == 1);
 }
 
 } // TEST_SUITE

@@ -88,13 +88,87 @@ private:
     std::vector<ProjectError>& errors_;
 };
 
+// {"path", "id", "name"} -> PluginRef; every missing field is reported.
+std::optional<PluginRef> ReadPluginRef(Reader& r, const Json& p, const std::string& pp) {
+    if (!p.is_object()) {
+        r.Error(pp, "must be an object");
+        return std::nullopt;
+    }
+    r.RejectUnknown(p, pp, {"path", "id", "name"});
+    PluginRef ref;
+    const bool hasPath = r.String(r.Get(p, pp, "path", true), pp + "/path", ref.path);
+    const bool hasId = r.String(r.Get(p, pp, "id", true), pp + "/id", ref.pluginId);
+    const bool hasName = r.String(r.Get(p, pp, "name", true), pp + "/name", ref.name);
+    if (hasPath && hasId && hasName) return ref;
+    return std::nullopt;
+}
+
+Json PluginRefJson(const PluginRef& ref) { return Json{{"path", ref.path}, {"id", ref.pluginId}, {"name", ref.name}}; }
+
+// An insert chain: [{"id", "effect", "params": {id: value}, "bypass"} or {"id", "plugin", "bypass"}].
+void ReadInserts(Reader& r, const Json* chain, const std::string& path, std::vector<InsertSlot>& out) {
+    if (chain == nullptr) return;
+    if (!chain->is_array() || chain->size() > kMaxInserts) {
+        r.Error(path, "must be an array of at most " + std::to_string(kMaxInserts) + " slots");
+        return;
+    }
+    for (std::size_t i = 0; i < chain->size(); ++i) {
+        const std::string sp = path + "/" + std::to_string(i);
+        const Json& j = (*chain)[i];
+        if (!j.is_object()) {
+            r.Error(sp, "must be an object");
+            continue;
+        }
+        r.RejectUnknown(j, sp, {"id", "effect", "params", "plugin", "bypass"});
+        InsertSlot slot;
+        std::int64_t v = 0;
+        if (r.Integer(r.Get(j, sp, "id", true), sp + "/id", 1, 0xFFFFFFFF, v)) slot.id = static_cast<std::uint32_t>(v);
+        r.String(r.Get(j, sp, "effect", false), sp + "/effect", slot.effect);
+        if (const Json* plug = r.Get(j, sp, "plugin", false)) slot.plugin = ReadPluginRef(r, *plug, sp + "/plugin");
+        if (slot.effect.empty() == !slot.plugin.has_value()) r.Error(sp, "a slot holds either an effect or a plugin");
+        if (const Json* params = r.Get(j, sp, "params", false)) {
+            if (!params->is_object() || !slot.effect.size()) {
+                r.Error(sp + "/params", "must be an object, on an effect slot");
+            } else {
+                for (auto it = params->begin(); it != params->end(); ++it) {
+                    if (!it.value().is_number()) {
+                        r.Error(sp + "/params/" + it.key(), "must be a number");
+                        continue;
+                    }
+                    slot.params.emplace_back(it.key(), it.value().get<float>());
+                }
+            }
+        }
+        r.Bool(r.Get(j, sp, "bypass", false), sp + "/bypass", slot.bypass);
+        out.push_back(std::move(slot));
+    }
+}
+
+Json InsertsJson(const std::vector<InsertSlot>& chain) {
+    Json out = Json::array();
+    for (const InsertSlot& s : chain) {
+        Json j{{"id", s.id}};
+        if (s.plugin) {
+            j["plugin"] = PluginRefJson(*s.plugin);
+        } else {
+            j["effect"] = s.effect;
+            Json params = Json::object();
+            for (const auto& [id, value] : s.params) params[id] = value;
+            j["params"] = std::move(params);
+        }
+        if (s.bypass) j["bypass"] = true;
+        out.push_back(std::move(j));
+    }
+    return out;
+}
+
 void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     if (!j.is_object()) {
         r.Error(path, "must be an object");
         return;
     }
     r.RejectUnknown(j, path, {"id", "name", "source", "toneHz", "stereo", "inputChannel", "gainDb", "pan", "muted",
-                              "armed", "monitoring", "take", "plugin", "instrument", "color", "output", "sends"});
+                              "armed", "monitoring", "take", "plugin", "inserts", "instrument", "color", "output", "sends"});
     std::int64_t id = 0;
     if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, id)) t.id = static_cast<std::uint32_t>(id);
     if (r.String(r.Get(j, path, "name", true), path + "/name", t.name) && t.name.empty()) r.Error(path + "/name", "must not be empty");
@@ -146,24 +220,16 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
         if (IsValidProjectRelativePath(take)) t.take = take;
         else r.Error(path + "/take", "must be a path inside the project folder: \"" + take + "\"");
     }
-    auto readPlugin = [&](const char* key, std::optional<PluginRef>& dest) {
-        const Json* p = r.Get(j, path, key, false);
-        if (p == nullptr) return;
-        const std::string pp = path + "/" + key;
-        if (!p->is_object()) {
-            r.Error(pp, "must be an object");
-            return;
+    // Format 5 and older: one insert plugin, now the chain's first slot (its id is given after reading).
+    if (const Json* old = r.Get(j, path, "plugin", false)) {
+        if (auto ref = ReadPluginRef(r, *old, path + "/plugin")) {
+            InsertSlot slot;
+            slot.plugin = *ref;
+            t.inserts.push_back(std::move(slot));
         }
-        r.RejectUnknown(*p, pp, {"path", "id", "name"});
-        PluginRef ref;
-        // Read all three so every missing field is reported, not just the first.
-        const bool hasPath = r.String(r.Get(*p, pp, "path", true), pp + "/path", ref.path);
-        const bool hasId = r.String(r.Get(*p, pp, "id", true), pp + "/id", ref.pluginId);
-        const bool hasName = r.String(r.Get(*p, pp, "name", true), pp + "/name", ref.name);
-        if (hasPath && hasId && hasName) dest = ref;
-    };
-    readPlugin("plugin", t.plugin);
-    readPlugin("instrument", t.instrument);
+    }
+    ReadInserts(r, r.Get(j, path, "inserts", false), path + "/inserts", t.inserts);
+    if (const Json* inst = r.Get(j, path, "instrument", false)) t.instrument = ReadPluginRef(r, *inst, path + "/instrument");
     if (t.source != TrackSource::Input && (t.armed || t.monitoring)) {
         r.Error(path, "only input tracks can be armed or monitored");
     }
@@ -438,7 +504,7 @@ void ReadMixer(Reader& r, const Json& root, Project& p) {
                     r.Error(path, "must be an object");
                     continue;
                 }
-                r.RejectUnknown(j, path, {"id", "name", "color", "gainDb", "pan", "muted", "output"});
+                r.RejectUnknown(j, path, {"id", "name", "color", "gainDb", "pan", "muted", "output", "inserts"});
                 MixerBus b;
                 std::int64_t v = 0;
                 if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) b.id = static_cast<std::uint32_t>(v);
@@ -450,6 +516,7 @@ void ReadMixer(Reader& r, const Json& root, Project& p) {
                 r.Number(r.Get(j, path, "pan", false), path + "/pan", -1.0, 1.0, b.pan);
                 r.Bool(r.Get(j, path, "muted", false), path + "/muted", b.muted);
                 if (r.Integer(r.Get(j, path, "output", false), path + "/output", 0, 0xFFFFFFFF, v)) b.outputBus = static_cast<std::uint32_t>(v);
+                ReadInserts(r, r.Get(j, path, "inserts", false), path + "/inserts", b.inserts);
                 p.buses.push_back(std::move(b));
             }
         }
@@ -495,9 +562,9 @@ std::string WriteProjectJson(const Project& p) {
             j["monitoring"] = t.monitoring;
         }
         if (t.take) j["take"] = *t.take;
-        if (t.plugin) j["plugin"] = Json{{"path", t.plugin->path}, {"id", t.plugin->pluginId}, {"name", t.plugin->name}};
+        if (!t.inserts.empty()) j["inserts"] = InsertsJson(t.inserts);
         if (t.instrument) {
-            j["instrument"] = Json{{"path", t.instrument->path}, {"id", t.instrument->pluginId}, {"name", t.instrument->name}};
+            j["instrument"] = PluginRefJson(*t.instrument);
         }
         j["color"] = t.color;
         if (t.outputBus != kMasterBus) j["output"] = t.outputBus;
@@ -576,9 +643,12 @@ std::string WriteProjectJson(const Project& p) {
     for (const MixerBus& b : p.buses) {
         Json j{{"id", b.id}, {"name", b.name}, {"color", b.color}, {"gainDb", b.gainDb}, {"pan", b.pan}, {"muted", b.muted}};
         if (b.outputBus != kMasterBus) j["output"] = b.outputBus;
+        if (!b.inserts.empty()) j["inserts"] = InsertsJson(b.inserts);
         buses.push_back(std::move(j));
     }
     if (!buses.empty()) root["buses"] = std::move(buses);
+    if (!p.masterInserts.empty()) root["masterInserts"] = InsertsJson(p.masterInserts);
+    root["nextInsertId"] = p.nextInsertId;
     return root.dump(2) + "\n";
 }
 
@@ -598,7 +668,8 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
         return result;
     }
     r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks", "tempo", "masterGainDb", "timeSignature", "key",
-                               "nextPatternId", "patterns", "nextClipId", "clips", "lanes", "markers", "nextBusId", "buses"});
+                               "nextPatternId", "patterns", "nextClipId", "clips", "lanes", "markers", "nextBusId", "buses",
+                               "masterInserts", "nextInsertId"});
 
     Project p;
     p.tracks.clear();
@@ -624,6 +695,30 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
     }
     ReadArrangement(r, root, p);
     ReadMixer(r, root, p);
+    ReadInserts(r, r.Get(root, "", "masterInserts", false), "/masterInserts", p.masterInserts);
+    // Insert slot ids are unique project-wide; slots migrated from format 5 get theirs now.
+    {
+        std::set<std::uint32_t> slotIds;
+        std::uint32_t maxId = 0;
+        for (const auto& [owner, chain] : p.AllInsertChains()) {
+            for (const InsertSlot& s : *chain) {
+                if (s.id == 0) continue;
+                if (!slotIds.insert(s.id).second) r.Error("/", "duplicate insert slot id " + std::to_string(s.id));
+                maxId = std::max(maxId, s.id);
+            }
+        }
+        std::int64_t nextInsert = 1;
+        if (r.Integer(r.Get(root, "", "nextInsertId", false), "/nextInsertId", 1, 0xFFFFFFFF, nextInsert)) {
+            p.nextInsertId = static_cast<std::uint32_t>(nextInsert);
+            if (maxId >= p.nextInsertId) r.Error("/nextInsertId", "must be above every insert slot id");
+        }
+        p.nextInsertId = std::max(p.nextInsertId, maxId + 1);
+        for (Track& t : p.tracks) {
+            for (InsertSlot& s : t.inserts) {
+                if (s.id == 0) s.id = p.nextInsertId++;
+            }
+        }
+    }
     if (result.errors.empty()) result.project = std::move(p);
     return result;
 }

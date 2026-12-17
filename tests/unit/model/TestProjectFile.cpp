@@ -30,7 +30,18 @@ Project MakeProject() {
     vocal.armed = true;
     vocal.monitoring = true;
     vocal.take = "takes/Vocal-20261216-170000.wav";
-    vocal.plugin = PluginRef{"/usr/lib/clap/comp.clap", "com.example.comp", "Comp"};
+    {
+        InsertSlot comp;
+        comp.id = 1;
+        comp.plugin = PluginRef{"/usr/lib/clap/comp.clap", "com.example.comp", "Comp"};
+        InsertSlot eq;
+        eq.id = 2;
+        eq.effect = "eq";
+        eq.SetParam("peak2_gain", -3.5f);
+        eq.SetParam("peak2_freq", 2500.0f);
+        eq.bypass = true;
+        vocal.inserts = {comp, eq};
+    }
     Track guitars;
     guitars.id = 3;
     guitars.name = "Guitars";
@@ -39,6 +50,21 @@ Project MakeProject() {
     guitars.muted = true;
     p.tracks = {tone, vocal, guitars};
     p.nextTrackId = 4;
+    MixerBus drums;
+    drums.id = 1;
+    drums.name = "Drums";
+    InsertSlot glue;
+    glue.id = 3;
+    glue.effect = "compressor";
+    glue.SetParam("ratio", 2.0f);
+    drums.inserts = {glue};
+    p.buses = {drums};
+    p.nextBusId = 2;
+    InsertSlot masterEq;
+    masterEq.id = 5;
+    masterEq.effect = "eq";
+    p.masterInserts = {masterEq};
+    p.nextInsertId = 6;
     return p;
 }
 
@@ -135,7 +161,7 @@ TEST_CASE("a channel's instrument round-trips next to its insert plugin") {
     REQUIRE(r.project);
     CHECK(*r.project == p);
     CHECK(r.project->tracks[0].SourceLabel() == "Synth");
-    CHECK(r.project->tracks[1].plugin->name == "Comp");
+    CHECK(r.project->tracks[1].inserts.at(0).plugin->name == "Comp");
     CHECK_FALSE(r.project->tracks[2].HasInstrument());
 }
 
@@ -143,6 +169,60 @@ TEST_CASE("an instrument with a missing field is reported at its path") {
     const auto r = ParseProjectJson(R"({"schemaVersion":5,"name":"x","nextTrackId":2,"tracks":[
         {"id":1,"name":"Keys","source":"tone","instrument":{"path":"/p/s.clap","name":"S"}}]})");
     CHECK(HasErrorAt(r, "/tracks/0/instrument/id"));
+}
+
+TEST_CASE("insert chains round-trip on channels, buses and Master, with ids and parameters") {
+    const Project p = MakeProject();
+    const auto r = ParseProjectJson(WriteProjectJson(p));
+    REQUIRE(r.errors.empty());
+    REQUIRE(r.project);
+    CHECK(*r.project == p);
+    const InsertSlot& eq = r.project->tracks[1].inserts.at(1);
+    CHECK(eq.effect == "eq");
+    CHECK(eq.bypass);
+    CHECK(eq.Param("peak2_gain", 0.0f) == -3.5f);
+    CHECK(eq.Param("lowshelf_gain", 99.0f) == 99.0f); // not stored: the default applies
+    CHECK(r.project->buses.at(0).inserts.at(0).Param("ratio", 0.0f) == 2.0f);
+    CHECK(r.project->masterInserts.size() == 1);
+    CHECK(r.project->nextInsertId == 6);
+}
+
+TEST_CASE("a format 5 channel plugin becomes the first slot of its chain") {
+    const auto r = ParseProjectJson(R"({"schemaVersion":5,"name":"x","nextTrackId":3,"tracks":[
+        {"id":1,"name":"Vocal","source":"tone","gainDb":0,"pan":0,"muted":false,"plugin":{"path":"/p/c.clap","id":"com.c","name":"Comp"}},
+        {"id":2,"name":"Keys","source":"tone","gainDb":0,"pan":0,"muted":false}]})");
+    REQUIRE(r.errors.empty());
+    REQUIRE(r.project);
+    const Track& vocal = r.project->tracks[0];
+    REQUIRE(vocal.inserts.size() == 1);
+    CHECK(vocal.inserts[0].plugin->name == "Comp");
+    CHECK(vocal.inserts[0].id != 0);
+    CHECK(r.project->nextInsertId > vocal.inserts[0].id);
+    CHECK(r.project->tracks[1].inserts.empty());
+    // Saved again, it is format 6 with an "inserts" chain and no "plugin".
+    const std::string json = WriteProjectJson(*r.project);
+    CHECK(json.find("\"plugin\": {") != std::string::npos);  // inside the slot
+    CHECK(json.find("\"inserts\"") != std::string::npos);
+    const auto again = ParseProjectJson(json);
+    REQUIRE(again.project);
+    CHECK(*again.project == *r.project);
+}
+
+TEST_CASE("bad insert chains are reported at their paths") {
+    const auto both = ParseProjectJson(R"({"schemaVersion":6,"name":"x","nextTrackId":2,"nextInsertId":3,"tracks":[
+        {"id":1,"name":"A","source":"tone","inserts":[
+          {"id":1,"effect":"eq","plugin":{"path":"/p/c.clap","id":"c","name":"C"}},
+          {"id":1,"effect":"eq"}]}]})");
+    CHECK(HasErrorAt(both, "/tracks/0/inserts/0"));
+    CHECK_FALSE(both.project);
+    const auto dup = ParseProjectJson(R"({"schemaVersion":6,"name":"x","nextTrackId":2,"nextInsertId":3,"tracks":[
+        {"id":1,"name":"A","source":"tone","inserts":[{"id":2,"effect":"eq"}]}],
+        "masterInserts":[{"id":2,"effect":"compressor"}]})");
+    CHECK_FALSE(dup.project);
+    const auto lowNext = ParseProjectJson(R"({"schemaVersion":6,"name":"x","nextTrackId":2,"nextInsertId":2,"tracks":[
+        {"id":1,"name":"A","source":"tone","inserts":[{"id":4,"effect":"eq","params":{"lowshelf_gain":"loud"}}]}]})");
+    CHECK(HasErrorAt(lowNext, "/nextInsertId"));
+    CHECK(HasErrorAt(lowNext, "/tracks/0/inserts/0/params/lowshelf_gain"));
 }
 
 } // TEST_SUITE

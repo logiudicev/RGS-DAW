@@ -22,11 +22,23 @@ struct FakeServices : AppServices {
     bool IsPlaying() const override { return playing; }
     void OpenPalette() override { ++paletteOpened; }
     void Quit() override { ++quits; }
-    void ChoosePlugin(std::uint32_t) override { ++chooseCalls; }
+    InsertOwner lastOwner;
+    std::uint32_t lastSlot = 0;
+    void ChooseInsert(InsertOwner owner) override {
+        ++chooseCalls;
+        lastOwner = owner;
+    }
     bool CanChoosePlugin() const override { return true; }
-    void OpenPluginEditor(std::uint32_t) override { ++editorCalls; }
-    void ReloadPlugin(std::uint32_t) override { ++reloadCalls; }
-    bool PluginNeedsReload(std::uint32_t) const override { return needsReload; }
+    void OpenInsertEditor(InsertOwner owner, std::uint32_t slotId) override {
+        ++editorCalls;
+        lastOwner = owner;
+        lastSlot = slotId;
+    }
+    void ReloadInsert(InsertOwner, std::uint32_t slotId) override {
+        ++reloadCalls;
+        lastSlot = slotId;
+    }
+    bool InsertNeedsReload(InsertOwner, std::uint32_t) const override { return needsReload; }
     int instrumentChoose = 0;
     int instrumentEditor = 0;
     int instrumentReload = 0;
@@ -46,8 +58,19 @@ constexpr std::uint32_t kSpace = 0x20u;
 constexpr std::uint32_t kUp = 0x40000052u;
 constexpr std::uint32_t kDown = 0x40000051u;
 
-// A project with two tracks (one with a plugin) and track 1 selected, so every
-// command is enabled.
+InsertSlot PluginSlot() {
+    InsertSlot slot;
+    slot.plugin = PluginRef{"/p/gain.clap", "com.test.gain", "Test Gain"};
+    return slot;
+}
+InsertSlot EffectSlot(const char* type) {
+    InsertSlot slot;
+    slot.effect = type;
+    return slot;
+}
+
+// A project with two tracks (each with a plugin insert) and track 1 selected,
+// so every command is enabled.
 struct Fixture {
     FakeServices services;
     UndoStack undo;
@@ -55,9 +78,9 @@ struct Fixture {
     Fixture() {
         controller.AddTrack();
         controller.AddTrack();
-        controller.SetPluginForSelected(PluginRef{"/p/gain.clap", "com.test.gain", "Test Gain"});
+        controller.AddInsert(PluginSlot());
         controller.Select(undo.Document().tracks.front().id);
-        controller.SetPluginForSelected(PluginRef{"/p/gain.clap", "com.test.gain", "Test Gain"});
+        controller.AddInsert(PluginSlot());
         controller.SetInstrumentForSelected(PluginRef{"/p/synth.clap", "com.test.synth", "Test Synth"});
         // An input track with a take, so arm, monitor and clear-take are enabled too.
         const std::uint32_t id = undo.Document().tracks.front().id;
@@ -264,19 +287,81 @@ TEST_CASE("removing tracks keeps a sensible selection, and undo restores it") {
     CHECK(f.controller.SelectedTrack().has_value());
 }
 
-TEST_CASE("plugin commands are enabled only when they apply") {
+TEST_CASE("insert commands act on the selected slot of the selected Mixer strip") {
     Fixture f;
     auto& cmds = f.controller.Commands();
+    const std::uint32_t trackId = *f.controller.SelectedTrack();
+    const std::uint32_t slotId = f.undo.Document().FindTrack(trackId)->inserts.at(0).id;
+    // Adding selects the new slot; with none selected there's nothing to act on.
+    CHECK(f.controller.SelectedInsert() == slotId);
+    f.controller.SelectInsert(std::nullopt);
+    CHECK_FALSE(cmds.Run("plugin.open_editor"));
+    f.controller.SelectInsert(slotId);
     CHECK(cmds.Run("plugin.open_editor"));
     CHECK(f.services.editorCalls == 1);
+    CHECK(f.services.lastSlot == slotId);
+    CHECK(f.services.lastOwner == InsertOwner::ForTrack(trackId));
     CHECK(cmds.Run("plugin.reload"));
     f.services.needsReload = false;
     CHECK_FALSE(cmds.Run("plugin.reload"));
+    CHECK(cmds.Run("insert.bypass"));
+    CHECK(f.undo.Document().FindTrack(trackId)->inserts.at(0).bypass);
+    CHECK(cmds.Run("insert.bypass"));
+    CHECK_FALSE(f.undo.Document().FindTrack(trackId)->inserts.at(0).bypass);
     CHECK(cmds.Run("plugin.remove"));
-    CHECK_FALSE(f.undo.Document().FindTrack(*f.controller.SelectedTrack())->plugin.has_value());
+    CHECK(f.undo.Document().FindTrack(trackId)->inserts.empty());
     CHECK_FALSE(cmds.Run("plugin.open_editor"));
+    CHECK_FALSE(cmds.Run("insert.bypass"));
     CHECK(cmds.Run("plugin.choose"));
     CHECK(f.services.chooseCalls == 1);
+    CHECK(f.services.lastOwner == InsertOwner::ForTrack(trackId));
+}
+
+TEST_CASE("inserts go to the selected bus or Master, after the selected slot") {
+    FakeServices services;
+    UndoStack undo;
+    Controller controller{undo, services};
+    controller.AddTrack();
+    undo.Do(MakeAddBus(undo.Document()));
+    const std::uint32_t busId = undo.Document().buses.at(0).id;
+
+    controller.SelectOwner(InsertOwner::Master());
+    CHECK(controller.SelectedOwner() == InsertOwner::Master());
+    controller.AddInsert(EffectSlot("eq"));
+    controller.AddInsert(EffectSlot("compressor"));
+    REQUIRE(undo.Document().masterInserts.size() == 2);
+    // The new slot is selected; adding again goes after it.
+    const std::uint32_t eqId = undo.Document().masterInserts[0].id;
+    controller.SelectInsert(eqId);
+    controller.AddInsert(EffectSlot("compressor"));
+    REQUIRE(undo.Document().masterInserts.size() == 3);
+    CHECK(undo.Document().masterInserts[1].effect == "compressor");
+    CHECK(controller.SelectedInsert() == undo.Document().masterInserts[1].id);
+    CHECK(undo.UndoName() == "Add compressor to Master");
+
+    controller.SelectOwner(InsertOwner::ForBus(busId));
+    CHECK_FALSE(controller.SelectedInsert().has_value()); // a slot of another strip isn't "selected" here
+    controller.AddInsert(EffectSlot("eq"));
+    CHECK(undo.Document().FindBus(busId)->inserts.size() == 1);
+    CHECK(controller.Commands().Run("plugin.choose"));
+    CHECK(services.lastOwner == InsertOwner::ForBus(busId));
+
+    // Selecting a channel (in the Rack, say) makes the Mixer follow it.
+    controller.Select(undo.Document().tracks.at(0).id);
+    CHECK(controller.SelectedOwner() == InsertOwner::ForTrack(undo.Document().tracks.at(0).id));
+}
+
+TEST_CASE("a full chain refuses more inserts") {
+    FakeServices services;
+    UndoStack undo;
+    Controller controller{undo, services};
+    controller.AddTrack();
+    for (std::size_t i = 0; i < kMaxInserts; ++i) controller.AddInsert(EffectSlot("eq"));
+    const std::uint32_t id = *controller.SelectedTrack();
+    CHECK(undo.Document().FindTrack(id)->inserts.size() == kMaxInserts);
+    CHECK_FALSE(controller.Commands().Run("plugin.choose"));
+    controller.AddInsert(EffectSlot("eq"));
+    CHECK(undo.Document().FindTrack(id)->inserts.size() == kMaxInserts);
 }
 
 TEST_CASE("adding an instrument channel names it after the instrument, in one undo step") {
@@ -309,7 +394,7 @@ TEST_CASE("instrument commands are enabled only when they apply, and leave the i
     CHECK(cmds.Run("instrument.remove"));
     const Track& t = *f.undo.Document().FindTrack(*f.controller.SelectedTrack());
     CHECK_FALSE(t.instrument.has_value());
-    CHECK(t.plugin.has_value());
+    CHECK(t.inserts.size() == 1);
     CHECK_FALSE(cmds.Run("instrument.open_editor"));
     CHECK_FALSE(cmds.Run("instrument.remove"));
     CHECK(cmds.Run("instrument.choose"));

@@ -20,8 +20,9 @@ namespace rgsdaw::model {
 
 // 1: tracks. 2: adds channel colours, tempo, time signature, key, patterns
 // (steps and notes) and playlist clips. 3: playlist lanes and markers.
-// 4: mixer buses and sends. 5: channel instruments. Older files still load.
-inline constexpr int kProjectSchemaVersion = 5;
+// 4: mixer buses and sends. 5: channel instruments. 6: insert chains on channels, buses and Master
+// (format 5's single "plugin" becomes slot 1). Older files still load.
+inline constexpr int kProjectSchemaVersion = 6;
 inline constexpr std::string_view kProjectFileName = "project.json";
 inline constexpr std::string_view kTakesFolderName = "takes";
 

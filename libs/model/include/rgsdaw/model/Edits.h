@@ -28,7 +28,23 @@ std::unique_ptr<Edit> MakeRemoveTrack(const Project& project, std::uint32_t trac
 std::unique_ptr<Edit> MakeSetGain(const Project& project, std::uint32_t trackId, float newGainDb);
 std::unique_ptr<Edit> MakeSetMute(const Project& project, std::uint32_t trackId, bool muted);
 std::unique_ptr<Edit> MakeRenameTrack(const Project& project, std::uint32_t trackId, std::string name);
-std::unique_ptr<Edit> MakeSetPlugin(const Project& project, std::uint32_t trackId, std::optional<PluginRef> plugin);
+// --- Mixer insert chains (channels, buses, Master) -----------------------------
+// `label` names the effect or plugin in the undo text ("Add EQ to Kick").
+// Add: the slot's id is assigned (and returned in newId); index -1 = last.
+// Refused (nullptr) when the chain is full (kMaxInserts) or the slot isn't
+// exactly one of an effect and a plugin.
+std::unique_ptr<Edit> MakeAddInsert(const Project& project, InsertOwner owner, InsertSlot slot, const std::string& label,
+                                    int index = -1, std::uint32_t* newId = nullptr);
+std::unique_ptr<Edit> MakeRemoveInsert(const Project& project, InsertOwner owner, std::uint32_t slotId,
+                                       const std::string& label);
+std::unique_ptr<Edit> MakeMoveInsert(const Project& project, InsertOwner owner, std::uint32_t slotId, std::size_t newIndex,
+                                     const std::string& label);
+std::unique_ptr<Edit> MakeSetInsertBypass(const Project& project, InsertOwner owner, std::uint32_t slotId, bool bypass,
+                                          const std::string& label);
+// A built-in effect's parameter; label like "EQ Mid gain". Knob drags pass one mergeKey per gesture.
+std::unique_ptr<Edit> MakeSetInsertParam(const Project& project, InsertOwner owner, std::uint32_t slotId,
+                                         const std::string& paramId, float value, const std::string& label,
+                                         std::string mergeKey = {});
 // The channel's instrument (none: the built-in voice or the input again). Setting one disarms the channel.
 std::unique_ptr<Edit> MakeSetInstrument(const Project& project, std::uint32_t trackId, std::optional<PluginRef> instrument);
 // Pan is clamped to -1..+1; quick runs of pan nudges merge into one undo step.

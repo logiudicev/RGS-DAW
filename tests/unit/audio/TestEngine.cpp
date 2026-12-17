@@ -188,7 +188,7 @@ TEST_CASE("old graphs are freed on the UI thread, including their inserts") {
     {
         Engine engine;
         auto graph = OneTrack(440, 0.5f, 1.0f, false);
-        graph->tracks[0].insert = std::make_shared<CountingInsert>(&alive);
+        graph->tracks[0].inserts.push_back(std::make_shared<CountingInsert>(&alive));
         engine.SetGraph(std::move(graph));
         engine.Play();
         CHECK(static_cast<double>(Peak(Render(engine, 10, 256))) == doctest::Approx(0.25 * kCentre).epsilon(0.02));
@@ -200,6 +200,65 @@ TEST_CASE("old graphs are freed on the UI thread, including their inserts") {
         engine.CollectGarbage();                           // UI thread frees it
         CHECK(alive == 0);
     }
+}
+
+TEST_CASE("insert chains run in order on channels, buses (pre-fader) and Master (pre-volume)") {
+    // Each insert notes the loudest sample it was given, the largest block,
+    // and when it ran, then scales the signal.
+    struct Probe : InsertProcessor {
+        float scale;
+        int* clock;
+        float seenPeak = 0.0f;
+        std::uint32_t largestBlock = 0;
+        int ranAt = -1;
+        Probe(float sc, int* c) : scale(sc), clock(c) {}
+        void Process(float* l, float* r, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override {
+            if (ranAt < 0) ranAt = (*clock)++;
+            largestBlock = std::max(largestBlock, frames);
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                seenPeak = std::max(seenPeak, std::fabs(l[i]));
+                l[i] *= scale;
+                r[i] *= scale;
+            }
+        }
+    };
+    int clock = 0;
+    auto first = std::make_shared<Probe>(0.5f, &clock);
+    auto second = std::make_shared<Probe>(0.5f, &clock);
+    auto bus = std::make_shared<Probe>(1.0f, &clock);
+    auto master = std::make_shared<Probe>(1.0f, &clock);
+
+    Engine engine;
+    auto graph = OneTrack(440, 0.8f, 1.0f, false, 256);
+    graph->tracks[0].inserts = {first, second};
+    graph->tracks[0].outputIndex = 0;
+    BusNode b;
+    b.id = 1;
+    b.gain = 0.5f; // the bus fader comes after its inserts
+    b.inserts = {bus};
+    graph->buses.push_back(b);
+    graph->masterGain = 0.5f; // Master's volume comes after its inserts
+    graph->masterInserts = {master};
+    graph->Prepare();
+    engine.SetGraph(std::move(graph));
+    engine.Play();
+    const auto out = Render(engine, 20, 1000); // device blocks longer than the graph's 256
+
+    CHECK(first->ranAt == 0);
+    CHECK(second->ranAt == 1);
+    CHECK(bus->ranAt == 2);
+    CHECK(master->ranAt == 3);
+    // The tone, then each 0.5: the second insert sees the first's output.
+    CHECK(static_cast<double>(first->seenPeak) == doctest::Approx(0.8).epsilon(0.02));
+    CHECK(static_cast<double>(second->seenPeak) == doctest::Approx(0.4).epsilon(0.02));
+    // The bus insert hears the channel (panned centre), before the bus fader.
+    CHECK(static_cast<double>(bus->seenPeak) == doctest::Approx(0.2 * kCentre).epsilon(0.02));
+    // Master's insert hears the bus after its fader, before Master's volume.
+    CHECK(static_cast<double>(master->seenPeak) == doctest::Approx(0.1 * kCentre).epsilon(0.02));
+    CHECK(static_cast<double>(Peak(out, 4000)) == doctest::Approx(0.05 * kCentre).epsilon(0.03));
+    // Effects are prepared for maxBlockFrames; they never get more.
+    CHECK(master->largestBlock <= 256);
+    CHECK(bus->largestBlock <= 256);
 }
 
 TEST_CASE("meter reports peaks and resets on read") {

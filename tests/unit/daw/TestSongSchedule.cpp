@@ -194,7 +194,7 @@ TEST_CASE("notes carry key and velocity for instruments; an instrument makes eve
     CHECK(inst[1].key == kStepKey); // a step plays MIDI 60 on an instrument
     CHECK(inst[1].start == Frames(3.0, 120.0));
     // An insert effect doesn't: the input channel stays without notes.
-    vox.plugin = vox.instrument;
+    vox.inserts.push_back({1, "", vox.instrument, {}, false});
     vox.instrument.reset();
     CHECK(BuildSchedule(p, kRate, PlayMode::Pattern, 1).tracks.at(2)->notes.empty());
 }

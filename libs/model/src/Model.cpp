@@ -196,26 +196,6 @@ private:
     std::string to_;
 };
 
-class SetPlugin final : public Edit {
-public:
-    SetPlugin(std::uint32_t id, std::string trackName, std::optional<PluginRef> from, std::optional<PluginRef> to)
-        : id_(id), trackName_(std::move(trackName)), from_(std::move(from)), to_(std::move(to)) {}
-    void Apply(Project& p) override {
-        if (Track* t = p.FindTrack(id_)) t->plugin = to_;
-    }
-    void Revert(Project& p) override {
-        if (Track* t = p.FindTrack(id_)) t->plugin = from_;
-    }
-    std::string Name() const override {
-        return to_ ? "Add " + to_->name + " to " + trackName_ : "Remove " + (from_ ? from_->name : std::string("plugin")) + " from " + trackName_;
-    }
-
-private:
-    std::uint32_t id_;
-    std::string trackName_;
-    std::optional<PluginRef> from_;
-    std::optional<PluginRef> to_;
-};
 
 } // namespace
 
@@ -255,11 +235,6 @@ std::unique_ptr<Edit> MakeRenameTrack(const Project& project, std::uint32_t trac
     return std::make_unique<RenameTrack>(trackId, t->name, std::move(name));
 }
 
-std::unique_ptr<Edit> MakeSetPlugin(const Project& project, std::uint32_t trackId, std::optional<PluginRef> plugin) {
-    const Track* t = project.FindTrack(trackId);
-    if (t == nullptr || t->plugin == plugin) return nullptr;
-    return std::make_unique<SetPlugin>(trackId, t->name, t->plugin, std::move(plugin));
-}
 
 std::unique_ptr<Edit> MakeSetInstrument(const Project& project, std::uint32_t trackId, std::optional<PluginRef> instrument) {
     const Track* t = project.FindTrack(trackId);

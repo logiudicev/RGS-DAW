@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace rgsdaw::model {
@@ -35,6 +36,35 @@ struct Send {
 
 // A mixer bus (FL Studio's insert): it sums what is routed and sent to it,
 // then feeds Master or another bus.
+// One slot of a Mixer insert chain (a channel's, a bus's or Master's): one
+// of our built-in effects, or a plugin. Slots run top to bottom, before the
+// fader, as in FL Studio.
+struct InsertSlot {
+    std::uint32_t id = 0;            // unique in the project; stable while the slot exists
+    std::string effect;              // built-in effect type id ("eq", "compressor"); empty for a plugin
+    std::optional<PluginRef> plugin; // set for a plugin slot
+    // Built-in effect parameters by id; a parameter not listed has its default.
+    std::vector<std::pair<std::string, float>> params;
+    bool bypass = false;
+    bool operator==(const InsertSlot&) const = default;
+
+    bool IsPlugin() const { return plugin.has_value(); }
+    float Param(std::string_view paramId, float fallback) const;
+    void SetParam(const std::string& paramId, float value);
+};
+inline constexpr std::size_t kMaxInserts = 10; // per chain, as FL Studio's Mixer
+
+// Whose insert chain: a channel, a bus, or Master.
+struct InsertOwner {
+    enum class Kind : std::uint8_t { Track, Bus, Master };
+    Kind kind = Kind::Track;
+    std::uint32_t id = 0; // track or bus id; 0 for Master
+    bool operator==(const InsertOwner&) const = default;
+    static InsertOwner ForTrack(std::uint32_t trackId) { return {Kind::Track, trackId}; }
+    static InsertOwner ForBus(std::uint32_t busId) { return {Kind::Bus, busId}; }
+    static InsertOwner Master() { return {Kind::Master, 0}; }
+};
+
 struct MixerBus {
     std::uint32_t id = 0;
     std::string name;
@@ -43,6 +73,7 @@ struct MixerBus {
     float pan = 0.0f;
     bool muted = false;
     std::uint32_t outputBus = 0; // 0 = Master
+    std::vector<InsertSlot> inserts;
     bool operator==(const MixerBus&) const = default;
 };
 inline constexpr std::uint32_t kMasterBus = 0;
@@ -62,7 +93,7 @@ struct Track {
     bool armed = false;             // records when the transport records
     bool monitoring = false;        // hear the live input
     std::optional<std::string> take; // recorded WAV file, played when not armed
-    std::optional<PluginRef> plugin;     // the Mixer insert: an effect on the channel's sound
+    std::vector<InsertSlot> inserts;     // the Mixer insert chain: effects on the channel's sound
     std::optional<PluginRef> instrument; // makes the channel's sound from its steps and notes
     std::uint8_t color = 0;         // index into the UI's channel palette
     std::uint32_t outputBus = kMasterBus; // where the channel's fader output goes
@@ -167,7 +198,17 @@ struct Project {
     SongMarkers markers;
     std::vector<MixerBus> buses;      // in Mixer order
     std::uint32_t nextBusId = 1;
+    std::vector<InsertSlot> masterInserts;
+    std::uint32_t nextInsertId = 1;   // insert slot ids, project-wide
     bool operator==(const Project&) const = default;
+
+    // An owner's insert chain, or nullptr if the owner doesn't exist.
+    std::vector<InsertSlot>* InsertsOf(InsertOwner owner) noexcept;
+    const std::vector<InsertSlot>* InsertsOf(InsertOwner owner) const noexcept;
+    // "Kick", "Drum bus", "Master".
+    std::string OwnerName(InsertOwner owner) const;
+    // Every chain in the project, with its owner.
+    std::vector<std::pair<InsertOwner, const std::vector<InsertSlot>*>> AllInsertChains() const;
 
     // The header for lane `index` (defaults when it has none).
     PlaylistLane Lane(std::uint32_t index) const;

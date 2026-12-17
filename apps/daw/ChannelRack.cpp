@@ -129,7 +129,7 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
         {
             const ui::Rect nb{x, row.y + std::round(3 * s), nameW, row.h - std::round(6 * s)};
             const ui::WidgetId nid = ui::MakeWidgetId(kWRackName, id);
-            const SlotState inst = track.instrument ? PluginSlotState(id, true) : SlotState::None;
+            const SlotState inst = track.instrument ? PluginSlotState(InstrumentKey(id)) : SlotState::None;
             std::string_view control = "channel.instrument_slot";
             std::string tip = track.SourceLabel() + "  -  double-click to choose an instrument (G)";
             ui::Color dot = theme::Sk().textFaint;

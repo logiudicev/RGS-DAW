@@ -1,0 +1,107 @@
+#pragma once
+// Our built-in effects. Each is an audio::InsertProcessor with described
+// parameters, so the Mixer can show knobs for any of them and the song file
+// can store them by id.
+//
+// Threads: parameters may be set from any thread (atomics); the audio thread
+// smooths toward them, so a knob turned during playback never clicks and
+// never resets the effect (a reverb tail, a compressor's envelope).
+
+#include "rgsdaw/audio/RenderGraph.h"
+#include "rgsdaw/core/Realtime.h"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace rgsdaw::dsp {
+
+enum class ParamUnit : std::uint8_t { None, Db, Hz, Ms, Ratio, Percent, Choice, Toggle };
+
+struct ParamInfo {
+    const char* id;    // stored in the song file; never renamed
+    const char* name;  // shown on the knob
+    float min;
+    float max;
+    float def;
+    ParamUnit unit;
+    bool logScale = false;               // frequencies and times: knobs move evenly in log
+    const char* const* choices = nullptr; // ParamUnit::Choice: names, min..max index
+};
+
+inline constexpr std::size_t kMaxEffectParams = 48;
+
+class Effect : public audio::InsertProcessor {
+public:
+    ~Effect() override = default;
+
+    virtual const char* TypeId() const noexcept = 0; // "eq", "compressor", ... (song file)
+    virtual const char* Name() const noexcept = 0;   // "EQ", "Compressor"
+    virtual std::span<const ParamInfo> Params() const noexcept = 0;
+
+    // Any thread. Values are clamped to the parameter's range.
+    void SetParam(std::size_t index, float value) noexcept;
+    float GetParam(std::size_t index) const noexcept;
+    double ParamD(std::size_t index) const noexcept { return static_cast<double>(GetParam(index)); }
+    int FindParam(std::string_view id) const noexcept; // -1 if none
+    void SetBypass(bool bypass) noexcept { bypass_.store(bypass, std::memory_order_relaxed); }
+    bool Bypassed() const noexcept { return bypass_.load(std::memory_order_relaxed); }
+    // Meter values the editor shows (a compressor's gain reduction in dB, ...):
+    // Meter peeks; TakeMeter returns the extreme since the last take and
+    // starts over, so a UI reading at 30 Hz sees every hit, not one block in ten.
+    virtual float Meter(int /*which*/) const noexcept { return 0.0f; }
+    virtual float TakeMeter(int which) noexcept { return Meter(which); }
+    virtual bool HasMeters() const noexcept { return false; } // the editor redraws only for these
+    // Counts blocks actually processed (not bypassed), so the editor can tell
+    // stale meters (nothing playing through it) from live ones.
+    std::uint32_t BlocksProcessed() const noexcept { return processed_.load(std::memory_order_relaxed); }
+
+    // Not on the audio thread: sizes buffers. Call before Process.
+    void Prepare(double sampleRate, std::uint32_t maxFrames);
+    virtual void Reset() noexcept = 0;
+    virtual std::uint32_t LatencyFrames() const noexcept { return 0; }
+
+    // audio::InsertProcessor. Bypass changes crossfade over one block.
+    void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING final;
+
+protected:
+    // Call from the constructor once Params() is valid.
+    void InitParams() noexcept;
+    virtual void OnPrepare(double sampleRate, std::uint32_t maxFrames) = 0;
+    virtual void ProcessBlock(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING = 0;
+    double SampleRate() const noexcept { return sampleRate_; }
+
+private:
+    std::array<std::atomic<float>, kMaxEffectParams> params_{};
+    std::atomic<bool> bypass_{false};
+    std::atomic<std::uint32_t> processed_{0};
+    bool wasBypassed_ = false;
+    double sampleRate_ = 48000.0;
+    std::vector<float> dryL_, dryR_;
+};
+
+struct EffectType {
+    const char* id;
+    const char* name;
+};
+// Every built-in effect, in the order the Mixer lists them.
+std::span<const EffectType> EffectTypes() noexcept;
+// nullptr for an unknown id. The effect still needs Prepare.
+std::unique_ptr<Effect> CreateEffect(std::string_view typeId);
+
+// Helpers.
+inline float DbToGain(float db) noexcept;
+inline float GainToDb(float gain) noexcept;
+
+} // namespace rgsdaw::dsp
+
+#include <cmath>
+
+namespace rgsdaw::dsp {
+inline float DbToGain(float db) noexcept { return std::pow(10.0f, db * 0.05f); }
+inline float GainToDb(float gain) noexcept { return gain > 1e-9f ? 20.0f * std::log10(gain) : -180.0f; }
+} // namespace rgsdaw::dsp

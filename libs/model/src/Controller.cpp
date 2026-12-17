@@ -96,9 +96,48 @@ void Controller::AddTrackWith(const std::optional<PluginRef>& instrument) {
     selected_ = track.id;
 }
 
-void Controller::SetPluginForSelected(std::optional<PluginRef> plugin) {
-    if (const Track* t = Selected()) {
-        undo_.Do(MakeSetPlugin(undo_.Document(), t->id, std::move(plugin)));
+InsertOwner Controller::SelectedOwner() const noexcept {
+    if (mixerOwner_ && undo_.Document().InsertsOf(*mixerOwner_) != nullptr) return *mixerOwner_;
+    return selected_ ? InsertOwner::ForTrack(*selected_) : InsertOwner::Master();
+}
+
+void Controller::SelectOwner(InsertOwner owner) noexcept {
+    if (!(mixerOwner_ && *mixerOwner_ == owner)) selectedInsert_.reset();
+    mixerOwner_ = owner;
+    if (owner.kind == InsertOwner::Kind::Track) selected_ = owner.id;
+}
+
+const InsertSlot* Controller::SelectedSlot() const noexcept {
+    if (!selectedInsert_) return nullptr;
+    const std::vector<InsertSlot>* chain = undo_.Document().InsertsOf(SelectedOwner());
+    if (chain == nullptr) return nullptr;
+    for (const InsertSlot& s : *chain) {
+        if (s.id == *selectedInsert_) return &s;
+    }
+    return nullptr;
+}
+
+std::optional<std::uint32_t> Controller::SelectedInsert() const noexcept {
+    const InsertSlot* s = SelectedSlot();
+    return s ? std::optional<std::uint32_t>(s->id) : std::nullopt;
+}
+
+void Controller::AddInsert(InsertSlot slot) {
+    const InsertOwner owner = SelectedOwner();
+    const std::vector<InsertSlot>* chain = undo_.Document().InsertsOf(owner);
+    if (chain == nullptr) return;
+    int index = -1;
+    if (const InsertSlot* sel = SelectedSlot()) {
+        for (std::size_t i = 0; i < chain->size(); ++i) {
+            if ((*chain)[i].id == sel->id) index = static_cast<int>(i) + 1;
+        }
+    }
+    const std::string label = services_.InsertLabel(slot);
+    std::uint32_t id = 0;
+    if (auto edit = MakeAddInsert(undo_.Document(), owner, std::move(slot), label, index, &id)) {
+        undo_.Do(std::move(edit));
+        mixerOwner_ = owner;
+        selectedInsert_ = id;
     }
 }
 
@@ -207,18 +246,30 @@ void Controller::RegisterAll() {
     commands_.Add({"audio.choose_input", "Choose audio input device", {{Letter('i'), kModCtrl | kModShift}}, false,
                    [this] { return services_.HasAudioInput(); }, [this] { services_.ChooseInputDevice(); }});
 
-    commands_.Add({"plugin.choose", "Add plugin to track", {{Letter('p'), kModNone}}, false,
-                   [this, hasTrack] { return hasTrack() && services_.CanChoosePlugin(); },
-                   [this] { if (selected_) services_.ChoosePlugin(*selected_); }});
-    commands_.Add({"plugin.remove", "Remove plugin from track", {{Letter('p'), kModShift}}, false,
-                   [this] { const Track* t = Selected(); return t != nullptr && t->plugin.has_value(); },
-                   [this] { SetPluginForSelected(std::nullopt); }});
-    commands_.Add({"plugin.open_editor", "Open plugin window", {{Letter('e'), kModNone}}, false,
-                   [this] { const Track* t = Selected(); return t != nullptr && t->plugin.has_value(); },
-                   [this] { if (selected_) services_.OpenPluginEditor(*selected_); }});
+    // Mixer insert chains: act on the selected owner's chain and its selected slot.
+    auto hasSlot = [this] { return SelectedSlot() != nullptr; };
+    commands_.Add({"plugin.choose", "Add an effect or plugin to the Mixer insert", {{Letter('p'), kModNone}}, false,
+                   [this] {
+                       const auto* chain = undo_.Document().InsertsOf(SelectedOwner());
+                       return chain != nullptr && chain->size() < kMaxInserts;
+                   },
+                   [this] { services_.ChooseInsert(SelectedOwner()); }});
+    commands_.Add({"plugin.remove", "Remove the selected insert", {{Letter('p'), kModShift}}, false, hasSlot, [this] {
+        if (const InsertSlot* s = SelectedSlot()) {
+            undo_.Do(MakeRemoveInsert(undo_.Document(), SelectedOwner(), s->id, services_.InsertLabel(*s)));
+            selectedInsert_.reset();
+        }
+    }});
+    commands_.Add({"plugin.open_editor", "Open the selected insert's window", {{Letter('e'), kModNone}}, false, hasSlot,
+                   [this] { if (const InsertSlot* s = SelectedSlot()) services_.OpenInsertEditor(SelectedOwner(), s->id); }});
     commands_.Add({"plugin.reload", "Reload crashed plugin", {{Letter('r'), kModNone}}, false,
-                   [this] { return selected_ && services_.PluginNeedsReload(*selected_); },
-                   [this] { if (selected_) services_.ReloadPlugin(*selected_); }});
+                   [this] { const InsertSlot* s = SelectedSlot(); return s != nullptr && services_.InsertNeedsReload(SelectedOwner(), s->id); },
+                   [this] { if (const InsertSlot* s = SelectedSlot()) services_.ReloadInsert(SelectedOwner(), s->id); }});
+    commands_.Add({"insert.bypass", "Bypass the selected insert / enable it", {{Letter('b'), kModShift}}, false, hasSlot, [this] {
+        if (const InsertSlot* s = SelectedSlot()) {
+            undo_.Do(MakeSetInsertBypass(undo_.Document(), SelectedOwner(), s->id, !s->bypass, services_.InsertLabel(*s)));
+        }
+    }});
 
     // The channel's instrument (FL Studio calls it the channel's generator: G).
     auto hasInstrument = [this] { const Track* t = Selected(); return t != nullptr && t->instrument.has_value(); };

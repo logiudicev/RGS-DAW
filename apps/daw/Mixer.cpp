@@ -112,8 +112,13 @@ void DawApp::SendMenu(std::uint32_t trackId, std::uint32_t busId) {
     DamageAll();
 }
 
-void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
+void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
     const float s = scale_;
+    // The strips, then the insert panel at the right (FL Studio's layout):
+    // the chain of whichever strip is selected.
+    const float panelW = full.w >= std::round(560 * s) ? std::round(230 * s) : 0.0f;
+    const ui::Rect body{full.x, full.y, full.w - panelW, full.h};
+    const model::InsertOwner owner = controller_.SelectedOwner();
     const model::Project& doc = undo_.Document();
     const ui::ControlStyle st = Style();
     const float line = std::max(1.0f, std::round(s));
@@ -128,8 +133,8 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         if (e.kind == ui::PointerEventKind::Wheel) mixerScroll_ -= e.wheel * theme::Sk().mixerStripWidth * scale_;
     };
     Interact(ui::MakeWidgetId(kWMixerBack), body, wheel);
-    p.Fill(body, theme::Sk().gap);
-    DrawPanelImage(p, "mixer", body, 0.0f, "panels");
+    p.Fill(full, theme::Sk().gap);
+    DrawPanelImage(p, "mixer", full, 0.0f, "panels");
 
     std::vector<std::pair<float, float>> usedLabels; // label spans already drawn on the current strip
     auto LabelCollides = [&](float top) {
@@ -140,7 +145,8 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         return false;
     };
     auto drawFaderAndMeter = [&](const ui::Rect& area, float gainDb, float levelL, float levelR, float peak, ui::Color color,
-                                 ui::WidgetId fid, std::function<void(const ui::PointerEvent&)> handler, const std::string& tip) {
+                                 ui::WidgetId fid, std::function<void(const ui::PointerEvent&)> handler, const std::string& tip,
+                                 model::InsertOwner stripOwner) {
         // dB scale on the left, fader in the middle, meter on the right.
         usedLabels.clear();
         const float faderW = std::round(22 * s);
@@ -163,7 +169,13 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
                              db == 0.0f ? theme::Sk().textDim : theme::Sk().textFaint);
             }
         }
-        Interact(fid, fader.Inset(-std::round(3 * s)), std::move(handler));
+        // Touching a fader selects its strip too, as anywhere else on it.
+        Interact(fid, fader.Inset(-std::round(3 * s)), [this, stripOwner, handler](const ui::PointerEvent& e) {
+            if ((e.kind == ui::PointerEventKind::DragStart || e.kind == ui::PointerEventKind::Click) && !(controller_.SelectedOwner() == stripOwner)) {
+                controller_.SelectOwner(stripOwner);
+            }
+            handler(e);
+        });
         const ui::ControlState cs = pointer_.StateOf(fid);
         ui::DrawFader(p, fader, ui::GainDbToFader(gainDb), color, cs, st, true);
         const float bw = std::floor((meter.w - line) * 0.5f);
@@ -196,7 +208,15 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
     {
         const ui::Rect strip{x, body.y + pad, stripW, body.h - 2 * pad};
         x += stripW + gap;
-        p.FillRound(strip, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, theme::Sk().panelHeader);
+        const ui::WidgetId mid = ui::MakeWidgetId(kWMixerStrip, 0);
+        Interact(mid, strip, [this, wheel](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) controller_.SelectOwner(model::InsertOwner::Master());
+            wheel(e);
+        });
+        const bool masterSel = owner.kind == model::InsertOwner::Kind::Master;
+        p.FillRound(strip, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s,
+                    masterSel ? MixColor(theme::Sk().panelHeader, theme::Sk().rowSelected, 0.7f) : theme::Sk().panelHeader);
+        if (masterSel) p.FillRound({strip.x, strip.y + 6 * s, std::round(2 * s), strip.h - 12 * s}, s, theme::Sk().accent);
         const ui::Rect name{strip.x, strip.y, strip.w, std::round(26 * s)};
         p.FillRound({strip.x + 6 * s, strip.y + 5 * s, strip.w - 12 * s, std::round(3 * s)}, s, theme::Sk().text);
         const float nw = smallBold_->Measure("MASTER");
@@ -211,7 +231,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
                                        [this] { RunControl("mixer.master_reset"); },
                                        [this](int d) { controller_.SetMasterGain(undo_.Document().masterGainDb + static_cast<float>(d)); },
                                        faderRect),
-                          "Master " + GainText(doc.masterGainDb) + "  -  double-click for 0 dB");
+                          "Master " + GainText(doc.masterGainDb) + "  -  double-click for 0 dB", model::InsertOwner::Master());
         const std::string db = GainText(doc.masterGainDb);
         const float dw = small_->Measure(db);
         small_->Draw(list_, {std::round(strip.x + (strip.w - dw) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::Sk().textDim);
@@ -227,7 +247,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         x += stripW + gap;
         if (strip.Right() < body.x || strip.x > body.Right()) continue;
         const std::uint32_t id = track.id;
-        const bool selected = controller_.SelectedTrack() == id;
+        const bool selected = owner == model::InsertOwner::ForTrack(id);
         const ui::Color color = theme::PaletteColor(track.color);
         const bool isInput = track.source == model::TrackSource::Input;
         const ui::WidgetId sid = ui::MakeWidgetId(kWMixerStrip, id);
@@ -271,40 +291,32 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         if (showSends) room -= sendsH;
         const bool showPan = room >= panH;
 
-        // Insert slot: the channel's plugin.
+        // Inserts summary: how many effects and the first one; click to
+        // show the chain in the insert panel.
         if (showSlot) {
             const ui::Rect slot{strip.x + 5 * s, y, strip.w - 10 * s, std::round(24 * s)};
             y = slot.Bottom() + std::round(8 * s);
-            std::string_view control = "channel.plugin_slot";
             ui::Color dot = theme::Sk().textFaint;
-            std::string label = "Empty";
-#if RGSDAW_HAVE_PLUGINS
-            if (track.plugin) {
-                label = track.plugin->name;
-                if (auto it = pluginSlots_.find(SlotKey(id, false)); it != pluginSlots_.end()) {
-                    using State = plugins::RemotePlugin::State;
-                    switch (it->second.remote->GetState()) {
-                    case State::Starting: dot = theme::Sk().warning; break;
-                    case State::Running: dot = theme::Sk().good; control = "channel.plugin_window"; break;
-                    case State::Crashed: dot = theme::Sk().danger; control = "channel.plugin_reload"; label += " (crashed)"; break;
-                    case State::Failed: dot = theme::Sk().danger; label += " (failed)"; break;
-                    }
+            std::string label = "No FX";
+            if (!track.inserts.empty()) {
+                label = InsertLabel(track.inserts.front());
+                if (track.inserts.size() > 1) label += " +" + std::to_string(track.inserts.size() - 1);
+                dot = theme::Sk().good;
+                for (const model::InsertSlot& ins : track.inserts) {
+                    if (ins.IsPlugin() && InsertNeedsReload(model::InsertOwner::ForTrack(id), ins.id)) dot = theme::Sk().danger;
                 }
             }
-#endif
             const ui::WidgetId wid = ui::MakeWidgetId(kWMixerSlot, id);
-            Interact(wid, slot, [this, id, control](const ui::PointerEvent& e) {
-                if (e.kind == ui::PointerEventKind::Click) RunControl(control, id);
-                if (e.kind == ui::PointerEventKind::RightClick) RunControl("channel.plugin_remove", id);
+            Interact(wid, slot, [this, id](const ui::PointerEvent& e) {
+                if (e.kind == ui::PointerEventKind::Click) controller_.SelectOwner(model::InsertOwner::ForTrack(id));
+                if (e.kind == ui::PointerEventKind::DoubleClick) ChooseInsert(model::InsertOwner::ForTrack(id));
             });
             const ui::ControlState cs = pointer_.StateOf(wid);
             p.FillRound(slot, 4 * s, cs == ui::ControlState::Pressed ? st.wellPressed : (cs == ui::ControlState::Hover ? st.wellHover : st.well));
             p.Circle({slot.x + 8 * s, slot.y + slot.h * 0.5f}, 3 * s, dot);
             small_->Draw(list_, {slot.x + 15 * s, CentredY(slot, *small_)}, FitText(*small_, label, slot.w - 19 * s),
-                         track.plugin ? theme::Sk().text : theme::Sk().textFaint);
-            if (cs == ui::ControlState::Hover) {
-                DrawTooltip(p, slot, track.plugin ? "Click: open the window  -  right-click: remove" : "Click to add a plugin (P)");
-            }
+                         track.inserts.empty() ? theme::Sk().textFaint : theme::Sk().text);
+            if (cs == ui::ControlState::Hover) DrawTooltip(p, slot, "Effects on this channel  -  double-click to add one");
         }
 
         // Sends: a small knob per bus this channel sends to (drag: level,
@@ -453,7 +465,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
                                            [this, id] { RunControl("channel.volume_reset", id); },
                                            [this, id](int d) { RunControl(d > 0 ? "channel.volume_wheel_up" : "channel.volume_wheel_down", id); },
                                            area),
-                              track.name + " " + GainText(track.gainDb) + "  -  double-click for 0 dB");
+                              track.name + " " + GainText(track.gainDb) + "  -  double-click for 0 dB", model::InsertOwner::ForTrack(id));
         }
         const std::string db = GainText(track.gainDb);
         const float dw = small_->Measure(db);
@@ -484,13 +496,17 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         const ui::Color color = theme::PaletteColor(bus.color);
         const ui::WidgetId sid = ui::MakeWidgetId(kWMixerBusStrip, bid);
         Interact(sid, strip, [this, bid, wheel](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) controller_.SelectOwner(model::InsertOwner::ForBus(bid));
             if (e.kind == ui::PointerEventKind::RightClick) BusMenu(bid);
             wheel(e);
         });
         // Bus strips use the header shade, so they read as a separate group.
         const ui::ControlState bs = pointer_.StateOf(sid);
-        p.FillRound(strip, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s,
-                    bs == ui::ControlState::Normal ? theme::Sk().panelHeader : MixColor(theme::Sk().panelHeader, theme::Sk().rowHover, 0.6f));
+        const bool busSel = owner == model::InsertOwner::ForBus(bid);
+        ui::Color busBg = bs == ui::ControlState::Normal ? theme::Sk().panelHeader : MixColor(theme::Sk().panelHeader, theme::Sk().rowHover, 0.6f);
+        if (busSel) busBg = MixColor(theme::Sk().panelHeader, theme::Sk().rowSelected, 0.7f);
+        p.FillRound(strip, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s, busBg);
+        if (busSel) p.FillRound({strip.x, strip.y + 6 * s, std::round(2 * s), strip.h - 12 * s}, s, theme::Sk().accent);
         float y = strip.y + std::round(5 * s);
         p.FillRound({strip.x + 6 * s, y, strip.w - 12 * s, std::round(3 * s)}, s, bus.muted ? theme::WithAlpha(color, 90) : color);
         y += std::round(7 * s);
@@ -584,7 +600,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
                                                SyncWithDocument();
                                            },
                                            area),
-                              bus.name + " " + GainText(bus.gainDb) + "  -  double-click for 0 dB");
+                              bus.name + " " + GainText(bus.gainDb) + "  -  double-click for 0 dB", model::InsertOwner::ForBus(bid));
         }
         const std::string db = GainText(bus.gainDb);
         small_->Draw(list_, {std::round(strip.x + (strip.w - small_->Measure(db)) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::Sk().textDim);
@@ -636,6 +652,11 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         });
         const ui::ControlState cs = pointer_.StateOf(sid);
         p.FillRound(bar, 2 * s, cs == ui::ControlState::Pressed ? st.scrollThumbPressed : (cs == ui::ControlState::Hover ? st.scrollThumbHover : st.scrollThumb));
+    }
+
+    if (panelW > 0.0f) {
+        p.Fill({body.Right(), full.y, panelW, full.h}, theme::Sk().gap); // strips scrolled under it
+        DrawInsertList(p, {body.Right() + gap, full.y + pad, panelW - gap - pad, full.h - 2 * pad}, owner);
     }
 }
 

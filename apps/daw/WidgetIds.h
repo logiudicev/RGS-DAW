@@ -27,6 +27,7 @@ enum WidgetKind : std::uint32_t {
     kWBrowserDrag,
     kWMixerRoute, kWMixerSend, kWMixerAddSend, kWMixerBusStrip, kWMixerBusFader, kWMixerBusPan, kWMixerBusMute, kWMixerBusName,
     kWMixerBusRoute, kWMixerAddBus,
+    kWInsertPanel, kWInsertRow, kWInsertBypass, kWFxWindow, kWFxTitle, kWFxButton, kWFxKnob, kWFxHandle,
 };
 
 inline std::string PanText(float pan) {

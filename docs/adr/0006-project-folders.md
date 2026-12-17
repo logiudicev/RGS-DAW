@@ -32,3 +32,12 @@ Recordings must never be lost, and a project has to be movable as one unit.
   audio is kept rather than deleted); they are easy to spot by name.
 - Plugin paths are stored as absolute paths for now; a project moved to a
   machine with plugins installed elsewhere will show them as failed.
+
+## Format history
+
+- **6**: Mixer insert chains. Channels, buses and Master each have up to ten
+  insert slots (`inserts`, `masterInserts`), each holding one of our own
+  effects (`effect` + only the `params` changed from their defaults) or a
+  plugin (`plugin`), with `bypass`. Slot ids are unique in the project
+  (`nextInsertId`) so a slot keeps its id when moved. A format 5 channel's
+  single `plugin` loads as the first slot of its chain and saves as format 6.

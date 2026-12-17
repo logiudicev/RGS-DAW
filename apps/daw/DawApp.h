@@ -22,6 +22,7 @@
 #include "rgsdaw/audio/Engine.h"
 #include "rgsdaw/audio/TakeStream.h"
 #include "rgsdaw/audio/Recorder.h"
+#include "rgsdaw/dsp/Effect.h"
 #include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/NoteSelection.h"
 #include "rgsdaw/model/Controller.h"
@@ -86,11 +87,12 @@ private:
     bool CanRecord() const override;
     void ChooseInputDevice() override;
     bool HasAudioInput() const override;
-    void ChoosePlugin(std::uint32_t trackId) override;
+    void ChooseInsert(model::InsertOwner owner) override;
     bool CanChoosePlugin() const override;
-    void OpenPluginEditor(std::uint32_t trackId) override;
-    void ReloadPlugin(std::uint32_t trackId) override;
-    bool PluginNeedsReload(std::uint32_t trackId) const override;
+    void OpenInsertEditor(model::InsertOwner owner, std::uint32_t slotId) override;
+    void ReloadInsert(model::InsertOwner owner, std::uint32_t slotId) override;
+    bool InsertNeedsReload(model::InsertOwner owner, std::uint32_t slotId) const override;
+    std::string InsertLabel(const model::InsertSlot& slot) const override;
     void ChooseInstrument(std::uint32_t trackId) override;
     void ChooseInstrumentForNewChannel() override;
     void OpenInstrumentEditor(std::uint32_t trackId) override;
@@ -172,11 +174,42 @@ private:
     // Plugins: scanning in the background, one sandboxed host per track slot.
     void StartPluginScan();
     void SyncPlugins();
-    void LaunchPlugin(std::uint32_t trackId, bool instrument, const model::PluginRef& ref);
-    // Plugin slots: each channel has an insert slot and an instrument slot.
-    static std::uint64_t SlotKey(std::uint32_t trackId, bool instrument) {
-        return (std::uint64_t{trackId} << 1) | (instrument ? 1u : 0u);
-    }
+    void LaunchPlugin(std::uint64_t key, const model::PluginRef& ref);
+    // Plugin hosts by key: a channel's instrument, or a plugin in an insert
+    // chain (insert slot ids are unique in the project).
+    static std::uint64_t InstrumentKey(std::uint32_t trackId) { return (std::uint64_t{trackId} << 1) | 1u; }
+    static std::uint64_t InsertKey(std::uint32_t slotId) { return (std::uint64_t{1} << 62) | slotId; }
+    static bool IsInsertKey(std::uint64_t key) { return (key >> 62) != 0; }
+
+    // Built-in effects in insert slots, by slot id. Each keeps its state
+    // (reverb tails, compressor envelope) while its parameters change.
+    std::map<std::uint32_t, std::shared_ptr<dsp::Effect>> effects_;
+    void SyncEffects();
+    std::shared_ptr<dsp::Effect> EffectFor(std::uint32_t slotId) const;
+    std::vector<std::shared_ptr<audio::InsertProcessor>> BuildInsertChain(const std::vector<model::InsertSlot>& slots) const;
+
+    // The effect editor: a floating window for one built-in effect slot.
+    struct EffectEditorState {
+        bool open = false;
+        model::InsertOwner owner;
+        std::uint32_t slotId = 0;
+        float offsetX = 0.0f, offsetY = 0.0f, dragFromX = 0.0f, dragFromY = 0.0f;
+        std::string dragParam;   // the knob being dragged
+        float dragFrom = 0.0f;   // its normalized value when the drag started
+        int dragBand = -1;       // EQ curve: the band handle being dragged
+        float dragFreq = 0.0f, dragGain = 0.0f;
+        float meter0 = 0.0f, meter1 = -180.0f; // the effect's meters as last drawn
+        std::uint32_t meterBlocks = 0;          // its block count when last read
+    } effectEditor_;
+    bool effectMetersLive_ = false;
+    double effectsRate_ = 0.0; // the rate effects_ were prepared at
+    // Reads the open effect's meters; damages if they moved. True while they show something.
+    bool UpdateEffectMeters();
+    void InsertMenu(model::InsertOwner owner, std::uint32_t slotId);
+    void DrawEffectEditor(ui::Painter& p);
+    void DrawInsertList(ui::Painter& p, const ui::Rect& area, model::InsertOwner owner);
+    void SetEffectParam(const std::string& paramId, float value, bool merge);
+    void CloseEffectEditor() { effectEditor_.open = false; effectEditor_.dragParam.clear(); effectEditor_.dragBand = -1; }
     void WakeUi();
 
     bool Init(std::string& error);
@@ -446,17 +479,18 @@ private:
     plugins::ScanResult scanResult_;
 #endif
     std::string pluginNote_; // last plugin message for the status bar
-    std::optional<std::uint32_t> pluginPickerTrack_; // set while the plugin chooser is open
-    bool pluginPickerInstrument_ = false;            // ... and whether it chooses the instrument
-    // trackId 0 with instrument: the choice becomes a new channel.
-    std::vector<PickerItem> PluginPickerItems(std::uint32_t trackId, bool instrument);
-    void OpenPluginSlotEditor(std::uint32_t trackId, bool instrument);
-    void ReloadPluginSlot(std::uint32_t trackId, bool instrument);
-    bool PluginSlotNeedsReload(std::uint32_t trackId, bool instrument) const;
+    // Set while a plugin chooser is open: rebuilds its list as the scan finds more.
+    std::function<std::vector<PickerItem>()> pickerRefresh_;
+    // trackId 0: the choice becomes a new channel.
+    std::vector<PickerItem> InstrumentPickerItems(std::uint32_t trackId);
+    std::vector<PickerItem> InsertPickerItems(model::InsertOwner owner);
+    std::vector<PickerItem> BuiltInEffectItems(model::InsertOwner owner);
+    void OpenPluginSlotEditor(std::uint64_t key);
+    void ReloadPluginSlot(std::uint64_t key);
 public:
-    // For the Channel Rack and Mixer: the slot's plugin state, if it has a plugin running or trying to.
+    // For the Channel Rack and Mixer: a plugin host's state, if it has one running or trying to.
     enum class SlotState { None, Starting, Running, Crashed, Failed };
-    SlotState PluginSlotState(std::uint32_t trackId, bool instrument) const;
+    SlotState PluginSlotState(std::uint64_t key) const;
 private:
 };
 
