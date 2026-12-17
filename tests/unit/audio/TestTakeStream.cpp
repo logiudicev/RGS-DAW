@@ -289,7 +289,8 @@ TEST_CASE("the streamer computes each take's waveform once") {
     plan.stream = s;
     streamer.SetPlan({plan}, false, 0, 0);
     REQUIRE(WaitFor([&] { return s->PeaksReady(); }, 5s));
-    CHECK(changes.load() >= 1);
+    // The UI is told just after the peaks are published, from the disk thread.
+    CHECK(WaitFor([&] { return changes.load() >= 1; }, 5s));
     REQUIRE(s->Peaks().size() == 2048);
     // The test signal averages L and -L to 0 in every bucket.
     CHECK(s->Peaks()[100].first == doctest::Approx(0.0f));
