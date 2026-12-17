@@ -66,7 +66,7 @@ TEST_CASE("every field round-trips through project.json") {
 TEST_CASE("writing is deterministic and readable") {
     const std::string text = WriteProjectJson(MakeProject());
     CHECK(text == WriteProjectJson(*ParseProjectJson(text).project));
-    CHECK(text.find("\"schemaVersion\": 2") != std::string::npos);
+    CHECK(text.find("\"schemaVersion\": 3") != std::string::npos);
     CHECK(text.find("\"take\": \"takes/Vocal-20261216-170000.wav\"") != std::string::npos);
 }
 
@@ -106,7 +106,7 @@ TEST_CASE("problems are reported with paths, all at once") {
 }
 
 TEST_CASE("a project from a newer version is refused with one clear message") {
-    const auto r = ParseProjectJson(R"({"schemaVersion":3,"somethingNew":true})");
+    const auto r = ParseProjectJson(R"({"schemaVersion":4,"somethingNew":true})");
     REQUIRE(r.errors.size() == 1);
     CHECK(r.errors[0].message.find("newer") != std::string::npos);
     CHECK(ParseProjectJson("not json").errors.size() == 1);

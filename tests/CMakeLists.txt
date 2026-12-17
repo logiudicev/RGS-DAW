@@ -21,6 +21,7 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestScales.cpp
     unit/model/TestSongKeys.cpp
     unit/model/TestNoteSelection.cpp
+    unit/model/TestPlaylistEdits.cpp
     unit/model/TestArrangement.cpp
     unit/daw/TestMainLayout.cpp
     unit/daw/TestSkin.cpp

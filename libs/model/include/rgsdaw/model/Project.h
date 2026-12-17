@@ -88,8 +88,31 @@ struct Clip {
     ClipKind kind = ClipKind::Pattern;
     std::uint32_t patternId = 0; // Pattern clips
     std::uint32_t trackId = 0;   // Audio clips: the channel whose take this is
+    double offsetBeats = 0.0;    // where in the pattern or take the clip begins (after slicing)
+    bool muted = false;
     bool operator==(const Clip&) const = default;
 };
+
+// A playlist lane's header. Lanes without an entry use the defaults.
+struct PlaylistLane {
+    std::string name;            // empty: "Track N"
+    std::uint8_t color = 0;      // index into the channel palette
+    bool muted = false;
+    bool solo = false;
+    float height = 0.0f;         // logical px; 0 = the skin's lane height
+    bool operator==(const PlaylistLane&) const = default;
+};
+
+// Song start/end markers and the loop region, in beats.
+struct SongMarkers {
+    double startBeat = 0.0;            // playback in song mode starts here
+    std::optional<double> endBeat;     // song mode stops here; unset = after the last clip
+    bool loop = false;
+    double loopStartBeat = 0.0;
+    double loopEndBeat = 16.0;
+    bool operator==(const SongMarkers&) const = default;
+};
+inline constexpr float kMinLaneHeight = 24.0f, kMaxLaneHeight = 160.0f;
 
 inline constexpr double kMinTempo = 20.0;
 inline constexpr double kMaxTempo = 400.0;
@@ -108,7 +131,18 @@ struct Project {
     std::uint32_t nextPatternId = 2;
     std::vector<Clip> clips;
     std::uint32_t nextClipId = 1;
+    std::vector<PlaylistLane> lanes; // by lane index; may be shorter than the lanes in use
+    SongMarkers markers;
     bool operator==(const Project&) const = default;
+
+    // The header for lane `index` (defaults when it has none).
+    PlaylistLane Lane(std::uint32_t index) const;
+    std::string LaneName(std::uint32_t index) const;
+    // Where song mode stops: the end marker, else the end of the last clip.
+    double SongEndBeat() const noexcept;
+    // True if `clip` should sound: not muted, its lane not muted, and if any
+    // lane is soloed, its lane is one of them.
+    bool ClipAudible(const Clip& clip) const noexcept;
 
     Pattern* FindPattern(std::uint32_t id) noexcept;
     const Pattern* FindPattern(std::uint32_t id) const noexcept;

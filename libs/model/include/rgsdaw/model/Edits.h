@@ -69,6 +69,20 @@ std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip);
 std::unique_ptr<Edit> MakeMoveClip(const Project& project, std::uint32_t clipId, std::uint32_t lane, double startBeat);
 std::unique_ptr<Edit> MakeResizeClip(const Project& project, std::uint32_t clipId, double lengthBeats);
 std::unique_ptr<Edit> MakeRemoveClip(const Project& project, std::uint32_t clipId);
+// Several clips at once (a selection). Moves keep the group together and stop
+// at beat 0 and lane 0; drags with the same mergeKey are one undo step.
+std::unique_ptr<Edit> MakeMoveClips(const Project& project, const std::vector<std::uint32_t>& ids, int laneDelta,
+                                    double beatDelta, std::string mergeKey = {});
+std::unique_ptr<Edit> MakeRemoveClips(const Project& project, const std::vector<std::uint32_t>& ids);
+// Pastes copies of `clips` (keeping their lanes and spacing) with the first at `atBeat`.
+std::unique_ptr<Edit> MakePasteClips(const Project& project, const std::vector<Clip>& clips, double atBeat);
+// Copies the clips right after the selection's end, on the same lanes.
+std::unique_ptr<Edit> MakeDuplicateClips(const Project& project, const std::vector<std::uint32_t>& ids);
+// Splits a clip in two at `atBeat` (inside it); the second continues where the first stopped.
+std::unique_ptr<Edit> MakeSliceClip(const Project& project, std::uint32_t clipId, double atBeat);
+std::unique_ptr<Edit> MakeSetClipsMuted(const Project& project, const std::vector<std::uint32_t>& ids, bool muted);
+std::unique_ptr<Edit> MakeSetLane(const Project& project, std::uint32_t index, PlaylistLane lane, std::string mergeKey = {});
+std::unique_ptr<Edit> MakeSetMarkers(const Project& project, SongMarkers markers, std::string mergeKey = {});
 std::unique_ptr<Edit> MakeSetTrackColor(const Project& project, std::uint32_t trackId, std::uint8_t color);
 std::unique_ptr<Edit> MakeSetTake(const Project& project, std::uint32_t trackId, std::optional<std::string> take);
 

@@ -315,7 +315,7 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
                 r.Error(path, "must be an object");
                 continue;
             }
-            r.RejectUnknown(j, path, {"id", "lane", "startBeat", "lengthBeats", "kind", "pattern", "track"});
+            r.RejectUnknown(j, path, {"id", "lane", "startBeat", "lengthBeats", "kind", "pattern", "track", "offsetBeats", "muted"});
             Clip c;
             std::int64_t v = 0;
             if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) c.id = static_cast<std::uint32_t>(v);
@@ -324,6 +324,8 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
             if (r.Integer(r.Get(j, path, "lane", true), path + "/lane", 0, kMaxPlaylistLanes - 1, v)) c.lane = static_cast<std::uint32_t>(v);
             Double(r, r.Get(j, path, "startBeat", true), path + "/startBeat", 0.0, 1e7, c.startBeat);
             Double(r, r.Get(j, path, "lengthBeats", true), path + "/lengthBeats", 1e-6, 1e7, c.lengthBeats);
+            Double(r, r.Get(j, path, "offsetBeats", false), path + "/offsetBeats", 0.0, 1e7, c.offsetBeats);
+            r.Bool(r.Get(j, path, "muted", false), path + "/muted", c.muted);
             std::string kind;
             if (r.String(r.Get(j, path, "kind", true), path + "/kind", kind)) {
                 if (kind == "pattern") {
@@ -343,6 +345,48 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
                 }
             }
             p.clips.push_back(c);
+        }
+    }
+    if (const Json* lanes = r.Get(root, "", "lanes", false)) {
+        if (!lanes->is_array() || lanes->size() > kMaxPlaylistLanes) {
+            r.Error("/lanes", "must be an array of at most 500 lanes");
+        } else {
+            for (std::size_t i = 0; i < lanes->size(); ++i) {
+                const std::string path = "/lanes/" + std::to_string(i);
+                const Json& j = (*lanes)[i];
+                PlaylistLane l;
+                if (!j.is_object()) {
+                    r.Error(path, "must be an object");
+                    continue;
+                }
+                r.RejectUnknown(j, path, {"name", "color", "muted", "solo", "height"});
+                r.String(r.Get(j, path, "name", false), path + "/name", l.name);
+                std::int64_t v = 0;
+                if (r.Integer(r.Get(j, path, "color", false), path + "/color", 0, 255, v)) l.color = static_cast<std::uint8_t>(v);
+                r.Bool(r.Get(j, path, "muted", false), path + "/muted", l.muted);
+                r.Bool(r.Get(j, path, "solo", false), path + "/solo", l.solo);
+                if (const Json* h = r.Get(j, path, "height", false)) {
+                    r.Number(h, path + "/height", 0.0, kMaxLaneHeight, l.height);
+                    if (l.height != 0.0f && l.height < kMinLaneHeight) r.Error(path + "/height", "must be 0 or at least 24");
+                }
+                p.lanes.push_back(std::move(l));
+            }
+        }
+    }
+    if (const Json* m = r.Get(root, "", "markers", false)) {
+        if (!m->is_object()) {
+            r.Error("/markers", "must be an object");
+        } else {
+            r.RejectUnknown(*m, "/markers", {"startBeat", "endBeat", "loop", "loopStartBeat", "loopEndBeat"});
+            SongMarkers& k = p.markers;
+            Double(r, r.Get(*m, "/markers", "startBeat", false), "/markers/startBeat", 0.0, 1e7, k.startBeat);
+            double end = 0.0;
+            if (Double(r, r.Get(*m, "/markers", "endBeat", false), "/markers/endBeat", 0.0, 1e7, end)) k.endBeat = end;
+            r.Bool(r.Get(*m, "/markers", "loop", false), "/markers/loop", k.loop);
+            Double(r, r.Get(*m, "/markers", "loopStartBeat", false), "/markers/loopStartBeat", 0.0, 1e7, k.loopStartBeat);
+            Double(r, r.Get(*m, "/markers", "loopEndBeat", false), "/markers/loopEndBeat", 0.0, 1e7, k.loopEndBeat);
+            if (k.loopEndBeat <= k.loopStartBeat) r.Error("/markers/loopEndBeat", "must be after loopStartBeat");
+            if (k.endBeat && *k.endBeat <= k.startBeat) r.Error("/markers/endBeat", "must be after startBeat");
         }
     }
 }
@@ -416,9 +460,26 @@ std::string WriteProjectJson(const Project& p) {
             j["kind"] = "audio";
             j["track"] = c.trackId;
         }
+        if (c.offsetBeats != 0.0) j["offsetBeats"] = c.offsetBeats;
+        if (c.muted) j["muted"] = true;
         clips.push_back(std::move(j));
     }
     root["clips"] = std::move(clips);
+    Json lanes = Json::array();
+    for (const PlaylistLane& l : p.lanes) {
+        Json j = Json::object();
+        if (!l.name.empty()) j["name"] = l.name;
+        if (l.color != 0) j["color"] = l.color;
+        if (l.muted) j["muted"] = true;
+        if (l.solo) j["solo"] = true;
+        if (l.height != 0.0f) j["height"] = l.height;
+        lanes.push_back(std::move(j));
+    }
+    if (!lanes.empty()) root["lanes"] = std::move(lanes);
+    Json markers{{"startBeat", p.markers.startBeat}, {"loop", p.markers.loop}, {"loopStartBeat", p.markers.loopStartBeat},
+                 {"loopEndBeat", p.markers.loopEndBeat}};
+    if (p.markers.endBeat) markers["endBeat"] = *p.markers.endBeat;
+    root["markers"] = std::move(markers);
     return root.dump(2) + "\n";
 }
 
@@ -438,7 +499,7 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
         return result;
     }
     r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks", "tempo", "masterGainDb", "timeSignature", "key",
-                               "nextPatternId", "patterns", "nextClipId", "clips"});
+                               "nextPatternId", "patterns", "nextClipId", "clips", "lanes", "markers"});
 
     Project p;
     p.tracks.clear();

@@ -79,6 +79,30 @@ double Project::PatternBeats(const Pattern& pattern) const noexcept {
     return static_cast<double>(pattern.lengthSteps) / kStepsPerBeat;
 }
 
+PlaylistLane Project::Lane(std::uint32_t index) const {
+    return index < lanes.size() ? lanes[index] : PlaylistLane{};
+}
+
+std::string Project::LaneName(std::uint32_t index) const {
+    const PlaylistLane l = Lane(index);
+    return l.name.empty() ? "Track " + std::to_string(index + 1) : l.name;
+}
+
+double Project::SongEndBeat() const noexcept {
+    if (markers.endBeat) return *markers.endBeat;
+    double end = 0.0;
+    for (const Clip& c : clips) end = std::max(end, c.startBeat + c.lengthBeats);
+    return end;
+}
+
+bool Project::ClipAudible(const Clip& clip) const noexcept {
+    if (clip.muted) return false;
+    const PlaylistLane lane = Lane(clip.lane);
+    if (lane.muted) return false;
+    const bool anySolo = std::any_of(lanes.begin(), lanes.end(), [](const PlaylistLane& l) { return l.solo; });
+    return !anySolo || lane.solo;
+}
+
 // --- Snapshot edit -----------------------------------------------------------------
 
 namespace {
@@ -360,6 +384,154 @@ std::unique_ptr<Edit> MakeSetTrackColor(const Project& project, std::uint32_t tr
     if (t == nullptr) return nullptr;
     t->color = color;
     return Snapshot(project, std::move(after), "Set " + t->name + " colour");
+}
+
+// --- Arrangement: several clips, lanes, markers -----------------------------------
+
+namespace {
+
+std::string ClipCount(std::size_t n) { return n == 1 ? "clip" : std::to_string(n) + " clips"; }
+
+bool Contains(const std::vector<std::uint32_t>& ids, std::uint32_t id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+} // namespace
+
+std::unique_ptr<Edit> MakeMoveClips(const Project& project, const std::vector<std::uint32_t>& ids, int laneDelta,
+                                    double beatDelta, std::string mergeKey) {
+    if (ids.empty() || !std::isfinite(beatDelta)) return nullptr;
+    // The whole group moves together: clamp so none goes before beat 0 or lane 0.
+    double minStart = 1e300;
+    long long minLane = kMaxPlaylistLanes, maxLane = 0;
+    std::size_t found = 0;
+    for (const Clip& c : project.clips) {
+        if (!Contains(ids, c.id)) continue;
+        ++found;
+        minStart = std::min(minStart, c.startBeat);
+        minLane = std::min<long long>(minLane, c.lane);
+        maxLane = std::max<long long>(maxLane, c.lane);
+    }
+    if (found == 0) return nullptr;
+    beatDelta = std::max(beatDelta, -minStart);
+    laneDelta = static_cast<int>(std::clamp<long long>(laneDelta, -minLane, static_cast<long long>(kMaxPlaylistLanes) - 1 - maxLane));
+    Project after = project;
+    for (Clip& c : after.clips) {
+        if (!Contains(ids, c.id)) continue;
+        c.startBeat = std::max(0.0, c.startBeat + beatDelta);
+        c.lane = static_cast<std::uint32_t>(static_cast<long long>(c.lane) + laneDelta);
+    }
+    return Snapshot(project, std::move(after), "Move " + ClipCount(found), std::move(mergeKey));
+}
+
+std::unique_ptr<Edit> MakeRemoveClips(const Project& project, const std::vector<std::uint32_t>& ids) {
+    Project after = project;
+    const auto n = std::erase_if(after.clips, [&](const Clip& c) { return Contains(ids, c.id); });
+    if (n == 0) return nullptr;
+    return Snapshot(project, std::move(after), "Delete " + ClipCount(n));
+}
+
+std::unique_ptr<Edit> MakePasteClips(const Project& project, const std::vector<Clip>& clips, double atBeat) {
+    if (clips.empty() || !std::isfinite(atBeat) || atBeat < 0.0) return nullptr;
+    double first = 1e300;
+    for (const Clip& c : clips) first = std::min(first, c.startBeat);
+    Project after = project;
+    std::size_t added = 0;
+    for (Clip c : clips) {
+        if (c.kind == ClipKind::Pattern && project.FindPattern(c.patternId) == nullptr) continue; // pattern was deleted
+        if (c.kind == ClipKind::Audio) {
+            const Track* t = project.FindTrack(c.trackId);
+            if (t == nullptr || !t->take) continue;
+        }
+        if (c.lane >= kMaxPlaylistLanes) continue;
+        c.id = after.nextClipId++;
+        c.startBeat = atBeat + (c.startBeat - first);
+        after.clips.push_back(c);
+        ++added;
+    }
+    if (added == 0) return nullptr;
+    return Snapshot(project, std::move(after), "Paste " + ClipCount(added));
+}
+
+std::unique_ptr<Edit> MakeDuplicateClips(const Project& project, const std::vector<std::uint32_t>& ids) {
+    std::vector<Clip> picked;
+    double start = 1e300, end = 0.0;
+    for (const Clip& c : project.clips) {
+        if (!Contains(ids, c.id)) continue;
+        picked.push_back(c);
+        start = std::min(start, c.startBeat);
+        end = std::max(end, c.startBeat + c.lengthBeats);
+    }
+    if (picked.empty()) return nullptr;
+    auto edit = MakePasteClips(project, picked, end); // right after the selection, same lanes
+    if (!edit) return nullptr;
+    Project after = project;
+    edit->Apply(after);
+    (void)start;
+    return Snapshot(project, std::move(after), "Duplicate " + ClipCount(picked.size()));
+}
+
+std::unique_ptr<Edit> MakeSliceClip(const Project& project, std::uint32_t clipId, double atBeat) {
+    const Clip* c = project.FindClip(clipId);
+    if (c == nullptr || !std::isfinite(atBeat)) return nullptr;
+    const double cut = atBeat - c->startBeat;
+    if (cut <= 1e-9 || cut >= c->lengthBeats - 1e-9) return nullptr; // must fall inside the clip
+    Project after = project;
+    Clip* first = after.FindClip(clipId);
+    Clip second = *first;
+    first->lengthBeats = cut;
+    second.id = after.nextClipId++;
+    second.startBeat = atBeat;
+    second.lengthBeats = c->lengthBeats - cut;
+    second.offsetBeats = c->offsetBeats + cut;
+    after.clips.push_back(second);
+    return Snapshot(project, std::move(after), "Slice clip");
+}
+
+std::unique_ptr<Edit> MakeSetClipsMuted(const Project& project, const std::vector<std::uint32_t>& ids, bool muted) {
+    Project after = project;
+    std::size_t n = 0;
+    for (Clip& c : after.clips) {
+        if (Contains(ids, c.id)) {
+            c.muted = muted;
+            ++n;
+        }
+    }
+    if (n == 0) return nullptr;
+    return Snapshot(project, std::move(after), (muted ? "Mute " : "Unmute ") + ClipCount(n));
+}
+
+std::unique_ptr<Edit> MakeSetLane(const Project& project, std::uint32_t index, PlaylistLane lane, std::string mergeKey) {
+    if (index >= kMaxPlaylistLanes) return nullptr;
+    if (lane.height != 0.0f) lane.height = std::clamp(lane.height, kMinLaneHeight, kMaxLaneHeight);
+    if (!std::isfinite(lane.height)) return nullptr;
+    if (lane.name.size() > 100) lane.name.resize(100);
+    Project after = project;
+    if (after.lanes.size() <= index) after.lanes.resize(index + 1);
+    after.lanes[index] = lane;
+    while (!after.lanes.empty() && after.lanes.back() == PlaylistLane{}) after.lanes.pop_back(); // keep it short
+    const PlaylistLane old = project.Lane(index);
+    std::string what = "Change " + project.LaneName(index);
+    if (old.muted != lane.muted) what = (lane.muted ? "Mute " : "Unmute ") + project.LaneName(index);
+    else if (old.solo != lane.solo) what = (lane.solo ? "Solo " : "Unsolo ") + project.LaneName(index);
+    else if (old.name != lane.name) what = "Rename " + project.LaneName(index);
+    else if (old.height != lane.height) what = "Resize " + project.LaneName(index);
+    else if (old.color != lane.color) what = "Colour " + project.LaneName(index);
+    return Snapshot(project, std::move(after), what, std::move(mergeKey));
+}
+
+std::unique_ptr<Edit> MakeSetMarkers(const Project& project, SongMarkers markers, std::string mergeKey) {
+    auto ok = [](double b) { return std::isfinite(b) && b >= 0.0; };
+    if (!ok(markers.startBeat) || !ok(markers.loopStartBeat) || !ok(markers.loopEndBeat)) return nullptr;
+    if (markers.endBeat && (!ok(*markers.endBeat) || *markers.endBeat <= markers.startBeat)) return nullptr;
+    if (markers.loopEndBeat <= markers.loopStartBeat) return nullptr;
+    Project after = project;
+    after.markers = markers;
+    const SongMarkers& o = project.markers;
+    std::string what = "Move song markers";
+    if (o.loop != markers.loop) what = markers.loop ? "Loop on" : "Loop off";
+    else if (o.loopStartBeat != markers.loopStartBeat || o.loopEndBeat != markers.loopEndBeat) what = "Set loop region";
+    return Snapshot(project, std::move(after), what, std::move(mergeKey));
 }
 
 } // namespace rgsdaw::model
