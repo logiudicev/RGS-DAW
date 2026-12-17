@@ -60,3 +60,47 @@ another process does not work on Wayland, and most plugin GUIs need X11.
   host process" rule as above. Not yet tested against a real plugin GUI.
 - Not yet: parameters and automation, MIDI/note events, plugin state saved in
   the project, sidechain buses.
+
+## Implementation notes (Windows bridge, 2026-12-17)
+
+- `plughost-win` is plughost's own sources built with winegcc as a Winelib
+  program (`bridge/CMakeLists.txt`, pulled in by `cmake/WineBridge.cmake`).
+  It is written from scratch; no yabridge code.
+- **Pinned Wine: 9.0** (`kPinnedWineVersion`). The DAW refuses another version
+  unless `RGSDAW_WINE_ANY_VERSION=1`. For development and CI this is Ubuntu
+  24.04's `wine64` 9.0 package; the shipped DAW will carry its own build in
+  `lib/rgs-daw/wine`.
+- What differs from the Linux host is in `apps/plughost/Platform.h`:
+  `Platform_posix.cpp` and `Platform_wine.cpp`. Loading uses `LoadLibraryW`
+  with the plugin's `Z:\` path. The audio thread is created with
+  `CreateThread`, because Windows code needs a thread Wine made. A crash
+  ends the process with SIGSEGV (the default action is put back first, so
+  Wine shows no crash dialog). VST3 modules load through
+  `Vst3Module_wine.cpp`, which replaces the SDK's `module_linux.cpp`.
+- Everything else is the same POSIX code (memfd, futexes, socket, protocol).
+  The DAW starts `wine64 plughost-win.exe.so --host 3 4`, and Wine keeps the
+  inherited descriptors.
+- **ABI.** winegcc defines `_WIN32`, so CLAP's `CLAP_ABI` and VST3's
+  `PLUGIN_API` become `ms_abi`. Every host callback a plugin calls must be
+  declared with them; the compiler rejects a mismatch. VST3's `int32` is
+  `int32_t`, so Windows' 32-bit `long` doesn't matter.
+- **Rules for bridge code.** No `std::filesystem`: with `_WIN32` defined,
+  libstdc++'s headers lay `path` out the Windows way, while the linked
+  library is the Linux one, which corrupts the heap. Leave out the SDK's
+  `base/` string utilities: they assume MSVC's runtime and a 2-byte
+  `wchar_t`, and the host needs none of them. `bridge/WineBuildFixes.h`
+  holds the remaining SDK settings.
+- **Prefix.** The DAW uses its own prefix (`$XDG_DATA_HOME/rgs-daw/wine`, or
+  `$RGSDAW_WINEPREFIX`), never the user's. It is created once with
+  `wineboot --init`, followed by `wineserver -w`, before scanning. Mono and
+  Gecko prompts are disabled. Windows plugins are found in
+  `C:\Program Files\Common Files\CLAP` and `...\VST3` inside it, and in
+  `$RGSDAW_WIN_PLUGIN_PATH`.
+- Wine crashes at start if `/run/user/<uid>` is missing (a desktop login
+  creates it). The DAW checks for it and says so instead.
+- Windows test plugins are cross-built with MinGW-w64 and tested under Wine
+  in `tests/plugins/TestWindowsBridge.cpp`: scanning, effects, instruments
+  (CLAP, MIDI-only CLAP, VST3) and crashes.
+- Not yet: editor windows of Windows plugins (Win32 windows pumped from
+  the host loop), the bundled Wine build, and a known-good list of real
+  Windows plugins.

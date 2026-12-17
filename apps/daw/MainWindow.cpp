@@ -20,6 +20,15 @@
 namespace rgsdaw::app {
 
 namespace {
+#if RGSDAW_HAVE_PLUGINS
+// Tooltip addition for plugins that run through the Windows bridge.
+std::string WindowsNote(const rgsdaw::plugins::PluginInfo& p) {
+    return rgsdaw::plugins::IsWindowsPlugin(p.path) ? "  (Windows plugin, runs through Wine)" : "";
+}
+#endif
+} // namespace
+
+namespace {
 
 std::size_t PanelIndex(model::View v) {
     switch (v) {
@@ -675,14 +684,14 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
                 // Instruments make a new channel, as dropping one in FL Studio's Channel Rack does.
                 sections[3].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
                                        [this, ref] { controller_.AddInstrumentChannel(ref); },
-                                       "Add a channel playing " + pi.name});
+                                       "Add a channel playing " + pi.name + WindowsNote(pi)});
             } else {
                 sections[4].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
                                        [this, ref] {
                                            if (!controller_.SelectedTrack()) return;
                                            controller_.SetPluginForSelected(ref);
                                        },
-                                       "Add " + pi.name + " to the selected channel's insert"});
+                                       "Add " + pi.name + " to the selected channel's insert" + WindowsNote(pi)});
             }
         }
     }
@@ -754,11 +763,22 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
             const ui::ControlState is = pointer_.StateOf(iid);
             if (is != ui::ControlState::Normal) p.Fill(row, is == ui::ControlState::Pressed ? theme::Sk().wellPressed : theme::Sk().rowHover);
             p.Circle({tx + 3 * s, row.y + row.h * 0.5f}, 3 * s, it.dot);
-            const float hintW = it.hint.empty() ? 0.0f : small_->Measure(it.hint);
-            const float room = row.w - (tx + 14 * s - row.x) - pad - (hintW > 0 ? hintW + 8 * s : 0);
+            // The name comes first: when it doesn't fit beside the hint, the hint
+            // shortens to its last word ("CLAP Win" -> "Win"), then goes.
+            const float nameRoom = row.w - (tx + 14 * s - row.x) - pad;
+            const float titleW = regular_->Measure(it.title);
+            std::string hint = it.hint;
+            auto fits = [&](const std::string& h) { return h.empty() || titleW + small_->Measure(h) + 8 * s <= nameRoom; };
+            if (!fits(hint)) {
+                const auto space = hint.rfind(' ');
+                hint = space == std::string::npos ? std::string() : hint.substr(space + 1);
+                if (!fits(hint)) hint.clear();
+            }
+            const float hintW = hint.empty() ? 0.0f : small_->Measure(hint);
+            const float room = nameRoom - (hintW > 0 ? hintW + 8 * s : 0);
             regular_->Draw(list_, {tx + 14 * s, CentredY(row, *regular_)}, FitText(*regular_, it.title, room),
                            is == ui::ControlState::Normal ? theme::Sk().textDim : theme::Sk().text);
-            if (!it.hint.empty()) small_->Draw(list_, {row.Right() - pad - hintW, CentredY(row, *small_)}, it.hint, theme::Sk().textFaint);
+            if (!hint.empty()) small_->Draw(list_, {row.Right() - pad - hintW, CentredY(row, *small_)}, hint, theme::Sk().textFaint);
             if (is == ui::ControlState::Hover) DrawTooltip(p, row, it.tip);
         }
     }

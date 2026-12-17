@@ -438,10 +438,19 @@ void DawApp::WakeUi() {
 
 void DawApp::StartPluginScan() {
     const char* base = SDL_GetBasePath();
-    pluginHostPath_ = (std::filesystem::path(base != nullptr ? base : "") / "plughost").string();
+    pluginHosts_ = plugins::DefaultPluginHosts(std::filesystem::path(base != nullptr ? base : ""));
     scanThread_ = std::thread([this] {
-        const auto files = plugins::FindPluginFiles(plugins::DefaultSearchPaths());
-        auto result = plugins::ScanPlugins(pluginHostPath_, files, plugins::DefaultCacheFile(), 10000,
+        auto files = plugins::FindPluginFiles(plugins::DefaultSearchPaths());
+        // Windows plugins: set up the DAW's own Wine prefix first (seconds the
+        // first time, so outside any one plugin's scan timeout), then look in it.
+        std::string windowsProblem;
+        if (pluginHosts_.HasBridge()) {
+            windowsProblem = plugins::PrepareWinePrefix(pluginHosts_, 180000);
+            if (windowsProblem.empty()) {
+                for (auto& f : plugins::FindPluginFiles(plugins::WindowsSearchPaths(pluginHosts_))) files.push_back(f);
+            }
+        }
+        auto result = plugins::ScanPlugins(pluginHosts_, files, plugins::DefaultCacheFile(), 15000,
                                            [this](const plugins::ScanResult& soFar) {
                                                {
                                                    std::lock_guard lock(scanMutex_);
@@ -449,6 +458,7 @@ void DawApp::StartPluginScan() {
                                                }
                                                WakeUi();
                                            });
+        if (!windowsProblem.empty()) result.failures.push_back({"Windows plugins", windowsProblem});
         {
             std::lock_guard lock(scanMutex_);
             scanResult_ = std::move(result);
@@ -561,7 +571,7 @@ void DawApp::ReloadInstrument(std::uint32_t trackId) { ReloadPluginSlot(trackId,
 bool DawApp::InstrumentNeedsReload(std::uint32_t trackId) const { return PluginSlotNeedsReload(trackId, true); }
 
 void DawApp::LaunchPlugin(std::uint32_t trackId, bool instrument, const model::PluginRef& ref) {
-    plugins::LaunchInfo info{pluginHostPath_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048};
+    plugins::LaunchInfo info{pluginHosts_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048};
     std::string error;
     auto remote = plugins::RemotePlugin::Launch(info, [this] { WakeUi(); }, error);
     if (!remote) {

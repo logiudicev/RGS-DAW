@@ -433,7 +433,7 @@ private:
         std::shared_ptr<plugins::RemotePlugin> remote;
     };
     std::map<std::uint64_t, PluginSlot> pluginSlots_; // by SlotKey
-    std::string pluginHostPath_;
+    plugins::PluginHosts pluginHosts_; // plughost, and the Windows bridge if built
     std::thread scanThread_;
     mutable std::mutex scanMutex_;
     bool scanDone_ = false;

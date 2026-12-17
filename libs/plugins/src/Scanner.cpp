@@ -1,5 +1,7 @@
 #include "rgsdaw/plugins/Scanner.h"
 
+#include "rgsdaw/plugins/PluginHosts.h"
+
 #include "rgsdaw/plugins/Protocol.h"
 
 #include <algorithm>
@@ -74,7 +76,9 @@ bool IsInstrument(const PluginInfo& info) {
 const char* FormatOf(const fs::path& file) {
     fs::path p = file;
     if (!p.has_filename()) p = p.parent_path(); // trailing slash on a bundle
-    return p.extension() == ".vst3" ? "VST3" : "CLAP";
+    const bool vst3 = p.extension() == ".vst3";
+    if (IsWindowsPlugin(p)) return vst3 ? "VST3 Win" : "CLAP Win";
+    return vst3 ? "VST3" : "CLAP";
 }
 
 std::vector<fs::path> FindPluginFiles(const std::vector<fs::path>& folders) {
@@ -173,7 +177,12 @@ void SaveCache(const fs::path& cacheFile, const std::map<std::string, CacheEntry
 }
 
 // Runs plughost --scan <file>; fills entry with plugins or a failure reason.
-void ScanOne(const std::string& host, const fs::path& file, int timeoutMs, CacheEntry& entry) {
+void ScanOne(const PluginHosts& hosts, const fs::path& file, int timeoutMs, CacheEntry& entry) {
+    HostCommand cmd = HostCommandFor(hosts, file, {"--scan", file.string()});
+    if (!cmd.error.empty()) {
+        entry.failure = cmd.error;
+        return;
+    }
     int pipeFds[2];
     if (pipe2(pipeFds, O_CLOEXEC) != 0) {
         entry.failure = "cannot create pipe";
@@ -182,12 +191,16 @@ void ScanOne(const std::string& host, const fs::path& file, int timeoutMs, Cache
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
-    std::string exe = host;
-    std::string fileArg = file.string();
-    char scanFlag[] = "--scan";
-    char* argv[] = {exe.data(), scanFlag, fileArg.data(), nullptr};
+    std::vector<char*> argv;
+    for (std::string& a : cmd.argv) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    std::vector<std::string> env = MergeEnvironment(cmd.env);
+    std::vector<char*> envp;
+    for (std::string& e : env) envp.push_back(e.data());
+    envp.push_back(nullptr);
+    const std::string exe = cmd.argv[0];
     pid_t pid = -1;
-    const int spawned = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, environ);
+    const int spawned = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv.data(), envp.data());
     posix_spawn_file_actions_destroy(&actions);
     close(pipeFds[1]);
     if (spawned != 0) {
@@ -244,7 +257,7 @@ void ScanOne(const std::string& host, const fs::path& file, int timeoutMs, Cache
 
 } // namespace
 
-ScanResult ScanPlugins(const std::string& hostExecutable, const std::vector<fs::path>& files,
+ScanResult ScanPlugins(const PluginHosts& hosts, const std::vector<fs::path>& files,
                        const fs::path& cacheFile, int timeoutMs,
                        const std::function<void(const ScanResult&)>& progress) {
     ScanResult result;
@@ -260,7 +273,7 @@ ScanResult ScanPlugins(const std::string& hostExecutable, const std::vector<fs::
             ++result.filesCached;
         } else {
             entry.stamp = stamp;
-            ScanOne(hostExecutable, file, timeoutMs, entry);
+            ScanOne(hosts, file, timeoutMs, entry);
             ++result.filesScanned;
         }
         if (!entry.failure.empty()) {

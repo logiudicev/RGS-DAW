@@ -17,6 +17,16 @@
 #include <csignal>
 #include <cstring>
 
+// A real crash: SIGSEGV on Linux, an access violation on Windows (where
+// raise(SIGSEGV) would only end the process tidily).
+[[maybe_unused]] static void CrashNow() {
+#if defined(_WIN32)
+    *static_cast<volatile int*>(nullptr) = 0;
+#else
+    std::raise(SIGSEGV);
+#endif
+}
+
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
@@ -51,7 +61,7 @@ public:
 
     tresult PLUGIN_API process(ProcessData& data) override {
         if (crashes_ && ++blocks_ == 100) {
-            std::raise(SIGSEGV);
+            CrashNow();
         }
         if (data.numSamples <= 0 || data.numInputs < 1 || data.numOutputs < 1) return kResultOk;
         const float gain = crashes_ ? 1.0f : 0.5f;

@@ -6,11 +6,15 @@
 //       shared memory block, show its window on request. Exits when the
 //       socket closes. If the plugin crashes, only this process dies.
 //
-// Linux only for now (futexes, memfd, X11 windows via SDL). The plugin
-// formats live in ClapInstance.cpp and Vst3Instance.cpp behind PluginInstance.
+// Built twice: natively for Linux plugins, and with winegcc as the Windows
+// bridge (plughost-win) for Windows plugins under our pinned Wine. Both are
+// the same POSIX code (futexes, memfd, sockets); Platform.h holds what
+// differs. The plugin formats live in ClapInstance.cpp and Vst3Instance.cpp
+// behind PluginInstance.
 
 #include "HostLoop.h"
 #include "PluginInstance.h"
+#include "Platform.h"
 
 #include "rgsdaw/plugins/Protocol.h"
 #include "rgsdaw/plugins/SharedAudio.h"
@@ -71,7 +75,7 @@ public:
         plugin_->SetOnEditorClosed([this] { Reply({"editor", "closed"}); });
         Reply({"ok", plugin_->Name()});
 
-        audioThread_ = std::thread([this] { AudioLoop(); });
+        audioThread_.Start([this] { AudioLoop(); });
         loop_.AddFd(control_, POLLIN, [this](short revents) { OnControl(revents); });
         loop_.Run();
         Shutdown();
@@ -143,7 +147,7 @@ private:
         shared_->stop.store(1, std::memory_order_release);
         shared_->requestSeq.fetch_add(1, std::memory_order_release);
         FutexWake(shared_->requestSeq);
-        if (audioThread_.joinable()) audioThread_.join();
+        audioThread_.Join();
         plugin_.reset();
     }
 
@@ -154,7 +158,7 @@ private:
     LineReader reader_;
     plughost::HostLoop loop_;
     std::unique_ptr<plughost::PluginInstance> plugin_;
-    std::thread audioThread_;
+    plughost::PluginThread audioThread_; // calls the plugin: a Wine thread in the Windows bridge
 };
 
 int HostMode(int shmFd, int controlFd) {
@@ -175,6 +179,7 @@ int HostMode(int shmFd, int controlFd) {
 } // namespace
 
 int main(int argc, char** argv) {
+    plughost::InstallCrashHandling();
     if (argc == 3 && std::strcmp(argv[1], "--scan") == 0) return Scan(argv[2]);
     if (argc == 4 && std::strcmp(argv[1], "--host") == 0) return HostMode(std::atoi(argv[2]), std::atoi(argv[3]));
     std::fprintf(stderr, "usage: plughost --scan <file.clap | bundle.vst3> | --host <shm fd> <socket fd>\n");

@@ -107,7 +107,8 @@ void CheckNote(const std::vector<float>& out, std::uint32_t frames) {
 TEST_SUITE("plugins/Scanner") {
 
 TEST_CASE("finds plugin files under the search folders") {
-    const auto files = FindPluginFiles({RGSDAW_TEST_PLUGIN_DIR});
+    // The Linux test plugins (test-plugins/windows/ holds the bridge's, when it is built).
+    const auto files = FindPluginFiles({fs::path(RGSDAW_TEST_PLUGIN_DIR) / "good", fs::path(RGSDAW_TEST_PLUGIN_DIR) / "bad"});
     CHECK(files.size() == 4);
     // A .vst3 bundle is listed once, as the bundle folder, not its insides.
     CHECK(std::count(files.begin(), files.end(), fs::path(kVst3Bundle)) == 1);

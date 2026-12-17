@@ -19,6 +19,16 @@
 #include <thread>
 #include <algorithm>
 
+// A real crash: SIGSEGV on Linux, an access violation on Windows (where
+// raise(SIGSEGV) would only end the process tidily).
+[[maybe_unused]] static void CrashNow() {
+#if defined(_WIN32)
+    *static_cast<volatile int*>(nullptr) = 0;
+#else
+    std::raise(SIGSEGV);
+#endif
+}
+
 namespace {
 
 const char* const kEffectFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
@@ -56,7 +66,7 @@ const clap_plugin_audio_ports_t kPorts = {PortCount, PortGet};
 clap_process_status Process(const clap_plugin_t* p, const clap_process_t* process) {
     TestPlugin* self = Self(p);
     if (self->crashes && ++self->blocks == 100) {
-        std::raise(SIGSEGV);
+        CrashNow();
     }
     const float gain = self->crashes ? 1.0f : 0.5f;
     for (std::uint32_t ch = 0; ch < 2; ++ch) {
@@ -246,7 +256,7 @@ const clap_plugin_factory_t kFactory = {
 
 bool EntryInit(const char*) {
 #if defined(RGSDAW_TEST_BAD_SCAN) && RGSDAW_TEST_BAD_SCAN == 1
-    std::raise(SIGSEGV);
+    CrashNow();
 #elif defined(RGSDAW_TEST_BAD_SCAN) && RGSDAW_TEST_BAD_SCAN == 2
     std::this_thread::sleep_for(std::chrono::seconds(60));
 #endif

@@ -16,7 +16,9 @@ HostLoop::HostLoop() : mainThread_(std::this_thread::get_id()) {
 
 HostLoop::~HostLoop() {
     DestroyEditorWindow();
+#if !RGSDAW_WINE
     if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_Quit();
+#endif
     if (wakePipe_[0] >= 0) close(wakePipe_[0]);
     if (wakePipe_[1] >= 0) close(wakePipe_[1]);
 }
@@ -55,6 +57,7 @@ void HostLoop::RunPosted() {
     for (auto& w : work) w();
 }
 
+#if !RGSDAW_WINE
 bool HostLoop::CreateEditorWindow(const std::string& title, int width, int height, unsigned long& xid,
                                   std::string& error) {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11"); // plugin GUIs on Linux are X11
@@ -96,6 +99,17 @@ void HostLoop::PumpWindow() {
         }
     }
 }
+
+#else
+// The Windows bridge: editor windows of Windows plugins are not supported yet.
+bool HostLoop::CreateEditorWindow(const std::string&, int, int, unsigned long&, std::string& error) {
+    error = "windows of Windows plugins are not supported yet";
+    return false;
+}
+void HostLoop::ResizeEditorWindow(int, int) {}
+void HostLoop::DestroyEditorWindow() { window_ = nullptr; }
+void HostLoop::PumpWindow() {}
+#endif
 
 void HostLoop::Run() {
     using Clock = std::chrono::steady_clock;

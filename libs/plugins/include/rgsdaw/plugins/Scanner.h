@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "rgsdaw/plugins/PluginHosts.h"
+
 namespace rgsdaw::plugins {
 
 struct PluginInfo {
@@ -40,7 +42,7 @@ struct ScanResult {
 // then $VST3_PATH, ~/.vst3, /usr/lib/vst3, /usr/local/lib/vst3.
 std::vector<std::filesystem::path> DefaultSearchPaths();
 
-// "CLAP" or "VST3", from the file name.
+// "CLAP" or "VST3", from the file name; "CLAP Win" / "VST3 Win" for Windows plugins.
 const char* FormatOf(const std::filesystem::path& file);
 
 // Every *.clap file and *.vst3 bundle under the given folders (two levels deep).
@@ -49,7 +51,9 @@ std::vector<std::filesystem::path> FindPluginFiles(const std::vector<std::filesy
 // Scans `files`, using and updating `cacheFile` (created if missing; an
 // empty path disables caching). `progress`, if set, is called after each
 // file with the results so far, so one slow plugin doesn't hide the others.
-ScanResult ScanPlugins(const std::string& hostExecutable, const std::vector<std::filesystem::path>& files,
+// Each file is scanned by the host that would run it (PluginHosts.h): Linux
+// plugins by plughost, Windows plugins by the bridge under Wine.
+ScanResult ScanPlugins(const PluginHosts& hosts, const std::vector<std::filesystem::path>& files,
                        const std::filesystem::path& cacheFile, int timeoutMs,
                        const std::function<void(const ScanResult&)>& progress = nullptr);
 

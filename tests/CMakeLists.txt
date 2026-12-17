@@ -158,6 +158,16 @@ if(TARGET rgsdaw::plugins)
         rgsdaw-test-vst3)
     add_test(NAME plugin_tests COMMAND plugin_tests)
     set_tests_properties(plugin_tests PROPERTIES LABELS plugins)
+
+    # The Windows bridge under Wine (cmake/WineBridge.cmake).
+    if(RGSDAW_HAVE_WINE_BRIDGE)
+        target_sources(plugin_tests PRIVATE plugins/TestWindowsBridge.cpp)
+        target_compile_definitions(plugin_tests PRIVATE
+            RGSDAW_PLUGHOST_WIN="${CMAKE_BINARY_DIR}/bin/plughost-win.exe.so"
+            RGSDAW_WIN_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/test-plugins/windows"
+            RGSDAW_WINE_TEST_PREFIX="${CMAKE_BINARY_DIR}/wine-test-prefix")
+        add_dependencies(plugin_tests rgsdaw_wine_bridge rgsdaw_windows_test_plugins)
+    endif()
 endif()
 
 # --- Recording through a real JACK server (a helper client plays a tone into

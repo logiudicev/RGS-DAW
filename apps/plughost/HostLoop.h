@@ -4,7 +4,11 @@
 // other threads, and owns the window a plugin's editor is embedded in.
 // Plugin formats (CLAP, VST3) map their run-loop interfaces onto this.
 
+#if !RGSDAW_WINE
 #include <SDL3/SDL.h>
+#else
+struct SDL_Window;
+#endif
 
 #include <chrono>
 #include <cstdint>

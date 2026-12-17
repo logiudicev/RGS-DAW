@@ -56,18 +56,30 @@ std::shared_ptr<RemotePlugin> RemotePlugin::Launch(const LaunchInfo& info, std::
         return nullptr;
     }
 
-    // Child gets the memory as fd 3 and its socket end as fd 4.
+    // Child gets the memory as fd 3 and its socket end as fd 4. A Windows
+    // plugin's host is started through Wine, which keeps those descriptors.
+    HostCommand cmd = HostCommandFor(info.hosts, info.pluginPath, {"--host", "3", "4"});
+    if (!cmd.error.empty()) {
+        error = cmd.error;
+        close(memFd);
+        close(sockets[0]);
+        close(sockets[1]);
+        return nullptr;
+    }
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, memFd, 3);
     posix_spawn_file_actions_adddup2(&actions, sockets[1], 4);
-    std::string exe = info.hostExecutable;
-    char hostFlag[] = "--host";
-    char fd3[] = "3";
-    char fd4[] = "4";
-    char* argv[] = {exe.data(), hostFlag, fd3, fd4, nullptr};
+    std::vector<char*> argv;
+    for (std::string& a : cmd.argv) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    std::vector<std::string> env = MergeEnvironment(cmd.env);
+    std::vector<char*> envp;
+    for (std::string& e : env) envp.push_back(e.data());
+    envp.push_back(nullptr);
+    const std::string exe = cmd.argv[0];
     pid_t pid = -1;
-    const int spawned = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, environ);
+    const int spawned = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv.data(), envp.data());
     posix_spawn_file_actions_destroy(&actions);
     close(memFd);
     close(sockets[1]);

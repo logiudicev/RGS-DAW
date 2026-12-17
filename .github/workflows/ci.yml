@@ -38,7 +38,15 @@ jobs:
           sudo apt-get install -y -qq ninja-build clang-20 libclang-rt-20-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
             libxfixes-dev libxkbcommon-dev libxtst-dev libgl-dev \
-            xvfb mesa-vulkan-drivers libvulkan1 jackd2 xdotool
+            xvfb mesa-vulkan-drivers libvulkan1 jackd2 xdotool \
+            wine64 wine64-tools libwine-dev g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix
+
+      # Wine needs the login session's runtime folder, which a desktop has and a CI runner may not.
+      - name: Prepare Wine's runtime folder
+        run: |
+          sudo mkdir -p /run/user/$(id -u)
+          sudo chown $(id -u):$(id -g) /run/user/$(id -u)
+          chmod 700 /run/user/$(id -u)
 
       - name: Cache fetched dependencies
         uses: actions/cache@v4
@@ -47,7 +55,8 @@ jobs:
           key: deps-${{ matrix.preset }}-${{ hashFiles('cmake/Dependencies.cmake', 'libs/songfile/CMakeLists.txt') }}
 
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+        # RGSDAW_WINE_BRIDGE=ON: fail if the Windows bridge can't be built, rather than skip its tests.
+        run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DRGSDAW_WINE_BRIDGE=ON
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}

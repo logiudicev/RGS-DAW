@@ -8,6 +8,7 @@
 // launching a new RemotePlugin.
 
 #include "rgsdaw/audio/RenderGraph.h"
+#include "rgsdaw/plugins/PluginHosts.h"
 #include "rgsdaw/plugins/SharedAudio.h"
 
 #include <array>
@@ -22,7 +23,7 @@
 namespace rgsdaw::plugins {
 
 struct LaunchInfo {
-    std::string hostExecutable; // path to plughost
+    PluginHosts hosts;          // plughost, or the Windows bridge for Windows plugins
     std::string pluginPath;     // .clap file
     std::string pluginId;
     double sampleRate = 48000.0;

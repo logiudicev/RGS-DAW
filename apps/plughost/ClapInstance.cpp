@@ -1,6 +1,7 @@
 // CLAP plugins in plughost.
 
 #include "PluginInstance.h"
+#include "Platform.h"
 
 #include "rgsdaw/plugins/Protocol.h"
 
@@ -14,7 +15,6 @@
 #include <map>
 #include <thread>
 
-#include <dlfcn.h>
 #include <poll.h>
 
 namespace plughost {
@@ -24,17 +24,14 @@ namespace {
 using rgsdaw::plugins::JoinFields;
 
 struct ClapLibrary {
-    void* handle = nullptr;
+    std::unique_ptr<Library> handle;
     const clap_plugin_entry_t* entry = nullptr;
     const clap_plugin_factory_t* factory = nullptr;
 
     bool Open(const std::string& path, std::string& error) {
-        handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-        if (handle == nullptr) {
-            error = std::string("cannot open plugin: ") + dlerror();
-            return false;
-        }
-        entry = static_cast<const clap_plugin_entry_t*>(dlsym(handle, "clap_entry"));
+        handle = Library::Open(path, error);
+        if (!handle) return false;
+        entry = static_cast<const clap_plugin_entry_t*>(handle->Symbol("clap_entry"));
         if (entry == nullptr) {
             error = "not a CLAP plugin (no clap_entry)";
             return false;
@@ -44,7 +41,7 @@ struct ClapLibrary {
             entry = nullptr;
             return false;
         }
-        if (!entry->init(path.c_str())) {
+        if (!entry->init(PluginSidePath(path).c_str())) {
             error = "plugin entry failed to initialise";
             entry = nullptr;
             return false;
@@ -59,7 +56,7 @@ struct ClapLibrary {
 
     ~ClapLibrary() {
         if (entry != nullptr) entry->deinit();
-        if (handle != nullptr) dlclose(handle);
+        handle.reset();
     }
 };
 
@@ -82,9 +79,9 @@ public:
         host_.url = "https://github.com/logiudicev/RGS-DAW";
         host_.version = "0.0.1";
         host_.get_extension = &ClapInstance::GetExtension;
-        host_.request_restart = [](const clap_host_t*) {};
-        host_.request_process = [](const clap_host_t*) {};
-        host_.request_callback = [](const clap_host_t* h) {
+        host_.request_restart = [](const clap_host_t*) CLAP_ABI {};
+        host_.request_process = [](const clap_host_t*) CLAP_ABI {};
+        host_.request_callback = [](const clap_host_t* h) CLAP_ABI {
             ClapInstance* self = Self(h);
             self->loop_.Post([self] {
                 if (self->plugin_ != nullptr) self->plugin_->on_main_thread(self->plugin_);
@@ -258,7 +255,7 @@ private:
         return static_cast<const clap_plugin_gui_t*>(plugin_->get_extension(plugin_, CLAP_EXT_GUI));
     }
 
-    static const void* GetExtension(const clap_host_t* h, const char* id) {
+    static const void* CLAP_ABI GetExtension(const clap_host_t* h, const char* id) {
         ClapInstance* self = Self(h);
         if (std::strcmp(id, CLAP_EXT_LOG) == 0) return &self->log_;
         if (std::strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) return &self->threadCheck_;
@@ -271,14 +268,14 @@ private:
     }
 
     // Host extensions, mapped onto HostLoop.
-    clap_host_log_t log_{[](const clap_host_t*, clap_log_severity severity, const char* msg) {
+    clap_host_log_t log_{[](const clap_host_t*, clap_log_severity severity, const char* msg) CLAP_ABI {
         std::fprintf(stderr, "plughost [plugin log %d]: %s\n", static_cast<int>(severity), msg);
     }};
     clap_host_thread_check_t threadCheck_{
-        [](const clap_host_t* h) { return std::this_thread::get_id() == Self(h)->loop_.MainThread(); },
-        [](const clap_host_t* h) { return std::this_thread::get_id() == Self(h)->audioThread_.load(); }};
+        [](const clap_host_t* h) CLAP_ABI { return std::this_thread::get_id() == Self(h)->loop_.MainThread(); },
+        [](const clap_host_t* h) CLAP_ABI { return std::this_thread::get_id() == Self(h)->audioThread_.load(); }};
     clap_host_timer_support_t timers_{
-        [](const clap_host_t* h, std::uint32_t periodMs, clap_id* id) {
+        [](const clap_host_t* h, std::uint32_t periodMs, clap_id* id) CLAP_ABI {
             ClapInstance* self = Self(h);
             const clap_id clapId = self->nextTimer_++;
             self->timerIds_[clapId] = self->loop_.AddTimer(periodMs, [self, clapId] {
@@ -289,7 +286,7 @@ private:
             *id = clapId;
             return true;
         },
-        [](const clap_host_t* h, clap_id id) {
+        [](const clap_host_t* h, clap_id id) CLAP_ABI {
             ClapInstance* self = Self(h);
             const auto it = self->timerIds_.find(id);
             if (it == self->timerIds_.end()) return false;
@@ -303,7 +300,7 @@ private:
         if (flags & CLAP_POSIX_FD_WRITE) events |= POLLOUT;
         return events;
     }
-    static bool WatchFd(const clap_host_t* h, int fd, clap_posix_fd_flags_t flags) {
+    static bool CLAP_ABI WatchFd(const clap_host_t* h, int fd, clap_posix_fd_flags_t flags) {
         ClapInstance* self = Self(h);
         self->loop_.AddFd(fd, ToPoll(flags), [self, fd](short revents) {
             clap_posix_fd_flags_t f = 0;
@@ -316,29 +313,29 @@ private:
         });
         return true;
     }
-    clap_host_posix_fd_support_t fds_{WatchFd, WatchFd, [](const clap_host_t* h, int fd) {
+    clap_host_posix_fd_support_t fds_{WatchFd, WatchFd, [](const clap_host_t* h, int fd) CLAP_ABI {
                                           Self(h)->loop_.RemoveFd(fd);
                                           return true;
                                       }};
     clap_host_gui_t gui_{
-        [](const clap_host_t*) {},
-        [](const clap_host_t* h, std::uint32_t w, std::uint32_t hgt) {
+        [](const clap_host_t*) CLAP_ABI {},
+        [](const clap_host_t* h, std::uint32_t w, std::uint32_t hgt) CLAP_ABI {
             Self(h)->loop_.ResizeEditorWindow(static_cast<int>(w), static_cast<int>(hgt));
             return true;
         },
-        [](const clap_host_t*) { return true; },
-        [](const clap_host_t*) { return true; },
-        [](const clap_host_t* h, bool) {
+        [](const clap_host_t*) CLAP_ABI { return true; },
+        [](const clap_host_t*) CLAP_ABI { return true; },
+        [](const clap_host_t* h, bool) CLAP_ABI {
             ClapInstance* self = Self(h);
             self->loop_.Post([self] {
                 self->CloseEditor();
                 if (self->onEditorClosed_) self->onEditorClosed_();
             });
         }};
-    clap_host_params_t params_{[](const clap_host_t*, clap_param_rescan_flags) {},
-                               [](const clap_host_t*, clap_id, clap_param_clear_flags) {},
-                               [](const clap_host_t*) {}};
-    clap_host_latency_t latency_{[](const clap_host_t*) {}};
+    clap_host_params_t params_{[](const clap_host_t*, clap_param_rescan_flags) CLAP_ABI {},
+                               [](const clap_host_t*, clap_id, clap_param_clear_flags) CLAP_ABI {},
+                               [](const clap_host_t*) CLAP_ABI {}};
+    clap_host_latency_t latency_{[](const clap_host_t*) CLAP_ABI {}};
 
     // This block's note events, handed to the plugin through inEvents_.
     union ClapEvent {
@@ -349,14 +346,14 @@ private:
     std::uint32_t eventCount_ = 0;
     std::uint16_t noteDialect_ = 0; // 0: no note input
     clap_input_events_t inEvents_{this,
-                                  [](const clap_input_events_t* list) -> std::uint32_t {
+                                  [](const clap_input_events_t* list) CLAP_ABI -> std::uint32_t {
                                       return static_cast<const ClapInstance*>(list->ctx)->eventCount_;
                                   },
-                                  [](const clap_input_events_t* list, std::uint32_t index) -> const clap_event_header_t* {
+                                  [](const clap_input_events_t* list, std::uint32_t index) CLAP_ABI -> const clap_event_header_t* {
                                       const auto* self = static_cast<const ClapInstance*>(list->ctx);
                                       return index < self->eventCount_ ? &self->events_[index].note.header : nullptr;
                                   }};
-    clap_output_events_t outEvents_{nullptr, [](const clap_output_events_t*, const clap_event_header_t*) { return true; }};
+    clap_output_events_t outEvents_{nullptr, [](const clap_output_events_t*, const clap_event_header_t*) CLAP_ABI { return true; }};
 
     HostLoop& loop_;
     clap_host_t host_{};
