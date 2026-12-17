@@ -131,6 +131,41 @@ StemExportSources Sources() {
     return s;
 }
 
+// Stands in for a sandboxed plugin: one export block late, whatever the size
+// of each call, and says so.
+class OneBlockLate final : public audio::InsertProcessor {
+public:
+    void Process(float* left, float* right, std::uint32_t frames) noexcept override {
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            std::swap(left[i], ringL_[pos_]);
+            std::swap(right[i], ringR_[pos_]);
+            pos_ = (pos_ + 1) % ringL_.size();
+        }
+    }
+    std::uint32_t LatencyAt(std::uint32_t) const noexcept override { return kStemExportBlockFrames; }
+
+private:
+    std::vector<float> ringL_ = std::vector<float>(kStemExportBlockFrames, 0.0f);
+    std::vector<float> ringR_ = std::vector<float>(kStemExportBlockFrames, 0.0f);
+    std::size_t pos_ = 0;
+};
+
+// Sources() plus "late" inserts: OneBlockLate.
+StemExportSources SourcesWithLate() {
+    StemExportSources s = Sources();
+    auto inner = s.processors;
+    s.processors = [inner] {
+        MixProcessors m = inner();
+        auto effects = m.insert;
+        m.insert = [effects](model::InsertOwner owner, const model::InsertSlot& slot) -> std::shared_ptr<audio::InsertProcessor> {
+            if (slot.effect == "late") return std::make_shared<OneBlockLate>();
+            return effects(owner, slot);
+        };
+        return m;
+    };
+    return s;
+}
+
 // Level of one frequency in a stretch of samples (Goertzel), as amplitude.
 double ToneLevel(const std::vector<float>& x, std::size_t from, std::size_t to, double hz) {
     const double w = 2 * kPi * hz / kRate, coeff = 2 * std::cos(w);
@@ -259,6 +294,48 @@ TEST_CASE("each section exports the stems that play in it, isolated, with tails,
     CHECK_FALSE(fs::exists(settings.songFolder / ".stems-staging"));
 }
 
+TEST_CASE("plugin latency is compensated: stems start exactly at their section") {
+    TempDir dir;
+    const model::Project plain = Song();
+    StemExportSettings settings;
+    settings.songFolder = dir.path / "plain";
+    REQUIRE(ExportStems(plain, settings, SourcesWithLate()).ok);
+
+    // The same song with a one-block-late "plugin" on the Bass channel and
+    // a lookahead limiter on the Drums bus.
+    model::Project late = plain;
+    model::InsertSlot slot;
+    slot.effect = "late";
+    late = Apply(late, model::MakeAddInsert(late, model::InsertOwner::ForTrack(2), slot, "Late"));
+    model::InsertSlot lim;
+    lim.effect = "limiter";
+    lim.SetParam("ceiling", 0.0f);
+    late = Apply(late, model::MakeAddInsert(late, model::InsertOwner::ForBus(late.StemBusFor(songfile::StemBus::Drums)->id), lim, "Limiter"));
+    settings.songFolder = dir.path / "late";
+    StemExportSources lateSources = SourcesWithLate();
+    int waits = 0;
+    lateSources.beforeBlock = [&] { ++waits; };
+    REQUIRE(ExportStems(late, settings, lateSources).ok);
+    CHECK(waits > 100); // asked before every block
+
+    for (const char* file : {"stems/verse/bass.wav", "stems/chorus/bass.wav", "stems/verse/drums.wav"}) {
+        const std::string name = file;
+        CAPTURE(name);
+        const auto a = Read(dir.path / "plain" / file);
+        const auto b = Read(dir.path / "late" / file);
+        const std::size_t n = std::min(a->Frames(), b->Frames()) - 4800; // the end fades differ with the tail length
+        float worst = 0.0f;
+        std::size_t firstDiff = n;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float d = std::fabs(a->left[i] - b->left[i]);
+            if (d >= 1e-4f && firstDiff == n) firstDiff = i;
+            worst = std::max(worst, d);
+        }
+        CAPTURE(firstDiff);
+        CHECK(worst < 1e-4f); // sample for sample the same: nothing shifted
+    }
+}
+
 TEST_CASE("exporting again replaces the old stems; cancelling leaves them as they were") {
     TempDir dir;
     model::Project p = Song();
@@ -341,3 +418,4 @@ TEST_CASE("the mix graph routes as the Mixer does, with Master's fader applied")
 }
 
 } // TEST_SUITE
+

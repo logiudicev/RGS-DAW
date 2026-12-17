@@ -189,6 +189,7 @@ private:
     static bool IsInsertKey(std::uint64_t key) { return (key >> 62) != 0; }
     // plugin-states/ file for a slot key (model/PluginStates.h).
     static std::string PluginStateFile(std::uint64_t key);
+    std::uint32_t LiveBlockFrames() const;
     // Plugin settings (ADR 0008): noticed changes count as unsaved work; Save
     // writes every slot's settings beside project.json.
     void PollPluginChanges();
@@ -559,6 +560,7 @@ private:
         // Settings it was launched with, or last read from it. What Save
         // keeps if the plugin has crashed.
         std::optional<model::PluginState> lastState;
+        bool wasRunning = false; // PollPluginChanges: notices it starting
     };
     std::map<std::uint64_t, PluginSlot> pluginSlots_; // by SlotKey
     // Settings of hosts that were stopped while the song stays open (a slot

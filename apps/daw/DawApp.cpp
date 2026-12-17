@@ -604,6 +604,13 @@ DawApp::SlotState DawApp::PluginSlotState(std::uint64_t key) const {
 }
 
 
+// The largest call the live engine makes to a processor: the device's block,
+// or the graph's chunk size if that is smaller.
+std::uint32_t DawApp::LiveBlockFrames() const {
+    const std::uint32_t device = device_ ? device_->BlockFrames() : 0;
+    return device > 0 ? std::min<std::uint32_t>(device, 2048) : 2048;
+}
+
 std::string DawApp::PluginStateFile(std::uint64_t key) {
     return IsInsertKey(key)
         ? model::PluginStateFileName(model::PluginStateOwner::Insert, static_cast<std::uint32_t>(key & 0xFFFFFFFFu))
@@ -638,7 +645,7 @@ void DawApp::LaunchPlugin(std::uint64_t key, const model::PluginRef& ref) {
     pluginStateCache_.erase(key);
 
     plugins::LaunchInfo info{pluginHosts_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048,
-                             state ? state->bytes : std::string()};
+                             state ? state->bytes : std::string(), LiveBlockFrames()};
     std::string error;
     auto remote = plugins::RemotePlugin::Launch(info, [this] { WakeUi(); }, error);
     if (!remote) {
@@ -648,13 +655,22 @@ void DawApp::LaunchPlugin(std::uint64_t key, const model::PluginRef& ref) {
         return;
     }
     // The old host (if any) shuts down when the last graph using it is freed.
-    pluginSlots_[key] = {ref, std::move(remote), state};
+    pluginSlots_[key] = {ref, std::move(remote), state, false};
 }
 
 void DawApp::PollPluginChanges() {
+    bool latencyChanged = false;
     for (auto& [key, slot] : pluginSlots_) {
         if (slot.remote->TakeChanged()) pluginStatesDirty_ = true;
+        if (slot.remote->TakeLatencyChanged()) latencyChanged = true;
+        // Running for the first time: its latency is known now.
+        const bool running = slot.remote->GetState() == plugins::RemotePlugin::State::Running;
+        if (running != slot.wasRunning) {
+            slot.wasRunning = running;
+            latencyChanged = latencyChanged || (running && slot.remote->PluginLatency() > 0);
+        }
     }
+    if (latencyChanged) PushGraph(); // delay compensation follows
 }
 
 bool DawApp::SavePluginStates(std::string& error) {
@@ -925,6 +941,13 @@ void DawApp::PushGraph() {
         }
         streamer_->SetPlan(std::move(plans), graph->loop, graph->loopStart, graph->loopEnd);
     }
+    // A sandboxed plugin's latency is one device block (plugin delay compensation).
+    graph->blockFrames = device_ ? device_->BlockFrames() : 0;
+#if RGSDAW_HAVE_PLUGINS
+    if (!exporting_) {
+        for (auto& [key, slot] : pluginSlots_) slot.remote->SetBlockFrames(LiveBlockFrames());
+    }
+#endif
     graph->Prepare();
     engine_.SetGraph(std::move(graph));
 }

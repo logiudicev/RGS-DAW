@@ -137,6 +137,34 @@ TEST_CASE("limiter: under the ceiling it only delays, by its reported latency") 
     CHECK(lim.LatencyFrames() == static_cast<std::uint32_t>(std::lround(Limiter::kLookaheadSeconds * kFs)) - 1);
 }
 
+TEST_CASE("limiter: bypassed, it delays just the same, so compensation never shifts") {
+    Limiter lim;
+    lim.Prepare(kFs, kBlock);
+    CHECK(lim.LatencyAt(128) == lim.LatencyFrames());
+    // Bypass from the start (one switching block, then fully bypassed).
+    lim.SetBypass(true);
+    Stereo warm(kBlock);
+    Run(lim, warm);
+    Stereo s(4096);
+    s.l[100] = s.r[100] = 0.5f;
+    Run(lim, s);
+    CHECK(PeakIndex(s.l) == 100 + lim.LatencyFrames());
+    // Switching back in the middle of the signal: still one click, same place.
+    Stereo t(4096);
+    t.l[1000] = t.r[1000] = 0.5f;
+    Stereo first(512);
+    std::copy(t.l.begin(), t.l.begin() + 512, first.l.begin());
+    std::copy(t.r.begin(), t.r.begin() + 512, first.r.begin());
+    Run(lim, first);
+    lim.SetBypass(false);
+    Stereo rest(4096 - 512);
+    std::copy(t.l.begin() + 512, t.l.end(), rest.l.begin());
+    std::copy(t.r.begin() + 512, t.r.end(), rest.r.begin());
+    Run(lim, rest);
+    CHECK(PeakIndex(rest.l) + 512 == 1000 + lim.LatencyFrames());
+    CHECK(static_cast<double>(Peak(rest.l)) == doctest::Approx(0.5).epsilon(0.001));
+}
+
 TEST_CASE("limiter: the gain comes down before the peak arrives, smoothly") {
     Limiter lim;
     lim.Prepare(kFs, kBlock);

@@ -33,6 +33,10 @@
 
 namespace rgsdaw::app {
 
+// Exports render in blocks of this size, always (a sandboxed plugin's
+// latency is one block; the app sets its plugins to this before exporting).
+inline constexpr std::uint32_t kStemExportBlockFrames = 1024;
+
 struct StemExportSettings {
     std::filesystem::path songFolder;    // <music>/songs/<song-id>
     std::filesystem::path projectFolder; // noted in source/ so the engine side can find the DAW project
@@ -49,6 +53,9 @@ struct StemExportSources {
     std::function<MixProcessors()> processors;
     // A channel's whole take in memory, or null.
     std::function<std::shared_ptr<const audio::Clip>(const model::Track&)> take;
+    // Called before every block the export renders (on its thread): waits
+    // for sandboxed plugins to finish the last one. Optional.
+    std::function<void()> beforeBlock;
 };
 
 struct StemExportResult {

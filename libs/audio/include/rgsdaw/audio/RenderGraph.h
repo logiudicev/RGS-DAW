@@ -9,6 +9,7 @@
 #include "rgsdaw/core/AudioRingBuffer.h"
 #include "rgsdaw/core/Realtime.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -29,6 +30,14 @@ public:
     // delay's tail). A channel keeps running its chain on silence that long
     // after its source stops, so tails ring out instead of being cut.
     virtual std::uint32_t TailFrames() const noexcept { return 0; }
+    // How late its output is relative to its input, when the graph runs in
+    // blocks of `blockFrames` (a lookahead limiter's lookahead; a sandboxed
+    // plugin's one block plus what the plugin reports). The graph delays
+    // parallel paths to match (plugin delay compensation). UI thread.
+    virtual std::uint32_t LatencyAt(std::uint32_t blockFrames) const noexcept {
+        (void)blockFrames;
+        return 0;
+    }
 };
 
 // A note event for an instrument, at a frame inside the block it is sent with.
@@ -50,6 +59,42 @@ public:
     virtual ~InstrumentProcessor() = default;
     virtual void Render(const NoteEvent* events, std::uint32_t count, float* left, float* right,
                         std::uint32_t frames) noexcept RGSDAW_NONBLOCKING = 0;
+    // As InsertProcessor::LatencyAt: how late its sound is after its notes.
+    virtual std::uint32_t LatencyAt(std::uint32_t blockFrames) const noexcept {
+        (void)blockFrames;
+        return 0;
+    }
+};
+
+// A stereo delay of a fixed length, for plugin delay compensation. Sized on
+// the UI thread; Tick runs on the audio thread.
+struct DelayLine {
+    std::vector<float> left, right;
+    std::uint32_t pos = 0;
+    std::uint32_t Length() const noexcept { return static_cast<std::uint32_t>(left.size()); }
+    void Resize(std::uint32_t frames) {
+        left.assign(frames, 0.0f);
+        right.assign(frames, 0.0f);
+        pos = 0;
+    }
+    // Writes one frame and returns (in place) the frame from Length() ago.
+    void Tick(float& l, float& r) noexcept RGSDAW_NONBLOCKING {
+        if (left.empty()) return;
+        const float dl = left[pos];
+        const float dr = right[pos];
+        left[pos] = l;
+        right[pos] = r;
+        l = dl;
+        r = dr;
+        if (++pos == left.size()) pos = 0;
+    }
+    // Keeps the audio already in `old` when the length is the same (graph swaps).
+    void TakeOver(DelayLine& old) noexcept {
+        if (old.Length() != Length()) return;
+        left.swap(old.left);
+        right.swap(old.right);
+        pos = old.pos;
+    }
 };
 
 // A recorded take loaded in memory for playback. Mono takes have no right channel.
@@ -123,6 +168,7 @@ struct SendNode {
     float gain = 1.0f;           // linear send level
     bool preFader = false;       // before the channel's fader and mute (pan still applies)
     float appliedGain = -1.0f;   // audio thread: ramp state, carried over by track id and bus index
+    DelayLine delay{};           // compensation, sized by Prepare()
 };
 
 struct TrackNode {
@@ -145,6 +191,7 @@ struct TrackNode {
     // released on the UI thread with the graph.
     std::vector<std::shared_ptr<InsertProcessor>> inserts;
     std::uint32_t tailLeft = 0; // audio thread: frames of chain tail still to run on silence
+    bool lastMono = true;       // audio thread: the source was mono when it last sounded (pan law for its tail)
     // Optional: makes the channel's sound from its scheduled notes (and the
     // preview note), in place of the built-in voice and the source.
     std::shared_ptr<InstrumentProcessor> instrument;
@@ -155,6 +202,22 @@ struct TrackNode {
     // Where the post-fader output goes: -1 = Master, else an index into buses.
     std::int32_t outputIndex = -1;
     std::vector<SendNode> sends;
+    // Plugin delay compensation (Prepare): how late the chain is, and the
+    // delay on the way to the output so it lines up with the other paths.
+    std::uint32_t latency = 0;
+    DelayLine outputDelay{};
+    bool HasDelay() const noexcept {
+        if (outputDelay.Length() > 0 || latency > 0) return true;
+        for (const SendNode& s : sends) {
+            if (s.delay.Length() > 0) return true;
+        }
+        return false;
+    }
+    std::uint32_t LongestDelay() const noexcept {
+        std::uint32_t d = outputDelay.Length();
+        for (const SendNode& s : sends) d = std::max(d, s.delay.Length());
+        return d;
+    }
 
     // Audio-thread state, carried over from the previous graph by id.
     double phase = 0.0;
@@ -180,6 +243,8 @@ struct BusNode {
     std::uint32_t meterSlot = 0xFFFFFFFFu;
     std::vector<std::shared_ptr<InsertProcessor>> inserts; // on the bus's sum, before its fader
     std::vector<float> left, right; // sized maxBlockFrames by Prepare()
+    DelayLine outputDelay{};        // compensation on the way to its output (Prepare)
+    std::uint32_t latency = 0;      // of its output, after its inserts (Prepare)
     // Audio-thread state, carried over by id.
     PanGains appliedPan{-1.0f, -1.0f};
 };
@@ -192,6 +257,12 @@ struct RenderGraph {
     // notes, straight into the mix before Master's inserts.
     std::vector<std::shared_ptr<InstrumentProcessor>> auditions;
     std::uint32_t maxBlockFrames = 1024; // scratch size; longer device blocks are split
+    // The block size the graph will run in (the device's), which a sandboxed
+    // plugin's latency depends on. 0: maxBlockFrames.
+    std::uint32_t blockFrames = 0;
+    // Set by Prepare(): how late the whole mix is (every path lined up), at
+    // the output of Master's inserts.
+    std::uint32_t latencyFrames = 0;
     // Transport for a sequenced song (frames). Play starts at startFrame; with
     // loop on, playback wraps from loopEnd to loopStart; otherwise it stops at
     // endFrame and goes back to startFrame.
@@ -211,6 +282,7 @@ struct RenderGraph {
 
     // Call on the UI thread after filling tracks, before handing to the engine.
     void Prepare() {
+        CompensateLatency();
         scratchLeft.assign(maxBlockFrames, 0.0f);
         scratchRight.assign(maxBlockFrames, 0.0f);
         events.assign(kMaxBlockEvents, NoteEvent{});
@@ -221,6 +293,10 @@ struct RenderGraph {
             b.right.assign(maxBlockFrames, 0.0f);
         }
     }
+
+    // Plugin delay compensation: works out each path's latency and sizes the
+    // delays that line them up where they meet (each bus's input, and Master).
+    void CompensateLatency();
 };
 
 } // namespace rgsdaw::audio

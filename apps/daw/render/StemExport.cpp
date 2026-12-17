@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::uint32_t kBlock = 1024;
+constexpr std::uint32_t kBlock = kStemExportBlockFrames;
 constexpr double kSettleSeconds = 0.2; // silence the tail must hold before it counts as over
 constexpr double kEndFadeSeconds = 0.005;
 
@@ -144,15 +144,21 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
             graph->startFrame = startF;
             graph->endFrame = endF;
             graph->loop = false;
+            // Every block the same size: a sandboxed plugin is exactly one
+            // block late, and the graph's delay compensation counts on it.
+            graph->blockFrames = kBlock;
             graph->Prepare();
+            // The mix comes out this late (plugins, lookahead): drop that much
+            // from the front so the stem starts exactly at the section.
+            std::size_t skip = graph->latencyFrames;
 
             audio::Engine engine;
             engine.SetGraph(std::move(graph));
             std::vector<float> l(kBlock), r(kBlock);
-            for (auto pre = static_cast<std::size_t>(settings.preRollSeconds * fs); pre > 0;) {
-                const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(kBlock, pre));
-                engine.Process(l.data(), r.data(), n);
-                pre -= n;
+            const std::size_t preRoll = static_cast<std::size_t>(settings.preRollSeconds * fs);
+            for (std::size_t pre = 0; pre < preRoll; pre += kBlock) {
+                if (sources.beforeBlock) sources.beforeBlock();
+                engine.Process(l.data(), r.data(), kBlock);
             }
             engine.Play(startF);
             Rendered out;
@@ -169,13 +175,15 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
                     }
                     if (at >= std::max(out.lastLoud, bodyFrames) + settle) break;
                 }
-                const auto n = static_cast<std::uint32_t>(at < bodyFrames ? std::min<std::size_t>(kBlock, bodyFrames - at) : kBlock);
-                engine.Process(l.data(), r.data(), n);
-                for (std::uint32_t i = 0; i < n; ++i) {
-                    if (std::fabs(l[i]) > silence || std::fabs(r[i]) > silence) out.lastLoud = at + i + 1;
+                if (sources.beforeBlock) sources.beforeBlock();
+                engine.Process(l.data(), r.data(), kBlock);
+                const auto from = static_cast<std::uint32_t>(std::min<std::size_t>(skip, kBlock));
+                skip -= from;
+                for (std::uint32_t i = from; i < kBlock; ++i) {
+                    if (std::fabs(l[i]) > silence || std::fabs(r[i]) > silence) out.lastLoud = at + (i - from) + 1;
                 }
-                out.left.insert(out.left.end(), l.begin(), l.begin() + n);
-                out.right.insert(out.right.end(), r.begin(), r.begin() + n);
+                out.left.insert(out.left.end(), l.begin() + from, l.end());
+                out.right.insert(out.right.end(), r.begin() + from, r.end());
             }
             engine.Stop();
             engine.CollectGarbage();

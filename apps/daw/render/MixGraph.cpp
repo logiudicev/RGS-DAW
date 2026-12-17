@@ -47,7 +47,7 @@ std::unique_ptr<audio::RenderGraph> BuildMixGraph(const model::Project& doc, dou
         node.outputIndex = track.outputBus == model::kMasterBus ? -1 : indexOf(track.outputBus);
         for (const model::Send& send : track.sends) {
             const std::int32_t at = indexOf(send.busId);
-            if (at >= 0) node.sends.push_back({at, DbToLinear(send.levelDb), send.preFader, -1.0f});
+            if (at >= 0) node.sends.push_back({at, DbToLinear(send.levelDb), send.preFader, -1.0f, {}});
         }
         graph->tracks.push_back(std::move(node));
     }

@@ -238,16 +238,16 @@ TEST_CASE("Windows CLAP and VST3 plugins scan through the bridge, next to Linux 
     const auto result = ScanPlugins(Hosts(), {kLinuxClap, kWinClap, kWinVst3}, {}, 20000);
     CHECK(result.failures.empty());
     for (const auto& f : result.failures) MESSAGE(f.path << ": " << f.reason);
-    REQUIRE(result.plugins.size() == 11); // 4 Linux CLAP + 4 Windows CLAP + 3 Windows VST3
+    REQUIRE(result.plugins.size() == 13); // 5 Linux CLAP + 5 Windows CLAP + 3 Windows VST3
     int windowsInstruments = 0;
     for (const auto& p : result.plugins) {
         if (IsWindowsPlugin(p.path) && IsInstrument(p)) ++windowsInstruments;
     }
     CHECK(windowsInstruments == 3);
-    CHECK(result.plugins[4].path == kWinClap);
-    CHECK(result.plugins[4].id == "com.squashedbuggames.test.gain");
-    CHECK(result.plugins[8].name == "RGS Test Gain VST3");
-    CHECK(result.plugins[10].id == "524753445653543353594E5400000003"); // same class id as the Linux build
+    CHECK(result.plugins[5].path == kWinClap);
+    CHECK(result.plugins[5].id == "com.squashedbuggames.test.gain");
+    CHECK(result.plugins[10].name == "RGS Test Gain VST3");
+    CHECK(result.plugins[12].id == "524753445653543353594E5400000003"); // same class id as the Linux build
 }
 
 TEST_CASE("audio goes through a Windows CLAP effect with one block of latency") {
@@ -259,11 +259,11 @@ TEST_CASE("audio goes through a Windows CLAP effect with one block of latency") 
 
 // Gain of the effect: one block of `value` in, the next block's output out.
 float WinGainOf(RemotePlugin& plugin, float value) {
-    std::vector<float> l(64, value), r(64, value);
-    plugin.Process(l.data(), r.data(), 64);
+    std::vector<float> l(256, value), r(256, value);
+    plugin.Process(l.data(), r.data(), 256);
     REQUIRE(WaitFor([&] { return plugin.AllSentBlocksDone(); }, 2s));
-    std::vector<float> l2(64, 0.0f), r2(64, 0.0f);
-    plugin.Process(l2.data(), r2.data(), 64);
+    std::vector<float> l2(256, 0.0f), r2(256, 0.0f);
+    plugin.Process(l2.data(), r2.data(), 256);
     REQUIRE(WaitFor([&] { return plugin.AllSentBlocksDone(); }, 2s));
     return l2[10] / value;
 }

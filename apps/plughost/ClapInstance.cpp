@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <thread>
 
@@ -249,6 +250,18 @@ public:
 
     bool EditorOpen() const override { return floating_ || embedded_; }
 
+    std::uint32_t LatencyFrames() const override {
+        const auto* ext = static_cast<const clap_plugin_latency_t*>(plugin_->get_extension(plugin_, CLAP_EXT_LATENCY));
+        return ext != nullptr ? ext->get(plugin_) : 0;
+    }
+
+    std::uint32_t TailFrames() const override {
+        const auto* ext = static_cast<const clap_plugin_tail_t*>(plugin_->get_extension(plugin_, CLAP_EXT_TAIL));
+        if (ext == nullptr) return kTailUnknown;
+        const std::uint32_t tail = ext->get(plugin_);
+        return tail == std::numeric_limits<std::uint32_t>::max() ? kTailInfinite : std::min(tail, kTailUnknown - 1);
+    }
+
     bool SaveState(std::string& data, std::string& error) override {
         const auto* state = static_cast<const clap_plugin_state_t*>(plugin_->get_extension(plugin_, CLAP_EXT_STATE));
         data.clear();
@@ -319,6 +332,7 @@ private:
         if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &self->params_;
         if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &self->latency_;
         if (std::strcmp(id, CLAP_EXT_STATE) == 0) return &self->state_;
+        if (std::strcmp(id, CLAP_EXT_TAIL) == 0) return &self->tail_;
         return nullptr;
     }
 
@@ -394,6 +408,8 @@ private:
                                [](const clap_host_t*, clap_id, clap_param_clear_flags) CLAP_ABI {},
                                [](const clap_host_t* h) CLAP_ABI { Self(h)->MarkChanged(); }};
     clap_host_state_t state_{[](const clap_host_t* h) CLAP_ABI { Self(h)->MarkChanged(); }};
+    // Latency and tail changes are picked up by the host's poll (main.cpp).
+    clap_host_tail_t tail_{[](const clap_host_t*) CLAP_ABI {}};
     clap_host_latency_t latency_{[](const clap_host_t*) CLAP_ABI {}};
 
     // This block's note events, handed to the plugin through inEvents_.

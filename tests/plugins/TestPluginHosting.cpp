@@ -154,7 +154,7 @@ TEST_CASE("scans a plugin file out of process and caches the result") {
     const fs::path cache = fs::temp_directory_path() / "rgsdaw-test-plugin-cache.tsv";
     fs::remove(cache);
     const auto first = ScanPlugins(RGSDAW_PLUGHOST, {kPluginFile}, cache, 5000);
-    REQUIRE(first.plugins.size() == 4);
+    REQUIRE(first.plugins.size() == 5);
     CHECK(first.failures.empty());
     CHECK(first.filesScanned == 1);
     CHECK(IsInstrument(first.plugins[2]));
@@ -168,7 +168,7 @@ TEST_CASE("scans a plugin file out of process and caches the result") {
     const auto second = ScanPlugins(RGSDAW_PLUGHOST, {kPluginFile}, cache, 5000);
     CHECK(second.filesCached == 1);
     CHECK(second.filesScanned == 0);
-    REQUIRE(second.plugins.size() == 4);
+    REQUIRE(second.plugins.size() == 5);
     CHECK(second.plugins[1].id == kCrashId);
     fs::remove(cache);
 }
@@ -180,7 +180,7 @@ TEST_CASE("a plugin that crashes or hangs while loading is reported, not fatal")
                                      kPluginFile},
                                     {}, 1000);
     const auto elapsed = std::chrono::steady_clock::now() - start;
-    CHECK(result.plugins.size() == 4); // the good file still scans
+    CHECK(result.plugins.size() == 5); // the good file still scans
     REQUIRE(result.failures.size() == 2);
     CHECK(result.failures[0].reason.find("crashed") != std::string::npos);
     CHECK(result.failures[1].reason.find("timed out") != std::string::npos);
@@ -450,9 +450,9 @@ TEST_CASE("events of a block the host was too late for are carried to the next b
 }
 
 // Runs one block of `value` (left channel) through an effect and returns the
-// output of the block after it (one block of latency).
+// output of the block after it (one block of latency: LaunchRunning's 256).
 float GainOf(RemotePlugin& plugin, float value = 0.2f) {
-    constexpr std::size_t kFrames = 64;
+    constexpr std::size_t kFrames = 256;
     std::vector<float> l(kFrames, value), r(kFrames, value);
     plugin.Process(l.data(), r.data(), kFrames);
     REQUIRE(WaitFor([&] { return plugin.AllSentBlocksDone(); }, 1s));
@@ -499,6 +499,23 @@ void CheckStateRoundTrip(const char* id, const std::string& file) {
     CHECK(!again->TakeChanged());
 }
 
+TEST_CASE("a plugin's latency and tail are reported; changes are noticed") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning("com.squashedbuggames.test.latency", changes);
+    CHECK(plugin->PluginLatency() == 100);
+    CHECK(plugin->LatencyAt(256) == 356); // our block plus the plugin's
+    CHECK(plugin->TailFrames() == 100);
+    CHECK(!plugin->TakeLatencyChanged());
+    GainOf(*plugin, 1.0f); // the test plugin's switch to 200
+    CHECK(WaitFor([&] { return plugin->TakeLatencyChanged(); }, 2s));
+    CHECK(plugin->PluginLatency() == 200);
+
+    // A plugin that says nothing about its tail gets the 4 s guess.
+    auto gain = LaunchRunning(kGainId, changes);
+    CHECK(gain->PluginLatency() == 0);
+    CHECK(gain->TailFrames() == 4 * 48000);
+}
+
 TEST_CASE("CLAP: plugin settings save, restore, and report changes") {
     CheckStateRoundTrip(kGainId, kPluginFile);
 }
@@ -538,6 +555,66 @@ TEST_CASE("asking a stopped plugin for its settings fails at once") {
     CHECK(error == "plugin is not running");
 }
 
+TEST_CASE("blocks of different sizes (a loop point) keep exactly one block of latency, with no gap") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kGainId, changes); // block: 256 frames
+    CHECK(plugin->LatencyAt(0) == 256);
+    // A ramp through, in calls of varying size that never exceed 256.
+    const std::uint32_t sizes[] = {256, 100, 156, 256, 1, 255, 200, 56, 256, 256};
+    std::vector<float> in, out;
+    float v = 0.0f;
+    for (int round = 0; round < 3; ++round) {
+        for (const std::uint32_t n : sizes) {
+            std::vector<float> l(n), r(n);
+            for (std::uint32_t i = 0; i < n; ++i) {
+                v += 0.0001f;
+                l[i] = r[i] = v;
+            }
+            in.insert(in.end(), l.begin(), l.end());
+            plugin->Process(l.data(), r.data(), n);
+            out.insert(out.end(), l.begin(), l.end());
+            REQUIRE(WaitFor([&] { return plugin->AllSentBlocksDone(); }, 1s));
+        }
+    }
+    bool exact = true;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const float want = i < 256 ? 0.0f : in[i - 256] * 0.5f;
+        exact = exact && std::fabs(out[i] - want) < 1e-7f;
+    }
+    CHECK(exact);
+    CHECK(plugin->LateBlocks() == 0);
+
+    // A new block size starts over at the new latency.
+    plugin->SetBlockFrames(512);
+    CHECK(plugin->LatencyAt(0) == 512);
+    std::vector<float> l(512, 0.2f), r(512, 0.2f);
+    plugin->Process(l.data(), r.data(), 512);
+    CHECK(l[0] == 0.0f);
+    REQUIRE(WaitFor([&] { return plugin->AllSentBlocksDone(); }, 1s));
+    std::vector<float> l2(512, 0.0f), r2(512, 0.0f);
+    plugin->Process(l2.data(), r2.data(), 512);
+    CHECK(l2[0] == doctest::Approx(0.1f));
+}
+
+TEST_CASE("offline, every block waits for the plugin: nothing is lost faster than real time") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kGainId, changes);
+    constexpr std::uint32_t kFrames = 256;
+    std::vector<float> l(kFrames), r(kFrames);
+    float worst = 0.0f;
+    for (int block = 0; block < 400; ++block) { // as fast as the loop can go
+        std::fill(l.begin(), l.end(), 0.2f);
+        std::fill(r.begin(), r.end(), 0.2f);
+        CHECK(plugin->WaitForHost(5000));
+        plugin->Process(l.data(), r.data(), kFrames);
+        if (block > 0) {
+            for (float v : l) worst = std::max(worst, std::fabs(v - 0.1f));
+        }
+    }
+    CHECK(worst < 1e-6f);
+    CHECK(plugin->LateBlocks() == 0);
+}
+
 TEST_CASE("the host executable missing is a launch error") {
     LaunchInfo info{"/nonexistent/plughost", kPluginFile, kGainId, 48000.0, 256, {}};
     std::string error;
@@ -546,3 +623,4 @@ TEST_CASE("the host executable missing is a launch error") {
 }
 
 } // TEST_SUITE
+

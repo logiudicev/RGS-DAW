@@ -153,6 +153,19 @@ void DawApp::StartExport() {
             engine_.CollectGarbage();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
+        // The export calls them in its own block size (their latency).
+#if RGSDAW_HAVE_PLUGINS
+        // The export calls them in its own block size, faster than real
+        // time, waiting for each block.
+        auto remotes = std::make_shared<std::vector<std::shared_ptr<plugins::RemotePlugin>>>();
+        for (auto& [key, slot] : pluginSlots_) {
+            slot.remote->SetBlockFrames(app::kStemExportBlockFrames);
+            remotes->push_back(slot.remote);
+        }
+        sources.beforeBlock = [remotes] {
+            for (const auto& r : *remotes) r->WaitForHost(5000);
+        };
+#endif
     }
 
     exportWin_.running = true;
@@ -191,7 +204,7 @@ void DawApp::PollExport() {
         exportWin_.finished.reset();
     }
     exporting_ = false;
-    PushGraph(); // the plugins come back to the session
+    PushGraph(); // the plugins come back to the session (at the device's block size)
     const StemExportResult& r = *exportWin_.result;
     if (r.ok) pluginNote_ = "Stems exported: " + Plural(r.manifest.sections.size(), "section", "sections") + " to " + exportWin_.folder;
     else if (r.cancelled) pluginNote_ = "Stem export cancelled; the song folder is as it was";
@@ -325,7 +338,7 @@ void DawApp::DrawExportWindow(ui::Painter& p) {
         }
         text("Master's limiter is off for the export (the engine limits whatever plays); its other inserts stay on.", theme::Sk().textFaint);
 #if RGSDAW_HAVE_PLUGINS
-        if (!pluginSlots_.empty()) text("Plugins render as they're set now (their settings aren't saved in the song yet).", theme::Sk().textFaint);
+        if (!pluginSlots_.empty()) text("Plugins render with their current settings, in time with everything else.", theme::Sk().textFaint);
 #endif
     }
 

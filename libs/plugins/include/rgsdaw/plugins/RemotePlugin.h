@@ -2,7 +2,9 @@
 // A plugin running in its own plughost process (ADR 0003).
 //
 // The DAW sees it as an InsertProcessor. Audio crosses through shared memory
-// with one block of latency; the audio thread never waits for the host. If
+// with one block of latency: a fixed number of frames (BlockFrames), so calls
+// of different sizes (a block split at a loop point) stay in time. The audio
+// thread never waits for the host. If
 // the host process dies, the slot goes silent, the state becomes Crashed with
 // the reason, and the rest of the session keeps playing. Reloading means
 // launching a new RemotePlugin.
@@ -31,6 +33,10 @@ struct LaunchInfo {
     double sampleRate = 48000.0;
     std::uint32_t maxFrames = 2048;
     std::string state;          // saved settings to restore before the first block (raw bytes; may be empty)
+    // The plugin's output is this many frames late (the trip through the
+    // host process), whatever the size of each call: the device's block.
+    // 0: maxFrames. Calls must not be longer than this.
+    std::uint32_t blockFrames = 0;
 };
 
 class RemotePlugin final : public audio::InsertProcessor, public audio::InstrumentProcessor {
@@ -68,11 +74,33 @@ public:
     // True once since the last call if the plugin reported that its settings
     // changed (onChange is called too).
     bool TakeChanged() noexcept { return changed_.exchange(false, std::memory_order_acq_rel); }
+    // True once since the last call if the plugin's latency or tail changed
+    // (the graph's delay compensation needs rebuilding).
+    bool TakeLatencyChanged() noexcept { return latencyChanged_.exchange(false, std::memory_order_acq_rel); }
+    // What the plugin reports (frames), without our one block.
+    std::uint32_t PluginLatency() const noexcept { return latency_.load(std::memory_order_relaxed); }
 
     // audio::InsertProcessor - audio thread
     void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override;
-    // We aren't told a plugin's tail, so assume a long reverb's: 4 seconds.
-    std::uint32_t TailFrames() const noexcept override { return static_cast<std::uint32_t>(info_.sampleRate * 4.0); }
+    // The plugin's reported tail; when it doesn't say, a long reverb's (4 s).
+    std::uint32_t TailFrames() const noexcept override;
+    // One block (the trip through the host process) plus the plugin's own.
+    // The graph's block size doesn't matter: ours is set by SetBlockFrames.
+    std::uint32_t LatencyAt(std::uint32_t) const noexcept override {
+        return blockFrames_.load(std::memory_order_relaxed) + latency_.load(std::memory_order_relaxed);
+    }
+    // UI thread, while no graph is playing it at another size: the block
+    // size it will be called with (at most), which is also its trip latency.
+    // The audio thread picks it up at its next call (starting over, silent).
+    void SetBlockFrames(std::uint32_t frames) noexcept;
+    std::uint32_t BlockFrames() const noexcept { return blockFrames_.load(std::memory_order_relaxed); }
+    // Offline rendering (stem export, faster than real time): call before
+    // each block so the host has finished the previous one and nothing plays
+    // as silence. Blocks up to timeoutMs; false if it timed out. Never on a
+    // real-time audio thread, and only from the thread that calls Process.
+    bool WaitForHost(int timeoutMs) noexcept;
+    static constexpr std::uint32_t kTailUnknown = 0xFFFFFFFEu;
+    static constexpr std::uint32_t kTailInfinite = 0xFFFFFFFFu;
     // audio::InstrumentProcessor - audio thread. Silence in, note events with it.
     void Render(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
                 std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override;
@@ -106,8 +134,23 @@ private:
     std::vector<std::string> stateReply_;
     bool stateReplied_ = false;
     std::atomic<bool> changed_{false};
+    std::atomic<std::uint32_t> latency_{0};
+    std::atomic<std::uint32_t> tail_{kTailUnknown};
+    std::atomic<bool> latencyChanged_{false};
+    void ReadLatency(const std::vector<std::string>& fields, std::size_t first);
 
     std::uint32_t sent_ = 0; // audio thread only: requests sent
+    // Audio thread only: processed audio waiting to go out, kept exactly
+    // fifoLatency_ frames behind the input.
+    std::atomic<std::uint32_t> blockFrames_{0};
+    std::vector<float> fifoL_, fifoR_; // sized at launch, kFifoFrames
+    std::uint32_t fifoRead_ = 0;
+    std::uint32_t fifoSize_ = 0;
+    std::uint32_t fifoLatency_ = 0xFFFFFFFFu; // not started
+    std::uint32_t pendingFrames_ = 0; // frames of the request whose result comes next
+    static constexpr std::uint32_t kFifoFrames = 4 * kMaxBlockFrames;
+    void FifoPush(const float* l, const float* r, std::uint32_t n) noexcept RGSDAW_NONBLOCKING;
+    void FifoPop(float* l, float* r, std::uint32_t n) noexcept RGSDAW_NONBLOCKING;
     // Audio thread only: events of blocks the host was too late to take, sent
     // at the start of the next block that goes out (so no note-off is lost).
     std::array<audio::NoteEvent, audio::kMaxBlockEvents> carried_{};

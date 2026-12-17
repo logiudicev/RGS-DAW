@@ -318,6 +318,17 @@ public:
 
     void StopProcessing() override { processor_->setProcessing(false); }
 
+    std::uint32_t LatencyFrames() const override { return processor_ ? processor_->getLatencySamples() : 0; }
+
+    // Many plugins never override the SDK's default of "no tail", so 0 can't
+    // be trusted: treat it as unknown.
+    std::uint32_t TailFrames() const override {
+        if (!processor_) return kTailUnknown;
+        const uint32 tail = processor_->getTailSamples();
+        if (tail == Vst::kInfiniteTail) return kTailInfinite;
+        return tail == Vst::kNoTail ? kTailUnknown : std::min<std::uint32_t>(tail, kTailUnknown - 1);
+    }
+
     bool SaveState(std::string& data, std::string& error) override {
         MemoryStream comp;
         if (component_->getState(&comp) != kResultOk) {

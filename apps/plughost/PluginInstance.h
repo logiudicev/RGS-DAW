@@ -51,6 +51,13 @@ public:
     // reported a parameter change while processing).
     bool TakeChanged() noexcept { return changed_.exchange(false, std::memory_order_acq_rel); }
 
+    // Main thread. How late its output is (frames), and how long it keeps
+    // sounding after its input goes silent: a number of frames, or one of these.
+    static constexpr std::uint32_t kTailUnknown = 0xFFFFFFFEu;
+    static constexpr std::uint32_t kTailInfinite = 0xFFFFFFFFu;
+    virtual std::uint32_t LatencyFrames() const { return 0; }
+    virtual std::uint32_t TailFrames() const { return kTailUnknown; }
+
 protected:
     void MarkChanged() noexcept { changed_.store(true, std::memory_order_release); }
     std::function<void()> onEditorClosed_;

@@ -1,6 +1,7 @@
 # rgsdaw::audio - render graph, engine and device backends.
 add_library(rgsdaw_audio STATIC
     src/Engine.cpp
+    src/RenderGraph.cpp
     src/JackDevice.cpp
     src/WavFile.cpp
     src/TakeStream.cpp

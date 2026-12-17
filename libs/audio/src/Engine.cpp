@@ -121,7 +121,7 @@ void Engine::SwapInNewGraph() noexcept {
             // Carry oscillator phase and applied gain/pan over by track id, so
             // a graph swap never clicks.
             for (TrackNode& track : next->tracks) {
-                for (const TrackNode& old : current_->tracks) {
+                for (TrackNode& old : current_->tracks) {
                     if (old.id == track.id) {
                         track.phase = old.phase;
                         track.appliedGain = old.appliedGain;
@@ -129,15 +129,18 @@ void Engine::SwapInNewGraph() noexcept {
                         track.held = old.held;
                         track.instrumentNext = old.instrumentNext;
                         track.tailLeft = old.tailLeft; // a tail still ringing keeps ringing
+                        track.lastMono = old.lastMono;
+                        track.outputDelay.TakeOver(old.outputDelay); // compensation keeps its audio
                         track.scheduleChanged = track.schedule != old.schedule;
                         // Sends keep their ramp when they still go to the same bus.
                         for (SendNode& send : track.sends) {
                             if (send.busIndex < 0 || static_cast<std::size_t>(send.busIndex) >= next->buses.size()) continue;
                             const std::uint32_t busId = next->buses[static_cast<std::size_t>(send.busIndex)].id;
-                            for (const SendNode& was : old.sends) {
+                            for (SendNode& was : old.sends) {
                                 if (was.busIndex >= 0 && static_cast<std::size_t>(was.busIndex) < current_->buses.size() &&
                                     current_->buses[static_cast<std::size_t>(was.busIndex)].id == busId) {
                                     send.appliedGain = was.appliedGain;
+                                    send.delay.TakeOver(was.delay);
                                 }
                             }
                         }
@@ -146,8 +149,11 @@ void Engine::SwapInNewGraph() noexcept {
                 }
             }
             for (BusNode& bus : next->buses) {
-                for (const BusNode& old : current_->buses) {
-                    if (old.id == bus.id) bus.appliedPan = old.appliedPan;
+                for (BusNode& old : current_->buses) {
+                    if (old.id == bus.id) {
+                        bus.appliedPan = old.appliedPan;
+                        bus.outputDelay.TakeOver(old.outputDelay);
+                    }
                 }
             }
             RenderGraph* finished = current_;
@@ -351,17 +357,20 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         }
 
         if (audible) {
-            // While it sounds, its chain's tail is kept topped up.
+            // While it sounds, its chain's tail is kept topped up, plus what
+            // is still on its way through latency and compensation delays.
             std::uint32_t tail = 0;
             for (const auto& insert : track.inserts) tail = std::max(tail, insert->TailFrames());
-            track.tailLeft = tail;
-        } else if (track.tailLeft > 0 && !track.inserts.empty()) {
+            const std::uint64_t total = std::uint64_t{tail} + track.latency + track.LongestDelay();
+            track.tailLeft = static_cast<std::uint32_t>(std::min<std::uint64_t>(total, 0xFFFFFFFFu));
+            track.lastMono = mono;
+        } else if (track.tailLeft > 0 && (!track.inserts.empty() || track.HasDelay())) {
             // Silent source, but a reverb or delay is still ringing: run the
             // chain on silence until its tail is out.
             std::memset(scratchL, 0, frames * sizeof(float));
             std::memset(scratchR, 0, frames * sizeof(float));
             track.tailLeft = track.tailLeft > frames ? track.tailLeft - frames : 0;
-            mono = false;
+            mono = track.lastMono; // same pan law as while it sounded, so the tail doesn't jump 3 dB
             audible = true;
         }
         if (!audible) {
@@ -402,10 +411,13 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
             // Post-fader sends read the faded signal from scratch.
             scratchL[i] = outL;
             scratchR[i] = outR;
-            destL[i] += outL;
-            destR[i] += outR;
             trackPeakL = std::max(trackPeakL, std::fabs(outL));
             trackPeakR = std::max(trackPeakR, std::fabs(outR));
+            float dl = outL;
+            float dr = outR;
+            track.outputDelay.Tick(dl, dr); // lines it up with slower paths
+            destL[i] += dl;
+            destR[i] += dr;
         }
         for (SendNode& send : track.sends) {
             if (send.preFader) continue;
@@ -443,10 +455,13 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
             gr += stepR;
             const float outL = inL[i] * gl;
             const float outR = inR[i] * gr;
-            destL[i] += outL;
-            destR[i] += outR;
             peakL = std::max(peakL, std::fabs(outL));
             peakR = std::max(peakR, std::fabs(outR));
+            float dl = outL;
+            float dr = outR;
+            bus.outputDelay.Tick(dl, dr);
+            destL[i] += dl;
+            destR[i] += dr;
             inL[i] = 0.0f; // ready for the next chunk
             inR[i] = 0.0f;
         }
@@ -480,8 +495,11 @@ void Engine::AddSend(RenderGraph& graph, SendNode& send, const float* srcL, cons
     float g = start;
     for (std::uint32_t i = 0; i < frames; ++i) {
         g += step;
-        bus.left[i] += srcL[i] * pan.left * g;
-        bus.right[i] += srcR[i] * pan.right * g;
+        float l = srcL[i] * pan.left * g;
+        float r = srcR[i] * pan.right * g;
+        send.delay.Tick(l, r);
+        bus.left[i] += l;
+        bus.right[i] += r;
     }
     send.appliedGain = send.gain;
 }

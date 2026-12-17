@@ -9,7 +9,9 @@
 //                 editor          (show the plugin window)
 //                 state get       (ask for the plugin's saved settings)
 //                 state set <state>
-//   host -> DAW   ok <plugin name>
+//   host -> DAW   ok <plugin name> <latency frames> <tail>
+//                     (tail: frames, 4294967294 unknown, 4294967295 endless)
+//                 latency <latency frames> <tail>   (either changed)
 //                 error <message>
 //                 editor shown | editor closed
 //                 state data <state> | state loaded | state error <message>

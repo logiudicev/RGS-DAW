@@ -86,13 +86,22 @@ public:
         }
         plugin_->TakeChanged(); // loading is not a change
         plugin_->SetOnEditorClosed([this] { Reply({"editor", "closed"}); });
-        Reply({"ok", plugin_->Name()});
+        latency_ = plugin_->LatencyFrames();
+        tail_ = plugin_->TailFrames();
+        Reply({"ok", plugin_->Name(), std::to_string(latency_), std::to_string(tail_)});
 
         audioThread_.Start([this] { AudioLoop(); });
         loop_.AddFd(control_, POLLIN, [this](short revents) { OnControl(revents); });
         // Settings changes are noticed on any thread; tell the DAW from here.
         loop_.AddTimer(100, [this] {
             if (plugin_->TakeChanged()) Reply({"changed"});
+            const std::uint32_t latency = plugin_->LatencyFrames();
+            const std::uint32_t tail = plugin_->TailFrames();
+            if (latency != latency_ || tail != tail_) {
+                latency_ = latency;
+                tail_ = tail;
+                Reply({"latency", std::to_string(latency), std::to_string(tail)});
+            }
         });
         loop_.Run();
         Shutdown();
@@ -128,6 +137,7 @@ private:
             out.frames = frames;
             ++handled;
             shared_->doneSeq.store(handled, std::memory_order_release);
+            FutexWake(shared_->doneSeq); // an offline render (export) may be waiting for it
         }
         if (started) plugin_->StopProcessing();
     }
@@ -194,6 +204,8 @@ private:
     LineReader reader_;
     plughost::HostLoop loop_;
     std::unique_ptr<plughost::PluginInstance> plugin_;
+    std::uint32_t latency_ = 0; // last reported to the DAW
+    std::uint32_t tail_ = 0;
     plughost::PluginThread audioThread_; // calls the plugin: a Wine thread in the Windows bridge
 };
 

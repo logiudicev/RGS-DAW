@@ -84,6 +84,10 @@ public:
     void Prepare(double sampleRate, std::uint32_t maxFrames);
     virtual void Reset() noexcept = 0;
     virtual std::uint32_t LatencyFrames() const noexcept { return 0; }
+    // audio::InsertProcessor: the same whatever the block size, and whether
+    // or not it is bypassed (the dry signal is delayed to match), so plugin
+    // delay compensation never shifts when a bypass is switched.
+    std::uint32_t LatencyAt(std::uint32_t) const noexcept final { return LatencyFrames(); }
 
     // audio::InsertProcessor. Bypass changes crossfade over one block.
     void Process(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING final;
@@ -100,6 +104,10 @@ private:
     bool wasBypassed_ = false;
     double sampleRate_ = 48000.0;
     std::vector<float> dryL_, dryR_;
+    // The dry signal delayed by LatencyFrames(), fed every block.
+    std::vector<float> latL_, latR_;
+    std::uint32_t latPos_ = 0;
+    void DelayDry(float* left, float* right, std::uint32_t frames) noexcept RGSDAW_NONBLOCKING;
 };
 
 struct EffectType {

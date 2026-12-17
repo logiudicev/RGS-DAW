@@ -2,7 +2,9 @@
 
 #include "rgsdaw/plugins/Protocol.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 
@@ -32,6 +34,9 @@ std::shared_ptr<RemotePlugin> RemotePlugin::Launch(const LaunchInfo& info, std::
     std::shared_ptr<RemotePlugin> plugin(new RemotePlugin());
     plugin->info_ = info;
     plugin->onChange_ = std::move(onChange);
+    plugin->fifoL_.assign(kFifoFrames, 0.0f);
+    plugin->fifoR_.assign(kFifoFrames, 0.0f);
+    plugin->SetBlockFrames(info.blockFrames > 0 ? info.blockFrames : info.maxFrames);
 
     // Shared audio block.
     const int memFd = memfd_create("rgsdaw-plugin-audio", MFD_CLOEXEC);
@@ -157,6 +162,22 @@ void RemotePlugin::ShowEditor() {
     }
 }
 
+void RemotePlugin::ReadLatency(const std::vector<std::string>& fields, std::size_t first) {
+    auto number = [](const std::string& text, std::uint32_t fallback) {
+        char* end = nullptr;
+        const unsigned long long v = std::strtoull(text.c_str(), &end, 10);
+        return end != text.c_str() && v <= 0xFFFFFFFFull ? static_cast<std::uint32_t>(v) : fallback;
+    };
+    if (fields.size() > first) latency_.store(number(fields[first], 0), std::memory_order_relaxed);
+    if (fields.size() > first + 1) tail_.store(number(fields[first + 1], kTailUnknown), std::memory_order_relaxed);
+}
+
+std::uint32_t RemotePlugin::TailFrames() const noexcept {
+    const std::uint32_t tail = tail_.load(std::memory_order_relaxed);
+    if (tail == kTailUnknown) return static_cast<std::uint32_t>(info_.sampleRate * 4.0);
+    return tail; // kTailInfinite: keep running it
+}
+
 bool RemotePlugin::StateRequest(const std::string& line, std::vector<std::string>& reply, std::string& error,
                                 int timeoutMs) {
     std::lock_guard request(requestMutex_);
@@ -220,6 +241,8 @@ void RemotePlugin::Watch() {
                 std::lock_guard lock(messageMutex_);
                 pluginName_ = fields[1];
             }
+            ReadLatency(fields, 2);
+            latencyChanged_.store(false);
             SetState(State::Running, fields[1]);
         } else {
             SetState(State::Failed, fields.size() >= 2 ? fields[1] : "plugin failed to load");
@@ -238,6 +261,12 @@ void RemotePlugin::Watch() {
                 stateReplied_ = true;
             }
             stateCv_.notify_all();
+            continue;
+        }
+        if (fields[0] == "latency") {
+            ReadLatency(fields, 1);
+            latencyChanged_.store(true, std::memory_order_release);
+            if (!destroying_.load() && onChange_) onChange_();
             continue;
         }
         if (fields[0] == "changed") {
@@ -289,8 +318,53 @@ void RemotePlugin::Render(const audio::NoteEvent* events, std::uint32_t count, f
     Exchange(events, count, left, right, frames);
 }
 
+void RemotePlugin::SetBlockFrames(std::uint32_t frames) noexcept {
+    blockFrames_.store(std::clamp<std::uint32_t>(frames, 1, kMaxBlockFrames), std::memory_order_relaxed);
+}
+
+bool RemotePlugin::WaitForHost(int timeoutMs) noexcept {
+    SharedAudio& s = *shared_;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    for (std::uint32_t d = s.doneSeq.load(std::memory_order_acquire); d != sent_;
+         d = s.doneSeq.load(std::memory_order_acquire)) {
+        if (GetState() != State::Running || std::chrono::steady_clock::now() >= until) return false;
+        FutexWait(s.doneSeq, d, 5);
+    }
+    return true;
+}
+
+void RemotePlugin::FifoPush(const float* l, const float* r, std::uint32_t n) noexcept {
+    n = std::min(n, kFifoFrames - fifoSize_);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const std::uint32_t at = (fifoRead_ + fifoSize_ + i) % kFifoFrames;
+        fifoL_[at] = l != nullptr ? l[i] : 0.0f;
+        fifoR_[at] = r != nullptr ? r[i] : 0.0f;
+    }
+    fifoSize_ += n;
+}
+
+void RemotePlugin::FifoPop(float* l, float* r, std::uint32_t n) noexcept {
+    const std::uint32_t have = std::min(n, fifoSize_);
+    for (std::uint32_t i = 0; i < have; ++i) {
+        l[i] = fifoL_[fifoRead_];
+        r[i] = fifoR_[fifoRead_];
+        fifoRead_ = (fifoRead_ + 1) % kFifoFrames;
+    }
+    fifoSize_ -= have;
+    for (std::uint32_t i = have; i < n; ++i) l[i] = r[i] = 0.0f; // calls longer than BlockFrames
+}
+
 void RemotePlugin::Exchange(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
                             std::uint32_t frames) noexcept {
+    // A new block size: start the queue over, exactly that far behind.
+    const std::uint32_t latency = blockFrames_.load(std::memory_order_relaxed);
+    if (latency != fifoLatency_) {
+        fifoLatency_ = latency;
+        fifoRead_ = 0;
+        fifoSize_ = 0;
+        FifoPush(nullptr, nullptr, latency);
+        pendingFrames_ = 0; // a result still on its way would make it later still: drop it
+    }
     SharedAudio& s = *shared_;
     const std::uint32_t n = sent_;
     const std::uint32_t done = s.doneSeq.load(std::memory_order_acquire);
@@ -330,18 +404,24 @@ void RemotePlugin::Exchange(const audio::NoteEvent* events, std::uint32_t count,
         }
     }
 
-    // Output last block's processed audio, or silence if it isn't there.
-    const AudioSlot& out = s.out[(n - 1) & 1u];
-    if (running && haveResult && out.frames == frames) {
-        std::memcpy(left, out.samples[0], frames * sizeof(float));
-        std::memcpy(right, out.samples[1], frames * sizeof(float));
-    } else {
-        std::memset(left, 0, frames * sizeof(float));
-        std::memset(right, 0, frames * sizeof(float));
-        if (running && n > 0) {
-            lateBlocks_.fetch_add(1, std::memory_order_relaxed);
+    // Last request's processed audio joins the queue; if it isn't there,
+    // silence of the same length takes its place, so timing never slips.
+    if (pendingFrames_ > 0) {
+        const AudioSlot& out = s.out[(n - 1) & 1u];
+        if (running && haveResult && out.frames == pendingFrames_) {
+            FifoPush(out.samples[0], out.samples[1], pendingFrames_);
+        } else {
+            FifoPush(nullptr, nullptr, pendingFrames_);
+            if (running) lateBlocks_.fetch_add(1, std::memory_order_relaxed);
         }
+        pendingFrames_ = 0;
     }
+    if (send) {
+        pendingFrames_ = frames;
+    } else {
+        FifoPush(nullptr, nullptr, frames); // this block's input is lost: its output is silence
+    }
+    FifoPop(left, right, frames);
 
     if (send) {
         s.requestSeq.store(n + 1, std::memory_order_release);

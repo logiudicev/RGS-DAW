@@ -39,22 +39,43 @@ void Effect::Prepare(double sampleRate, std::uint32_t maxFrames) {
     dryL_.assign(maxFrames, 0.0f);
     dryR_.assign(maxFrames, 0.0f);
     OnPrepare(sampleRate, maxFrames);
+    latL_.assign(LatencyFrames(), 0.0f);
+    latR_.assign(LatencyFrames(), 0.0f);
+    latPos_ = 0;
     Reset();
+}
+
+// In place: the signal from LatencyFrames() ago.
+void Effect::DelayDry(float* left, float* right, std::uint32_t frames) noexcept {
+    if (latL_.empty()) return;
+    const auto n = static_cast<std::uint32_t>(latL_.size());
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        std::swap(left[i], latL_[latPos_]);
+        std::swap(right[i], latR_[latPos_]);
+        if (++latPos_ == n) latPos_ = 0;
+    }
 }
 
 void Effect::Process(float* left, float* right, std::uint32_t frames) noexcept {
     const bool bypass = Bypassed();
-    if (bypass && wasBypassed_) return; // fully bypassed: untouched
+    if (bypass && wasBypassed_) {
+        DelayDry(left, right, frames); // fully bypassed: untouched, but as late as when processing
+        return;
+    }
     processed_.fetch_add(1, std::memory_order_relaxed);
-    if (bypass == wasBypassed_) {
+    frames = std::min<std::uint32_t>(frames, static_cast<std::uint32_t>(dryL_.size()));
+    if (bypass == wasBypassed_ && latL_.empty()) {
         ProcessBlock(left, right, frames);
         return;
     }
-    // Switching: crossfade between the dry and processed signal over this block.
-    frames = std::min<std::uint32_t>(frames, static_cast<std::uint32_t>(dryL_.size()));
+    // The dry signal, delayed like the processed one (kept current even
+    // while processing, so a bypass switch finds it ready).
     std::memcpy(dryL_.data(), left, frames * sizeof(float));
     std::memcpy(dryR_.data(), right, frames * sizeof(float));
+    DelayDry(dryL_.data(), dryR_.data(), frames);
     ProcessBlock(left, right, frames);
+    if (bypass == wasBypassed_) return;
+    // Switching: crossfade between the dry and processed signal over this block.
     for (std::uint32_t i = 0; i < frames; ++i) {
         const float t = (static_cast<float>(i) + 1.0f) / static_cast<float>(frames); // 0 -> 1
         const float wet = bypass ? 1.0f - t : t;

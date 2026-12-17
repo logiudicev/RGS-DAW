@@ -16,6 +16,10 @@
 //                                    in for a knob turn: the level doubles
 //                                    (once) and the plugin marks itself dirty.
 //   com.squashedbuggames.test.midisynth  the same, taking only MIDI events
+//   com.squashedbuggames.test.latency  delays the signal by 100 frames and
+//                                    says so (latency extension), with a
+//                                    tail of 100 frames; a block with a
+//                                    sample above 0.99 makes it 200
 // rgsdaw-test-bad-scan.clap: built with RGSDAW_TEST_BAD_SCAN=1 (crash on load)
 // or =2 (hang on load), to test the scanner's failure handling.
 
@@ -386,17 +390,84 @@ const clap_plugin_t* Create(const clap_plugin_descriptor_t* desc, const clap_hos
     return &self->plugin;
 }
 
+// --- Latency plugin ----------------------------------------------------------
+
+const clap_plugin_descriptor_t kLatencyDesc = {
+    CLAP_VERSION_INIT, "com.squashedbuggames.test.latency", "RGS Test Latency", "Squashed Bug Games", "", "", "",
+    "1.0.0", "Delays the signal and reports it", kEffectFeatures};
+
+struct LatencyPlugin {
+    clap_plugin_t plugin{};
+    const clap_host_t* host = nullptr;
+    std::atomic<std::uint32_t> latency{100};
+    float ring[2][256]{};
+    std::uint32_t pos = 0;
+};
+
+LatencyPlugin* Lat(const clap_plugin_t* p) { return static_cast<LatencyPlugin*>(p->plugin_data); }
+
+clap_process_status LatencyProcess(const clap_plugin_t* p, const clap_process_t* process) {
+    LatencyPlugin* self = Lat(p);
+    for (std::uint32_t i = 0; i < process->frames_count; ++i) {
+        if (process->audio_inputs[0].data32[0][i] > 0.99f && self->latency.load() == 100) {
+            self->latency.store(200);
+            self->host->request_callback(self->host);
+        }
+    }
+    const std::uint32_t lat = self->latency.load();
+    for (std::uint32_t i = 0; i < process->frames_count; ++i) {
+        for (std::uint32_t ch = 0; ch < 2; ++ch) {
+            const float x = process->audio_inputs[0].data32[ch][i];
+            process->audio_outputs[0].data32[ch][i] = self->ring[ch][(self->pos + 256 - lat) % 256];
+            self->ring[ch][self->pos] = x;
+        }
+        self->pos = (self->pos + 1) % 256;
+    }
+    return CLAP_PROCESS_CONTINUE;
+}
+
+const clap_plugin_latency_t kLatencyExt = {[](const clap_plugin_t* p) { return Lat(p)->latency.load(); }};
+const clap_plugin_tail_t kTailExt = {[](const clap_plugin_t*) -> std::uint32_t { return 100; }};
+
+const clap_plugin_t* CreateLatency(const clap_host_t* host) {
+    auto* self = new LatencyPlugin();
+    self->host = host;
+    self->plugin.desc = &kLatencyDesc;
+    self->plugin.plugin_data = self;
+    self->plugin.init = [](const clap_plugin_t*) { return true; };
+    self->plugin.destroy = [](const clap_plugin_t* p) { delete Lat(p); };
+    self->plugin.activate = [](const clap_plugin_t*, double, std::uint32_t, std::uint32_t) { return true; };
+    self->plugin.deactivate = [](const clap_plugin_t*) {};
+    self->plugin.start_processing = [](const clap_plugin_t*) { return true; };
+    self->plugin.stop_processing = [](const clap_plugin_t*) {};
+    self->plugin.reset = [](const clap_plugin_t*) {};
+    self->plugin.process = LatencyProcess;
+    self->plugin.get_extension = [](const clap_plugin_t*, const char* id) -> const void* {
+        if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &kPorts;
+        if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &kLatencyExt;
+        if (std::strcmp(id, CLAP_EXT_TAIL) == 0) return &kTailExt;
+        return nullptr;
+    };
+    self->plugin.on_main_thread = [](const clap_plugin_t* p) {
+        const clap_host_t* h = Lat(p)->host;
+        const auto* latency = static_cast<const clap_host_latency_t*>(h->get_extension(h, CLAP_EXT_LATENCY));
+        if (latency != nullptr) latency->changed(h);
+    };
+    return &self->plugin;
+}
+
 const clap_plugin_factory_t kFactory = {
-    [](const clap_plugin_factory_t*) -> std::uint32_t { return 4; },
+    [](const clap_plugin_factory_t*) -> std::uint32_t { return 5; },
     [](const clap_plugin_factory_t*, std::uint32_t index) -> const clap_plugin_descriptor_t* {
-        const clap_plugin_descriptor_t* all[] = {&kGainDesc, &kCrashDesc, &kSynthDesc, &kMidiSynthDesc};
-        return index < 4 ? all[index] : nullptr;
+        const clap_plugin_descriptor_t* all[] = {&kGainDesc, &kCrashDesc, &kSynthDesc, &kMidiSynthDesc, &kLatencyDesc};
+        return index < 5 ? all[index] : nullptr;
     },
     [](const clap_plugin_factory_t*, const clap_host_t* host, const char* id) -> const clap_plugin_t* {
         if (std::strcmp(id, kGainDesc.id) == 0) return Create(&kGainDesc, host, false);
         if (std::strcmp(id, kCrashDesc.id) == 0) return Create(&kCrashDesc, host, true);
         if (std::strcmp(id, kSynthDesc.id) == 0) return CreateSynth(&kSynthDesc, host, false);
         if (std::strcmp(id, kMidiSynthDesc.id) == 0) return CreateSynth(&kMidiSynthDesc, host, true);
+        if (std::strcmp(id, kLatencyDesc.id) == 0) return CreateLatency(host);
         return nullptr;
     }};
 
