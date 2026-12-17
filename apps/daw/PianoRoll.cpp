@@ -164,8 +164,10 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
         if (y > grid.Bottom() || y + rowH < grid.y) continue;
         const int n = rows[i];
         const int pc = ((n % 12) + 12) % 12;
+        // With a key, rows say in or out of the key (black keys stop mattering);
+        // in chromatic every row is in, so the keyboard pattern shows instead.
         ui::Color c = IsBlackKey(n) ? theme::Sk().rowBlackKey : theme::Sk().panelBody;
-        if (!chromatic && !inScale[static_cast<std::size_t>(pc)]) c = theme::Sk().rowOutOfScale;
+        if (!chromatic) c = inScale[static_cast<std::size_t>(pc)] ? theme::Sk().rowInScale : theme::Sk().rowOutOfScale;
         if (model::IsRoot(n, key) && !chromatic) c = theme::Sk().rowRoot;
         p.Fill({grid.x, y, grid.w, rowH}, c);
         p.Fill({grid.x, y + rowH - line, grid.w, line}, theme::Sk().gap);

@@ -128,6 +128,14 @@ TEST_CASE("every premade skin passes the contrast check") {
     }
 }
 
+TEST_CASE("every premade skin tells in-key Piano Roll rows from the rest at a glance") {
+    for (const Skin& s : PremadeSkins()) {
+        CAPTURE(s.name);
+        CHECK(ContrastRatio(s.rowInScale, s.rowOutOfScale) >= 1.25);
+        CHECK(ContrastRatio(s.rowRoot, s.rowOutOfScale) >= 1.25);
+    }
+}
+
 TEST_CASE("a low-contrast skin is caught") {
     Skin s = DefaultSkin();
     s.text = s.panelBody;

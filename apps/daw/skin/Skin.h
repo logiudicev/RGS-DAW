@@ -51,8 +51,9 @@ namespace rgsdaw::app {
     X(keyBlack, 36, 38, 44, 255, "Key black") \
     X(keyRootLabel, 60, 62, 70, 255, "Key root label") \
     X(rowBlackKey, 19, 20, 24, 255, "Row black key") \
-    X(rowOutOfScale, 14, 14, 17, 255, "Row out of scale") \
-    X(rowRoot, 38, 30, 28, 255, "Row root") \
+    X(rowInScale, 36, 38, 46, 255, "Piano Roll row in the key") \
+    X(rowOutOfScale, 14, 14, 17, 255, "Piano Roll row outside the key") \
+    X(rowRoot, 48, 34, 30, 255, "Row root") \
     X(clipLabelText, 14, 15, 18, 255, "Clip and note labels") \
     X(wellHover, 24, 26, 31, 255, "Well hover") \
     X(wellPressed, 8, 9, 11, 255, "Well pressed") \

@@ -61,8 +61,9 @@ Skin Midnight() {
     s.keyBlack = H("#1A1C22");
     s.keyRootLabel = H("#3E424C");
     s.rowBlackKey = H("#08090B");
+    s.rowInScale = H("#21242D");
     s.rowOutOfScale = H("#040405");
-    s.rowRoot = H("#2A1A15");
+    s.rowRoot = H("#36211A");
     s.meterBack = H("#000000");
     s.scrollThumb = H("#3A3F4C");
     s.scrollThumbHover = H("#535A6B");
@@ -119,8 +120,9 @@ Skin Daylight() {
     s.keyBlack = H("#2B2E36");
     s.keyRootLabel = H("#5A6070");
     s.rowBlackKey = H("#EDEFF3");
-    s.rowOutOfScale = H("#DCDFE6");
-    s.rowRoot = H("#F7E2DB");
+    s.rowInScale = H("#FFFFFF");
+    s.rowOutOfScale = H("#D6DAE2");
+    s.rowRoot = H("#FFF0EA");
     s.clipLabelText = H("#101114");
     s.meterBack = H("#D3D7DF");
     s.meterPeakLine = H("#1E2128");
@@ -184,8 +186,9 @@ Skin Synthwave() {
     s.keyBlack = H("#1D1338");
     s.keyRootLabel = H("#5B3E8F");
     s.rowBlackKey = H("#0F0921");
+    s.rowInScale = H("#2A1B4D");
     s.rowOutOfScale = H("#0B0619");
-    s.rowRoot = H("#311343");
+    s.rowRoot = H("#3E1654");
     s.clipLabelText = H("#12081F");
     s.meterBack = H("#07040F");
     s.meterPeakLine = H("#F7EDFF");
@@ -248,6 +251,7 @@ Skin Analog() {
     s.keyBlack = H("#251F1A");
     s.keyRootLabel = H("#6B5B4A");
     s.rowBlackKey = H("#17130F");
+    s.rowInScale = H("#2C251D");
     s.rowOutOfScale = H("#120F0C");
     s.rowRoot = H("#34271B");
     s.clipLabelText = H("#17110C");
