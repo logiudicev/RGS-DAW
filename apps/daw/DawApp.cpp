@@ -58,6 +58,7 @@ std::string FitText(ui::Font& font, const std::string& text, float width) {
 DawApp::DawApp(AppOptions options) : options_(options) {}
 
 DawApp::~DawApp() {
+    openServer_.reset(); // no more requests calling back into us
     if (exportWin_.worker.joinable()) { // quitting mid-export: stop it, leave the folder as it was
         exportWin_.cancel.store(true);
         exportWin_.worker.join();
@@ -839,7 +840,54 @@ bool DawApp::Init(std::string& error) {
     UpdateScale();
     SDL_StopTextInput(window_);
     SDL_ShowWindow(window_);
+
+    // --open, and requests from the engine while we run.
+    if (!options_.openFolder.empty()) {
+        std::string why;
+        if (auto project = ResolveOpenTarget(options_.openFolder, why)) LoadFrom(*project);
+        else pluginNote_ = "Can't open " + options_.openFolder.string() + ": " + why;
+    }
+    if (!options_.exitAfterFirstFrame) {
+        openServer_ = std::make_unique<OpenServer>();
+        std::string why;
+        const bool listening = openServer_->Start(DefaultOpenSocket(), [this](std::filesystem::path project) {
+            {
+                std::lock_guard lock(openMutex_);
+                openQueue_.push_back(std::move(project));
+            }
+            WakeUi();
+        }, why);
+        if (!listening) openServer_.reset(); // another window has it, or no sockets here: --open starts new windows
+    }
     return true;
+}
+
+void DawApp::HandleOpenRequests() {
+    std::vector<std::filesystem::path> requests;
+    {
+        std::lock_guard lock(openMutex_);
+        requests.swap(openQueue_);
+    }
+    for (const std::filesystem::path& project : requests) OpenRequested(project);
+}
+
+// The engine asked for a project: come to the front and open it, unless that
+// would throw away unsaved work (then a second request within 3 s opens it).
+void DawApp::OpenRequested(const std::filesystem::path& project) {
+    SDL_RaiseWindow(window_);
+    std::error_code ec;
+    if (projectNamed_ && std::filesystem::equivalent(project, projectDir_, ec)) {
+        pluginNote_ = "Already open: " + project.filename().string();
+        DamageAll();
+        return;
+    }
+    if (ConfirmDiscard("open:" + project.string(), "open it")) {
+        LoadFrom(project);
+    } else {
+        pluginNote_ = "Asked to open " + project.filename().string() +
+                      ", but this song has unsaved changes: save it (Ctrl+S), or ask again within 3 s to open it without saving";
+    }
+    DamageAll();
 }
 
 void DawApp::StartAudio() {
@@ -1574,6 +1622,7 @@ int DawApp::Run() {
         if (!running_) {
             break;
         }
+        HandleOpenRequests();
         SyncWithDocument();
         effectMetersLive_ = UpdateEffectMeters();
         PollExport();

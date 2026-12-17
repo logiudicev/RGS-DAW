@@ -41,6 +41,7 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestSkinEditorModel.cpp
     unit/daw/TestSongSchedule.cpp
     unit/daw/TestStemExport.cpp
+    unit/daw/TestOpenRequests.cpp
     unit/daw/TestPlaylistGeometry.cpp
     unit/dsp/TestEffects.cpp
     unit/dsp/TestTimeEffects.cpp

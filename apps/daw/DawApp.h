@@ -15,6 +15,7 @@
 #include "Picker.h"
 #include "Skin.h"
 #include "SongSchedule.h"
+#include "OpenRequests.h"
 #include "SkinImages.h"
 #include "SkinEditorModel.h"
 
@@ -66,6 +67,7 @@ struct AppOptions {
     bool exitAfterFirstFrame = false; // startup benchmark
     bool printStats = false;          // frame counts on exit (tests)
     bool noAudio = false;             // don't connect to an audio server
+    std::filesystem::path openFolder; // --open: a project or exported song folder
 };
 
 class DawApp : private model::AppServices {
@@ -197,6 +199,13 @@ private:
     bool SavePluginStates(std::string& error);
     void ResetPlugins(); // a different song: every host and remembered setting goes
     bool pluginStatesDirty_ = false;
+    // "Open this song" requests from the engine (OpenRequests.h): queued by
+    // the server thread, handled on the UI thread.
+    void HandleOpenRequests();
+    void OpenRequested(const std::filesystem::path& project);
+    std::unique_ptr<OpenServer> openServer_;
+    std::mutex openMutex_;
+    std::vector<std::filesystem::path> openQueue_;
 
     // Built-in effects in insert slots, by slot id. Each keeps its state
     // (reverb tails, compressor envelope) while its parameters change.
