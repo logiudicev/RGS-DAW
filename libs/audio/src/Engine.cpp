@@ -66,6 +66,21 @@ void Engine::Record() noexcept {
     playing_.store(true, std::memory_order_release);
 }
 
+void Engine::Play(std::uint64_t frame) noexcept {
+    // The seek is stored first, so the first block already starts at `frame`.
+    rewind_.store(false, std::memory_order_release);
+    Seek(frame);
+    recording_.store(false, std::memory_order_release);
+    playing_.store(true, std::memory_order_release);
+}
+
+void Engine::Record(std::uint64_t frame) noexcept {
+    rewind_.store(false, std::memory_order_release);
+    Seek(frame);
+    recording_.store(true, std::memory_order_release);
+    playing_.store(true, std::memory_order_release);
+}
+
 void Engine::Stop() noexcept {
     playing_.store(false, std::memory_order_release);
     recording_.store(false, std::memory_order_release);
@@ -120,6 +135,71 @@ void Engine::SwapInNewGraph() noexcept {
     }
 }
 
+namespace {
+
+// The built-in voice: a sine with a soft attack, a decay to a sustain level,
+// and a short release. Stateless: a sample depends only on how long ago the
+// note started, so graph swaps never glitch it.
+float VoiceSample(const ScheduledNote& n, std::uint64_t at, double sampleRate) noexcept RGSDAW_NONBLOCKING {
+    const double t = static_cast<double>(at - n.start) / sampleRate;
+    const double held = static_cast<double>(n.end - n.start) / sampleRate;
+    double env = std::min(1.0, t / 0.003);                     // 3 ms attack
+    env *= 0.45 + 0.55 * std::exp(-t / 0.18);                  // decay to 45%
+    if (t > held) env *= std::max(0.0, 1.0 - (t - held) / kVoiceReleaseSeconds);
+    const double phase = kTwoPi * static_cast<double>(n.hz) * t;
+    const double wave = std::sin(phase) + 0.18 * std::sin(2.0 * phase); // a little body
+    return static_cast<float>(env * wave) * n.level;
+}
+
+} // namespace
+
+bool Engine::RenderScheduledNotes(const TrackSchedule& s, double sampleRate, std::uint64_t position, std::uint32_t frames,
+                                  float* out) noexcept {
+    std::memset(out, 0, frames * sizeof(float));
+    const std::uint64_t blockEnd = position + frames;
+    // Notes are sorted by start; anything sounding started within longestNote of the block.
+    const std::uint64_t earliest = position > s.longestNote ? position - s.longestNote : 0;
+    auto it = std::lower_bound(s.notes.begin(), s.notes.end(), earliest,
+                               [](const ScheduledNote& n, std::uint64_t f) { return n.start < f; });
+    const auto release = static_cast<std::uint64_t>(kVoiceReleaseSeconds * sampleRate);
+    bool any = false;
+    for (; it != s.notes.end() && it->start < blockEnd; ++it) {
+        const std::uint64_t stop = it->end + release;
+        if (stop <= position) continue;
+        const std::uint64_t from = std::max(it->start, position);
+        const std::uint64_t to = std::min(stop, blockEnd);
+        for (std::uint64_t at = from; at < to; ++at) out[at - position] += VoiceSample(*it, at, sampleRate);
+        any = true;
+    }
+    return any;
+}
+
+bool Engine::RenderScheduledAudio(const TrackSchedule& s, const Clip& take, double sampleRate, std::uint64_t position,
+                                  std::uint32_t frames, float* outL, float* outR) noexcept {
+    std::memset(outL, 0, frames * sizeof(float));
+    std::memset(outR, 0, frames * sizeof(float));
+    const std::uint64_t blockEnd = position + frames;
+    const bool mono = take.IsMono();
+    const std::size_t total = take.Frames();
+    const double fade = std::max(1.0, 0.002 * sampleRate); // 2 ms at each edge: no clicks at cuts
+    bool any = false;
+    for (const ScheduledAudio& r : s.audio) {
+        if (r.start >= blockEnd || r.end <= position) continue;
+        const std::uint64_t from = std::max(r.start, position);
+        const std::uint64_t to = std::min(r.end, blockEnd);
+        for (std::uint64_t at = from; at < to; ++at) {
+            const std::uint64_t src = r.sourceOffset + (at - r.start);
+            if (src >= total) break;
+            const double edge = std::min(static_cast<double>(at - r.start), static_cast<double>(r.end - 1 - at));
+            const float g = edge < fade ? static_cast<float>(edge / fade) : 1.0f;
+            outL[at - position] += take.left[src] * g;
+            outR[at - position] += (mono ? take.left[src] : take.right[src]) * g;
+        }
+        any = true;
+    }
+    return any;
+}
+
 void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, std::uint32_t offset, float* left,
                          float* right, std::uint32_t frames, std::uint64_t position, bool playing,
                          bool recording) noexcept {
@@ -134,7 +214,11 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         bool audible = false;
         bool mono = true;
 
-        if (track.source == SourceKind::TestTone) {
+        // Sequenced tracks: the built-in voice plays its notes; the take plays in its regions.
+        if (track.schedule && playing && track.source == SourceKind::TestTone) {
+            audible = RenderScheduledNotes(*track.schedule, graph.sampleRate, position, frames, scratchL);
+            if (audible) std::memcpy(scratchR, scratchL, frames * sizeof(float));
+        } else if (track.source == SourceKind::TestTone) {
             if (playing) {
                 const double step = kTwoPi * static_cast<double>(track.toneHz) / graph.sampleRate;
                 double phase = track.phase;
@@ -184,6 +268,9 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
                 if (inR != nullptr) std::memcpy(scratchR, inR, frames * sizeof(float));
                 else std::memset(scratchR, 0, frames * sizeof(float));
                 audible = true;
+            } else if (playing && !track.armed && track.take && track.schedule) {
+                mono = track.take->IsMono();
+                audible = RenderScheduledAudio(*track.schedule, *track.take, graph.sampleRate, position, frames, scratchL, scratchR);
             } else if (playing && !track.armed && track.take) {
                 // Playback of the recorded take, in time with the transport.
                 const Clip& clip = *track.take;
@@ -239,6 +326,10 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
     }
 }
 
+void Engine::Seek(std::uint64_t frame) noexcept {
+    seek_.store(frame == kNoSeek ? frame - 1 : frame, std::memory_order_release);
+}
+
 void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float* left, float* right,
                      std::uint32_t frames) noexcept {
     SwapInNewGraph();
@@ -258,24 +349,45 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
         StoreMax(inputPeaks_[c], peak);
     }
 
-    const bool playing = playing_.load(std::memory_order_acquire);
+    bool playing = playing_.load(std::memory_order_acquire);
     const bool recording = playing && recording_.load(std::memory_order_acquire);
+    const bool sequenced = current_ != nullptr && current_->sequenced;
     if (playing && rewind_.exchange(false, std::memory_order_acq_rel)) {
-        position_.store(0, std::memory_order_relaxed);
+        position_.store(sequenced ? current_->startFrame : 0, std::memory_order_relaxed);
+    }
+    if (const std::uint64_t seek = seek_.exchange(kNoSeek, std::memory_order_acq_rel); seek != kNoSeek) {
+        position_.store(seek, std::memory_order_relaxed);
     }
     std::uint64_t position = position_.load(std::memory_order_relaxed);
 
     if (current_ != nullptr) {
-        // Device blocks longer than the graph's scratch size are split.
+        // Device blocks longer than the graph's scratch size are split, and so
+        // are blocks that cross the loop end or the song end.
+        const RenderGraph& g = *current_;
+        const bool loop = sequenced && g.loop && g.loopEnd > g.loopStart;
         std::uint32_t done = 0;
         while (done < frames) {
-            const std::uint32_t chunk = std::min(frames - done, current_->maxBlockFrames);
-            RenderChunk(inputs, inputCount, done, left + done, right + done, chunk, position + done, playing,
-                        recording);
+            std::uint32_t chunk = std::min(frames - done, g.maxBlockFrames);
+            if (playing && loop && position < g.loopEnd) {
+                chunk = static_cast<std::uint32_t>(std::min<std::uint64_t>(chunk, g.loopEnd - position));
+            } else if (playing && sequenced && !loop && position < g.endFrame) {
+                chunk = static_cast<std::uint32_t>(std::min<std::uint64_t>(chunk, g.endFrame - position));
+            }
+            RenderChunk(inputs, inputCount, done, left + done, right + done, chunk, position, playing, recording);
             done += chunk;
+            if (!playing) continue;
+            position += chunk;
+            if (loop && position >= g.loopEnd) {
+                position = g.loopStart;
+            } else if (sequenced && !loop && position >= g.endFrame && !recording) {
+                // The song is over: stop and go back to the start marker.
+                playing = false;
+                playing_.store(false, std::memory_order_release);
+                position = g.startFrame;
+            }
         }
-    }
-    if (playing) {
+        position_.store(position, std::memory_order_relaxed);
+    } else if (playing) {
         position_.store(position + frames, std::memory_order_relaxed);
     }
 

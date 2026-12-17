@@ -13,6 +13,7 @@
 #include "MainLayout.h"
 #include "Picker.h"
 #include "Skin.h"
+#include "SongSchedule.h"
 #include "SkinImages.h"
 #include "SkinEditorModel.h"
 
@@ -299,6 +300,13 @@ private:
     model::UndoStack undo_;
     model::Controller controller_{undo_, *this};
     std::uint64_t syncedVersion_ = ~0ull;
+    bool scheduledSongMode_ = false;          // what the engine's schedule was built for
+    std::uint32_t scheduledPattern_ = 0;
+    double songPositionBeat_ = 0.0;           // song mode: where Play starts (ruler click, start marker)
+    double recordStartBeat_ = 0.0;
+    std::uint64_t BeatFrame(double beat) const;
+    // Places an audio clip for a new take where recording started.
+    void PlaceTakeClip(std::uint32_t trackId, const std::string& take);
     Picker picker_;
 
     // Project folder: every session has one (untitled ones are named by time).

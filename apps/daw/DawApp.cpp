@@ -79,13 +79,20 @@ DawApp::~DawApp() {
 
 // --- AppServices -------------------------------------------------------------
 
+std::uint64_t DawApp::BeatFrame(double beat) const {
+    return BeatToFrame(undo_.Document(), beat, device_ ? device_->SampleRate() : 48000.0);
+}
+
 void DawApp::TogglePlay() {
     if (engine_.IsRecording()) {
         StopRecording();
     } else if (engine_.IsPlaying()) {
+        // Stop goes back to where playback began (FL's song position).
         engine_.Stop();
+        engine_.Seek(songMode_ ? BeatFrame(songPositionBeat_) : 0);
     } else {
-        engine_.Play();
+        SyncWithDocument(); // the schedule matches the mode and pattern before playing
+        engine_.Play(songMode_ ? BeatFrame(songPositionBeat_) : 0);
         lastMeterTime_ = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
     }
 }
@@ -229,7 +236,25 @@ void DawApp::LoadFrom(const std::filesystem::path& folder) {
     // A new history can have the same version number as the old one, so
     // force a full sync (graph, plugins, redraw).
     syncedVersion_ = ~0ull;
+    songPositionBeat_ = undo_.Document().markers.startBeat;
     pluginNote_ = "Opened " + folder.filename().string();
+    // Before the Playlist played clips, a take played from the start by
+    // itself. Keep such projects sounding the same: give each take that has
+    // no audio clip one at the start, as an undoable step.
+    recordStartBeat_ = 0.0;
+    std::size_t placed = 0;
+    for (const model::Track& t : model::Project(undo_.Document()).tracks) {
+        if (!t.take) continue;
+        const auto& clips = undo_.Document().clips;
+        const bool hasClip = std::any_of(clips.begin(), clips.end(), [&](const model::Clip& c) {
+            return c.kind == model::ClipKind::Audio && c.trackId == t.id;
+        });
+        if (!hasClip) {
+            PlaceTakeClip(t.id, *t.take);
+            ++placed;
+        }
+    }
+    if (placed > 0) pluginNote_ += " - placed " + std::to_string(placed) + " take(s) on the Playlist";
 }
 
 void DawApp::OpenProject() {
@@ -306,7 +331,8 @@ void DawApp::ToggleRecord() {
     }
     PushGraph(); // hands the record streams to the audio thread
     engine_.CollectGarbage();
-    engine_.Record();
+    recordStartBeat_ = songMode_ ? songPositionBeat_ : 0.0;
+    engine_.Record(BeatFrame(recordStartBeat_)); // the take lines up with the song where recording began
     lastMeterTime_ = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
     char note[96];
     std::snprintf(note, sizeof(note), "Recording (latency compensation %u frames, %.1f ms)", latency,
@@ -324,11 +350,37 @@ void DawApp::StopRecording() {
         const std::string relative = std::string(model::kTakesFolderName) + "/" + take.file.filename().string();
         takeClips_.erase(relative); // reload from disk
         undo_.Do(model::MakeSetTake(undo_.Document(), take.trackId, relative));
+        PlaceTakeClip(take.trackId, relative);
     }
+    engine_.Seek(BeatFrame(recordStartBeat_));
     pluginNote_ = dropped > 0 ? "Recording lost " + std::to_string(dropped) + " samples (disk too slow)"
                               : (finished.empty() ? "" : "Recorded " + std::to_string(finished.size()) + " take(s)");
     PushGraph();
     DamageAll();
+}
+
+void DawApp::PlaceTakeClip(std::uint32_t trackId, const std::string& take) {
+    const auto clip = TakeClip(take);
+    const model::Project& doc = undo_.Document();
+    if (!clip || clip->Frames() == 0) return;
+    const double rate = device_ ? device_->SampleRate() : 48000.0;
+    const double beats = FrameToBeat(doc, clip->Frames(), rate);
+    // The first lane that is free where the take goes.
+    std::uint32_t lane = 0;
+    for (;; ++lane) {
+        bool busy = false;
+        for (const model::Clip& c : doc.clips) {
+            if (c.lane == lane && c.startBeat < recordStartBeat_ + beats && recordStartBeat_ < c.startBeat + c.lengthBeats) busy = true;
+        }
+        if (!busy || lane + 1 >= model::kMaxPlaylistLanes) break;
+    }
+    model::Clip c;
+    c.kind = model::ClipKind::Audio;
+    c.trackId = trackId;
+    c.lane = lane;
+    c.startBeat = recordStartBeat_;
+    c.lengthBeats = beats;
+    undo_.Do(model::MakeAddClip(doc, c));
 }
 
 std::shared_ptr<const audio::Clip> DawApp::TakeClip(const std::string& file) {
@@ -574,12 +626,16 @@ void DawApp::StartAudio() {
 
 // Rebuilds what depends on the document whenever it changed.
 void DawApp::SyncWithDocument() {
-    if (syncedVersion_ == undo_.Version()) {
+    const bool documentChanged = syncedVersion_ != undo_.Version();
+    const bool scheduleStale = scheduledSongMode_ != songMode_ || (!songMode_ && scheduledPattern_ != controller_.SelectedPattern());
+    if (!documentChanged && !scheduleStale) {
         return;
     }
-    syncedVersion_ = undo_.Version();
-    controller_.FixSelection();
-    SyncPlugins();
+    if (documentChanged) {
+        syncedVersion_ = undo_.Version();
+        controller_.FixSelection();
+        SyncPlugins();
+    }
     PushGraph();
     DamageAll();
 }
@@ -612,6 +668,20 @@ void DawApp::PushGraph() {
         node.meterSlot = static_cast<std::uint32_t>(graph->tracks.size()); // = row index
         graph->tracks.push_back(node);
     }
+    // What plays: the Playlist (song mode) or the selected pattern, looped.
+    scheduledSongMode_ = songMode_;
+    scheduledPattern_ = controller_.SelectedPattern();
+    const SongSchedule schedule = BuildSchedule(undo_.Document(), graph->sampleRate, songMode_ ? PlayMode::Song : PlayMode::Pattern,
+                                                scheduledPattern_);
+    for (audio::TrackNode& node : graph->tracks) {
+        if (auto it = schedule.tracks.find(node.id); it != schedule.tracks.end()) node.schedule = it->second;
+    }
+    graph->sequenced = true;
+    graph->startFrame = schedule.startFrame;
+    graph->endFrame = schedule.endFrame;
+    graph->loop = schedule.loop;
+    graph->loopStart = schedule.loopStart;
+    graph->loopEnd = schedule.loopEnd;
     graph->Prepare();
     engine_.SetGraph(std::move(graph));
 }

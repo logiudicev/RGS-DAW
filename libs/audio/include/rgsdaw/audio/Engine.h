@@ -43,10 +43,15 @@ public:
     // Play from the start. Record also writes armed tracks' input.
     void Play() noexcept;
     void Record() noexcept;
+    // Play or record from `frame` (sequenced songs: the song position).
+    void Play(std::uint64_t frame) noexcept;
+    void Record(std::uint64_t frame) noexcept;
     void Stop() noexcept;
     bool IsPlaying() const noexcept { return playing_.load(std::memory_order_acquire); }
     bool IsRecording() const noexcept { return recording_.load(std::memory_order_acquire); }
     std::uint64_t PositionFrames() const noexcept { return position_.load(std::memory_order_relaxed); }
+    // Moves the playhead (playing or stopped); applied at the next block.
+    void Seek(std::uint64_t frame) noexcept;
     // Output peaks since the previous call (resets them).
     MeterReading ReadMeter() noexcept;
     // Post-fader peaks of the track using meter slot `slot` since the previous
@@ -71,6 +76,10 @@ private:
     void RenderChunk(const float* const* inputs, std::uint32_t inputCount, std::uint32_t offset, float* left,
                      float* right, std::uint32_t frames, std::uint64_t position, bool playing,
                      bool recording) noexcept RGSDAW_NONBLOCKING;
+    static bool RenderScheduledNotes(const TrackSchedule& s, double sampleRate, std::uint64_t position,
+                                     std::uint32_t frames, float* out) noexcept RGSDAW_NONBLOCKING;
+    static bool RenderScheduledAudio(const TrackSchedule& s, const Clip& take, double sampleRate, std::uint64_t position,
+                                     std::uint32_t frames, float* outL, float* outR) noexcept RGSDAW_NONBLOCKING;
     static void StoreMax(std::atomic<float>& target, float value) noexcept RGSDAW_NONBLOCKING;
 
     static constexpr std::size_t kQueueSize = 64;
@@ -83,6 +92,8 @@ private:
     std::atomic<bool> playing_{false};
     std::atomic<bool> recording_{false};
     std::atomic<bool> rewind_{false};
+    static constexpr std::uint64_t kNoSeek = ~std::uint64_t{0};
+    std::atomic<std::uint64_t> seek_{kNoSeek};
     std::atomic<std::uint64_t> position_{0};
     std::atomic<float> peakLeft_{0.0f};
     std::atomic<float> peakRight_{0.0f};

@@ -34,6 +34,28 @@ struct Clip {
     std::size_t Frames() const noexcept { return left.size(); }
 };
 
+// What a sequenced track plays, worked out on the UI thread from the song:
+// notes for its built-in voice and regions of its take. Times are frames on
+// the transport. Sorted by start.
+struct ScheduledNote {
+    std::uint64_t start = 0;
+    std::uint64_t end = 0;  // the release follows
+    float hz = 440.0f;
+    float level = 0.2f;     // linear
+};
+struct ScheduledAudio {
+    std::uint64_t start = 0;
+    std::uint64_t end = 0;
+    std::uint64_t sourceOffset = 0; // frame of the take heard at `start`
+};
+struct TrackSchedule {
+    std::vector<ScheduledNote> notes;
+    std::vector<ScheduledAudio> audio;
+    std::uint64_t longestNote = 0; // frames, release included: bounds the search for sounding notes
+};
+// The built-in voice's release after a note ends.
+inline constexpr double kVoiceReleaseSeconds = 0.04;
+
 // Where recorded samples go: the audio thread writes them into lock-free
 // rings, a disk thread drains them into a file. Created and destroyed on the
 // UI thread; shared with the graph while recording.
@@ -82,6 +104,9 @@ struct TrackNode {
     bool muted = false;
     std::shared_ptr<InsertProcessor> insert; // optional; released on the UI thread with the graph
     std::uint32_t meterSlot = 0xFFFFFFFFu;   // Engine::ReadTrackMeter slot (< kMaxTrackMeters), or none
+    // Sequenced: the tone plays only these notes and the take only in these
+    // regions. Null: the tone plays all the time and the take from frame 0.
+    std::shared_ptr<const TrackSchedule> schedule;
 
     // Audio-thread state, carried over from the previous graph by id.
     double phase = 0.0;
@@ -93,6 +118,15 @@ struct RenderGraph {
     double sampleRate = 48000.0;
     float masterGain = 1.0f;             // linear, applied after the track mix (ramped)
     std::uint32_t maxBlockFrames = 1024; // scratch size; longer device blocks are split
+    // Transport for a sequenced song (frames). Play starts at startFrame; with
+    // loop on, playback wraps from loopEnd to loopStart; otherwise it stops at
+    // endFrame and goes back to startFrame.
+    bool sequenced = false;
+    std::uint64_t startFrame = 0;
+    std::uint64_t endFrame = ~std::uint64_t{0};
+    bool loop = false;
+    std::uint64_t loopStart = 0;
+    std::uint64_t loopEnd = 0;
     std::vector<TrackNode> tracks;
     std::vector<float> scratchLeft;      // sized maxBlockFrames by Prepare()
     std::vector<float> scratchRight;

@@ -89,6 +89,8 @@ void DawApp::ToggleView(model::View view) {
 void DawApp::ToggleSongMode() {
     songMode_ = !songMode_;
     pluginNote_ = songMode_ ? "Song mode: the Playlist plays" : "Pattern mode: the selected pattern loops";
+    if (engine_.IsPlaying()) engine_.Seek(songMode_ ? BeatFrame(songPositionBeat_) : 0);
+    SyncWithDocument(); // new schedule for the mode
     DamageAll();
 }
 

@@ -12,6 +12,7 @@ add_executable(rgsdaw_unit_tests
     unit/ui/TestPainter.cpp
     unit/ui/TestControls.cpp
     unit/audio/TestEngine.cpp
+    unit/audio/TestEngineSequencing.cpp
     unit/audio/TestRecording.cpp
     unit/model/TestUndoStack.cpp
     unit/model/TestCommands.cpp
@@ -26,7 +27,8 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestMainLayout.cpp
     unit/daw/TestSkin.cpp
     unit/daw/TestSkinImages.cpp
-    unit/daw/TestSkinEditorModel.cpp)
+    unit/daw/TestSkinEditorModel.cpp
+    unit/daw/TestSongSchedule.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core
@@ -36,6 +38,7 @@ target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::model
     rgsdaw::daw_layout
     rgsdaw::daw_skin
+    rgsdaw::daw_song
     rgsdaw::doctest)
 
 rgsdaw_set_warnings(rgsdaw_unit_tests)
