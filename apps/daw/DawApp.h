@@ -15,8 +15,11 @@
 #include "rgsdaw/audio/AudioDevice.h"
 #include "rgsdaw/audio/Engine.h"
 #include "rgsdaw/audio/Recorder.h"
+#include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/Controller.h"
 #include "rgsdaw/model/UndoStack.h"
+#include "rgsdaw/model/UserSettings.h"
+#include "rgsdaw/ui/Controls.h"
 #include "rgsdaw/ui/Geometry.h"
 #include "rgsdaw/ui/Painter.h"
 #include "rgsdaw/ui/Renderer.h"
@@ -25,6 +28,8 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <unordered_map>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -78,6 +83,25 @@ private:
     void OpenPluginEditor(std::uint32_t trackId) override;
     void ReloadPlugin(std::uint32_t trackId) override;
     bool PluginNeedsReload(std::uint32_t trackId) const override;
+    void ZoomIn() override;
+    void ZoomOut() override;
+    void ZoomReset() override;
+    void SetZoom(float zoom);
+
+    // Mouse: regions and handlers are rebuilt every frame while drawing.
+    using Handler = std::function<void(const ui::PointerEvent&)>;
+    void Interact(ui::WidgetId id, const ui::Rect& r, Handler handler);
+    // Clips drawing and hit regions (scrolling lists).
+    void SetClip(const ui::Rect& r);
+    void ClearClip();
+    void HandleMouse(const SDL_Event& event);
+    void Dispatch(const std::vector<ui::PointerEvent>& events);
+    ui::Point ToPixels(float x, float y) const;
+    ui::ControlStyle Style() const;
+    void RunControl(std::string_view control, std::optional<std::uint32_t> trackId = std::nullopt);
+    void DrawTooltip(ui::Painter& p, const ui::Rect& anchor, const std::string& text);
+    void FlushTooltip(ui::Painter& p);
+    std::optional<std::pair<ui::Rect, std::string>> tooltip_;
 
     // Plugins: scanning in the background, one sandboxed host per track slot.
     void StartPluginScan();
@@ -115,7 +139,6 @@ private:
     };
     // Small UI pieces shared by the track rows, status bar and picker.
     float DrawKeycap(ui::Painter& p, float x, float centreY, const std::string& key);
-    void DrawSegmentMeter(ui::Painter& p, const ui::Rect& r, float level, bool vertical = false);
     void DrawTrackRow(ui::Painter& p, const model::Track& track, const ui::Rect& row);
     Layout ComputeLayout() const;
 
@@ -130,6 +153,20 @@ private:
     std::unique_ptr<ui::Font> time_;      // transport clock
     ui::DisplayList list_;
     ui::ShapeSprites sprites_{text_.Atlas()};
+    ui::HitMap hits_;
+    std::optional<ui::Rect> hitClip_;
+    ui::Pointer pointer_;
+    std::unordered_map<ui::WidgetId, Handler> handlers_;
+    float dragStartValue_ = 0.0f;   // value of the control a drag started on
+    float trackScroll_ = 0.0f;      // track list scroll offset, pixels
+    int lastSelectedIndex_ = -1;    // to scroll a newly selected row into view
+    model::UserSettings settings_;
+    std::filesystem::path settingsFile_;
+    std::string settingsNote_;      // settings problems for the status bar
+    float displayScale_ = 1.0f;
+    std::array<float, audio::kMaxTrackMeters * 2> trackLevels_{}; // displayed L/R per meter slot
+    std::array<ui::PeakHold, audio::kMaxTrackMeters> trackPeaks_{};
+    ui::PeakHold masterPeakL_, masterPeakR_;
     std::uint64_t shownClockTenths_ = ~0ull; // transport clock as last drawn, in 0.1 s
     ui::DamageTracker damage_;
 

@@ -63,6 +63,8 @@ PanGains MonoPanGains(float pan) noexcept;
 // moving right turns the left channel down (and the other way round).
 PanGains StereoBalanceGains(float pan) noexcept;
 
+inline constexpr std::uint32_t kMaxTrackMeters = 256;
+
 struct TrackNode {
     std::uint32_t id = 0;          // stable across graphs: carries state over on swap
     SourceKind source = SourceKind::TestTone;
@@ -79,6 +81,7 @@ struct TrackNode {
     float pan = 0.0f;              // -1 .. +1
     bool muted = false;
     std::shared_ptr<InsertProcessor> insert; // optional; released on the UI thread with the graph
+    std::uint32_t meterSlot = 0xFFFFFFFFu;   // Engine::ReadTrackMeter slot (< kMaxTrackMeters), or none
 
     // Audio-thread state, carried over from the previous graph by id.
     double phase = 0.0;

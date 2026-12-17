@@ -76,6 +76,12 @@ MeterReading Engine::ReadMeter() noexcept {
             peakRight_.exchange(0.0f, std::memory_order_acq_rel)};
 }
 
+MeterReading Engine::ReadTrackMeter(std::uint32_t slot) noexcept {
+    if (slot >= kMaxTrackMeters) return {};
+    return {trackPeaks_[slot * 2].exchange(0.0f, std::memory_order_relaxed),
+            trackPeaks_[slot * 2 + 1].exchange(0.0f, std::memory_order_relaxed)};
+}
+
 float Engine::ReadInputPeak(std::uint32_t channel) noexcept {
     return channel < kMaxInputChannels ? inputPeaks_[channel].exchange(0.0f, std::memory_order_acq_rel) : 0.0f;
 }
@@ -212,11 +218,21 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         const float stepR = (targetLR.right - startLR.right) / static_cast<float>(frames);
         float gl = startLR.left;
         float gr = startLR.right;
+        float trackPeakL = 0.0f;
+        float trackPeakR = 0.0f;
         for (std::uint32_t i = 0; i < frames; ++i) {
             gl += stepL;
             gr += stepR;
-            left[i] += scratchL[i] * gl;
-            right[i] += scratchR[i] * gr;
+            const float outL = scratchL[i] * gl;
+            const float outR = scratchR[i] * gr;
+            left[i] += outL;
+            right[i] += outR;
+            trackPeakL = std::max(trackPeakL, std::fabs(outL));
+            trackPeakR = std::max(trackPeakR, std::fabs(outR));
+        }
+        if (track.meterSlot < kMaxTrackMeters) {
+            StoreMax(trackPeaks_[track.meterSlot * 2], trackPeakL);
+            StoreMax(trackPeaks_[track.meterSlot * 2 + 1], trackPeakR);
         }
         track.appliedGain = target;
         track.appliedPan = targetLR;

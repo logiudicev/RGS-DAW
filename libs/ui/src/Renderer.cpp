@@ -344,10 +344,12 @@ bool Renderer::Render(const DisplayList& list, GlyphAtlas& atlas, const Rect& da
         SDL_BindGPUGraphicsPipeline(pass, d.pipeline);
         const SDL_GPUViewport viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
         SDL_SetGPUViewport(pass, &viewport);
-        const SDL_Rect scissor{static_cast<int>(std::floor(clip.x)), static_cast<int>(std::floor(clip.y)),
-                               static_cast<int>(std::ceil(clip.Right()) - std::floor(clip.x)),
-                               static_cast<int>(std::ceil(clip.Bottom()) - std::floor(clip.y))};
-        SDL_SetGPUScissor(pass, &scissor);
+        auto setScissor = [pass](const Rect& r) {
+            const SDL_Rect scissor{static_cast<int>(std::floor(r.x)), static_cast<int>(std::floor(r.y)),
+                                   std::max(0, static_cast<int>(std::ceil(r.Right()) - std::floor(r.x))),
+                                   std::max(0, static_cast<int>(std::ceil(r.Bottom()) - std::floor(r.y)))};
+            SDL_SetGPUScissor(pass, &scissor);
+        };
         const SDL_GPUBufferBinding vb{d.vertexBuffer, 0};
         SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
         const SDL_GPUBufferBinding ib{d.indexBuffer, 0};
@@ -356,7 +358,22 @@ bool Renderer::Render(const DisplayList& list, GlyphAtlas& atlas, const Rect& da
         SDL_BindGPUFragmentSamplers(pass, 0, &tex, 1);
         const ScreenUniforms uniforms{static_cast<float>(width), static_cast<float>(height), {0, 0}};
         SDL_PushGPUVertexUniformData(cmd, 0, &uniforms, sizeof(uniforms));
-        SDL_DrawGPUIndexedPrimitives(pass, static_cast<Uint32>(list.Indices().size()), 1, 0, 0, 0);
+        // One draw per clip range, each scissored to (damage AND its clip rect).
+        const auto total = static_cast<std::uint32_t>(list.Indices().size());
+        std::uint32_t start = 0;
+        Rect current = clip;
+        auto drawUpTo = [&](std::uint32_t end) {
+            if (end > start && !current.Empty()) {
+                setScissor(current);
+                SDL_DrawGPUIndexedPrimitives(pass, end - start, 1, start, 0, 0);
+            }
+            start = end;
+        };
+        for (const DisplayList::ClipRange& range : list.Clips()) {
+            drawUpTo(std::min(range.firstIndex, total));
+            current = range.clipped ? Intersect(clip, range.rect) : clip;
+        }
+        drawUpTo(total);
         SDL_EndGPURenderPass(pass);
     }
 

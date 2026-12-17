@@ -65,6 +65,9 @@ public:
         if (visible_.empty()) return;
         selected_ = std::clamp(selected_ + step, 0, static_cast<int>(visible_.size()) - 1);
     }
+    void SelectVisible(int index) {
+        if (index >= 0 && index < static_cast<int>(visible_.size())) selected_ = index;
+    }
     // Closes the picker, then runs the chosen item's action.
     void Choose() {
         if (textMode_) {

@@ -100,6 +100,30 @@ TEST_CASE("fader gain scales the output") {
     CHECK(static_cast<double>(Peak(Render(engine, 20, 512))) == doctest::Approx(0.25 * kCentre).epsilon(0.02));
 }
 
+TEST_CASE("track meters report each track's post-fader peak in its slot") {
+    Engine engine;
+    auto graph = OneTrack(440, 0.5f, 0.5f, false);
+    graph->tracks[0].meterSlot = 3;
+    TrackNode second = graph->tracks[0];
+    second.id = 2;
+    second.meterSlot = 7;
+    second.muted = true;
+    graph->tracks.push_back(second);
+    graph->Prepare();
+    engine.SetGraph(std::move(graph));
+    engine.Play();
+    Render(engine, 20, 512);
+    const MeterReading m = engine.ReadTrackMeter(3);
+    CHECK(static_cast<double>(m.peakLeft) == doctest::Approx(0.25 * kCentre).epsilon(0.02));
+    CHECK(static_cast<double>(m.peakRight) == doctest::Approx(0.25 * kCentre).epsilon(0.02));
+    CHECK(engine.ReadTrackMeter(3).peakLeft == 0.0f);   // reading resets it
+    CHECK(engine.ReadTrackMeter(7).peakLeft == 0.0f);   // muted: silent after its ramp
+    CHECK(engine.ReadTrackMeter(0).peakLeft == 0.0f);   // unused slot
+    CHECK(engine.ReadTrackMeter(kMaxTrackMeters).peakLeft == 0.0f); // out of range is safe
+    Render(engine, 2, 512);
+    CHECK(engine.ReadTrackMeter(3).peakLeft > 0.0f);
+}
+
 TEST_CASE("mute ramps to silence without a click") {
     Engine engine;
     engine.SetGraph(OneTrack(220, 0.5f, 1.0f, false));

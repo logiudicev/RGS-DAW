@@ -10,12 +10,14 @@ add_executable(rgsdaw_unit_tests
     unit/songfile/TestManifestWriter.cpp
     unit/ui/TestGeometryAndText.cpp
     unit/ui/TestPainter.cpp
+    unit/ui/TestControls.cpp
     unit/audio/TestEngine.cpp
     unit/audio/TestRecording.cpp
     unit/model/TestUndoStack.cpp
     unit/model/TestCommands.cpp
     unit/model/TestRecordingModel.cpp
-    unit/model/TestProjectFile.cpp)
+    unit/model/TestProjectFile.cpp
+    unit/model/TestUserSettings.cpp)
 
 target_link_libraries(rgsdaw_unit_tests PRIVATE
     rgsdaw::core

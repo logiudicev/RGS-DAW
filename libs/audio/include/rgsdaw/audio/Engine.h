@@ -49,6 +49,9 @@ public:
     std::uint64_t PositionFrames() const noexcept { return position_.load(std::memory_order_relaxed); }
     // Output peaks since the previous call (resets them).
     MeterReading ReadMeter() noexcept;
+    // Post-fader peaks of the track using meter slot `slot` since the previous
+    // read of that slot (resets it). Silent for unused slots.
+    MeterReading ReadTrackMeter(std::uint32_t slot) noexcept;
     // Peak of one device input since the previous read of that input (resets it).
     float ReadInputPeak(std::uint32_t channel) noexcept;
     std::uint32_t InputChannelsSeen() const noexcept { return inputsSeen_.load(std::memory_order_relaxed); }
@@ -83,6 +86,7 @@ private:
     std::atomic<float> peakLeft_{0.0f};
     std::atomic<float> peakRight_{0.0f};
     std::array<std::atomic<float>, kMaxInputChannels> inputPeaks_{};
+    std::array<std::atomic<float>, kMaxTrackMeters * 2> trackPeaks_{}; // L, R per slot
     std::atomic<std::uint32_t> inputsSeen_{0};
     std::atomic<std::uint64_t> blocks_{0};
 };

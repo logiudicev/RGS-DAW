@@ -58,6 +58,7 @@ public:
     void DrawIcon(Icon icon, const Rect& square, Color c);
 
     static Rect Snap(const Rect& r);
+    DisplayList& List() noexcept { return list_; }
 
 private:
     DisplayList& list_;

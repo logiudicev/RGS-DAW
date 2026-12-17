@@ -17,16 +17,32 @@ namespace rgsdaw::app::theme {
 inline constexpr ui::Color kBackground{15, 16, 19, 255};
 inline constexpr ui::Color kSurface{21, 22, 26, 255};      // header, status bar
 inline constexpr ui::Color kCard{29, 31, 36, 255};         // track rows, popups
-inline constexpr ui::Color kCardSelected{35, 37, 44, 255};
+inline constexpr ui::Color kCardHover{32, 34, 40, 255};
+inline constexpr ui::Color kCardSelected{38, 41, 49, 255};
 inline constexpr ui::Color kWell{12, 13, 16, 255};         // meters, fields, off buttons
 inline constexpr ui::Color kBorder{44, 47, 55, 255};
 inline constexpr ui::Color kBorderSoft{36, 38, 45, 255};
 inline constexpr ui::Color kHighlight{255, 255, 255, 10};  // 1 px top sheen on cards
 
+// Controls.
+inline constexpr ui::Color kWellHover{24, 26, 31, 255};
+inline constexpr ui::Color kWellPressed{8, 9, 11, 255};
+inline constexpr ui::Color kFace{62, 66, 76, 255};         // knob bodies, fader caps
+inline constexpr ui::Color kFaceHover{76, 81, 93, 255};
+inline constexpr ui::Color kFacePressed{52, 55, 64, 255};
+inline constexpr ui::Color kTick{236, 238, 242, 255};      // knob pointers, cap grips
+inline constexpr ui::Color kTextOffControl{84, 88, 98, 255}; // label of a disabled button
+inline constexpr ui::Color kMeterBack{10, 11, 13, 255};
+inline constexpr ui::Color kMeterPeakLine{236, 238, 242, 255};
+inline constexpr ui::Color kScrollThumb{58, 62, 72, 255};
+inline constexpr ui::Color kScrollThumbHover{78, 83, 96, 255};
+inline constexpr ui::Color kScrollThumbPressed{98, 104, 120, 255};
+inline constexpr ui::Color kTooltip{48, 51, 60, 255};
+
 // Text.
-inline constexpr ui::Color kText{236, 237, 241, 255};
-inline constexpr ui::Color kTextDim{152, 157, 168, 255};
-inline constexpr ui::Color kTextFaint{98, 103, 114, 255};
+inline constexpr ui::Color kText{238, 239, 243, 255};
+inline constexpr ui::Color kTextDim{178, 183, 194, 255};   // secondary: readable on every surface
+inline constexpr ui::Color kTextFaint{138, 144, 156, 255}; // captions and hints
 inline constexpr ui::Color kTextOnColor{14, 15, 18, 255};
 
 // Accent and states.

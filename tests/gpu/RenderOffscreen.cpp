@@ -169,6 +169,22 @@ int main() {
         Expect(at(74, 54).r == 100 || Near(at(74, 54), 100, 100, 100), "shadow: does not reach far away");
     }
 
+    // Frame 5: clip ranges. A white rect clipped to its left half; then an
+    // unclipped red square after ClearClip.
+    {
+        DisplayList clipped;
+        clipped.AddRect({0, 0, kW, kH}, {0, 0, 0, 255}, white);
+        clipped.SetClip({0, 0, 32, kH});
+        clipped.AddRect({8, 8, 48, 16}, {255, 255, 255, 255}, white);
+        clipped.ClearClip();
+        clipped.AddRect({40, 30, 8, 8}, {255, 0, 0, 255}, white);
+        Expect(renderer->Render(clipped, text.Atlas(), {0, 0, kW, kH}, kW, kH), "clipped frame renders");
+        auto cp = renderer->ReadCanvas();
+        Expect(Near(At(cp, kW, 20, 12), 255, 255, 255), "clip: inside the clip is drawn");
+        Expect(Near(At(cp, kW, 40, 12), 0, 0, 0), "clip: outside the clip is not drawn");
+        Expect(Near(At(cp, kW, 44, 34), 255, 0, 0), "clip: drawing after ClearClip is not clipped");
+    }
+
     renderer.reset();
     SDL_Quit();
     std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILURES");

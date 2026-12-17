@@ -34,6 +34,10 @@ public:
     virtual bool CanRecord() const { return false; }
     virtual void ChooseInputDevice() {}
     virtual bool HasAudioInput() const { return false; }
+    // UI zoom (saved in user settings).
+    virtual void ZoomIn() {}
+    virtual void ZoomOut() {}
+    virtual void ZoomReset() {}
     // Project files.
     virtual void NewProject() {}
     virtual void SaveProject() {}
@@ -58,6 +62,13 @@ public:
     // Adds a track with a default name and tone; selects it.
     void AddTrack();
     void SetPluginForSelected(std::optional<PluginRef> plugin);
+
+    // On-screen controls. Buttons run the same command as their key, on the
+    // track they belong to (which becomes selected). Knob and fader drags use
+    // the same edits as the nudge keys, so a drag is one undo step.
+    bool RunOn(std::uint32_t trackId, std::string_view commandId);
+    void SetGain(std::uint32_t trackId, float gainDb);
+    void SetPan(std::uint32_t trackId, float pan);
 
 private:
     void RegisterAll();

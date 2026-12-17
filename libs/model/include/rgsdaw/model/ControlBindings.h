@@ -1,0 +1,42 @@
+#pragma once
+// Which command each on-screen control runs. The app looks controls up here
+// instead of naming commands inline, and the tests check that every control
+// runs a command that also has a key, with the same result as the key.
+
+#include <string_view>
+
+namespace rgsdaw::model {
+
+struct ControlBinding {
+    std::string_view control;   // what the app calls the control
+    std::string_view commandId; // the command it runs
+    bool needsTrack;            // runs on the control's track (selects it)
+};
+
+inline constexpr ControlBinding kControlBindings[] = {
+    {"transport.play_button", "transport.toggle", false},
+    {"transport.record_button", "transport.record", false},
+    {"channel.mute_button", "track.mute", true},
+    {"channel.arm_button", "track.arm", true},
+    {"channel.monitor_button", "track.monitor", true},
+    {"channel.volume_reset", "track.gain_reset", true},  // double-click the volume knob or fader
+    {"channel.volume_wheel_up", "track.gain_up", true},
+    {"channel.volume_wheel_down", "track.gain_down", true},
+    {"channel.pan_reset", "track.pan_centre", true},     // double-click the pan knob
+    {"channel.pan_wheel_left", "track.pan_left", true},
+    {"channel.pan_wheel_right", "track.pan_right", true},
+    {"channel.plugin_slot", "plugin.choose", true},
+    {"channel.plugin_window", "plugin.open_editor", true},
+    {"channel.plugin_reload", "plugin.reload", true},
+    {"app.palette_button", "app.palette", false},
+};
+
+// The command for a control, or an empty view if there is none.
+constexpr std::string_view CommandForControl(std::string_view control) {
+    for (const ControlBinding& b : kControlBindings) {
+        if (b.control == control) return b.commandId;
+    }
+    return {};
+}
+
+} // namespace rgsdaw::model

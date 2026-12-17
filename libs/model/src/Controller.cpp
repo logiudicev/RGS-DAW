@@ -37,6 +37,20 @@ void Controller::FixSelection() {
     selected_ = p.tracks.empty() ? std::nullopt : std::optional<std::uint32_t>(p.tracks.back().id);
 }
 
+bool Controller::RunOn(std::uint32_t trackId, std::string_view commandId) {
+    if (undo_.Document().FindTrack(trackId) == nullptr) return false;
+    selected_ = trackId;
+    return commands_.Run(commandId);
+}
+
+void Controller::SetGain(std::uint32_t trackId, float gainDb) {
+    undo_.Do(MakeSetGain(undo_.Document(), trackId, gainDb), /*allowMerge=*/true);
+}
+
+void Controller::SetPan(std::uint32_t trackId, float pan) {
+    undo_.Do(MakeSetPan(undo_.Document(), trackId, pan), /*allowMerge=*/true);
+}
+
 void Controller::AddTrack() {
     const Project& p = undo_.Document();
     Track track;
@@ -59,7 +73,7 @@ void Controller::RegisterAll() {
     auto hasTrack = [this] { return Selected() != nullptr; };
     auto nudgeGain = [this](float delta) {
         if (const Track* t = Selected()) {
-            undo_.Do(MakeSetGain(undo_.Document(), t->id, t->gainDb + delta), /*allowMerge=*/true);
+            SetGain(t->id, t->gainDb + delta);
         }
     };
     auto moveSelection = [this](int step) {
@@ -129,7 +143,7 @@ void Controller::RegisterAll() {
     }});
     auto nudgePan = [this](float delta) {
         if (const Track* t = Selected()) {
-            undo_.Do(MakeSetPan(undo_.Document(), t->id, t->pan + delta), /*allowMerge=*/true);
+            SetPan(t->id, t->pan + delta);
         }
     };
     commands_.Add({"track.pan_left", "Pan track left", {{kKeyLeft, kModShift}}, false, hasTrack,
@@ -173,6 +187,15 @@ void Controller::RegisterAll() {
     commands_.Add({"file.save_as", "Save project as", {{Letter('s'), kModCtrl | kModShift}}, false, nullptr,
                    [this] { services_.SaveProjectAs(); }});
 
+    constexpr std::uint32_t kKeypadPlus = 0x40000057u;
+    constexpr std::uint32_t kKeypadMinus = 0x40000056u;
+    commands_.Add({"view.zoom_in", "Zoom in (bigger UI)",
+                   {{Letter('='), kModCtrl}, {Letter('='), kModCtrl | kModShift}, {kKeypadPlus, kModCtrl}}, false, nullptr,
+                   [this] { services_.ZoomIn(); }});
+    commands_.Add({"view.zoom_out", "Zoom out (smaller UI)", {{Letter('-'), kModCtrl}, {kKeypadMinus, kModCtrl}}, false,
+                   nullptr, [this] { services_.ZoomOut(); }});
+    commands_.Add({"view.zoom_reset", "Reset zoom to 100%", {{Letter('0'), kModCtrl}}, false, nullptr,
+                   [this] { services_.ZoomReset(); }});
     commands_.Add({"app.palette", "Command palette", {{Letter('k'), kModCtrl}, {Letter('p'), kModCtrl | kModShift}},
                    false, nullptr, [this] { services_.OpenPalette(); }});
     commands_.Add({"app.quit", "Quit RGS-DAW", {{Letter('q'), kModCtrl}}, false, nullptr,

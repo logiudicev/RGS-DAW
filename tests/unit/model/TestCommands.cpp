@@ -1,4 +1,5 @@
 #include "rgsdaw/model/Commands.h"
+#include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/Controller.h"
 
 #include <doctest/doctest.h>
@@ -128,6 +129,68 @@ TEST_CASE("RULE: every command that changes the document leaves exactly one undo
             CHECK(f.undo.UndoDepth() == depth);
         }
     }
+}
+
+TEST_CASE("RULE: every on-screen control runs a command that has a key, with the same result as the key") {
+    for (const ControlBinding& b : kControlBindings) {
+        CAPTURE(b.control);
+        Fixture probe;
+        const Command* c = probe.controller.Commands().Find(b.commandId);
+        REQUIRE(c != nullptr);
+        REQUIRE_FALSE(c->keys.empty());
+        CHECK(CommandForControl(b.control) == b.commandId);
+
+        // The control's track is the first (an input track with a plugin, so every
+        // command is enabled); the selection starts on the other track.
+        Fixture byControl;
+        Fixture byKey;
+        const std::uint32_t target = byControl.undo.Document().tracks[0].id;
+        const std::uint32_t other = byControl.undo.Document().tracks[1].id;
+        byControl.controller.Select(other);
+        byKey.controller.Select(b.needsTrack ? target : other);
+        if (b.needsTrack) {
+            CHECK(byControl.controller.RunOn(target, b.commandId));
+        } else {
+            CHECK(byControl.controller.Commands().Run(b.commandId));
+        }
+        CHECK(byKey.controller.Commands().RunKey(c->keys.front()));
+        CHECK(byControl.undo.Document() == byKey.undo.Document());
+        CHECK(byControl.undo.UndoDepth() == byKey.undo.UndoDepth());
+        CHECK(byControl.controller.SelectedTrack() == byKey.controller.SelectedTrack());
+        CHECK(byControl.services.playing == byKey.services.playing);
+        CHECK(byControl.services.paletteOpened == byKey.services.paletteOpened);
+        CHECK(byControl.services.chooseCalls == byKey.services.chooseCalls);
+        CHECK(byControl.services.editorCalls == byKey.services.editorCalls);
+        CHECK(byControl.services.reloadCalls == byKey.services.reloadCalls);
+    }
+    CHECK(CommandForControl("no.such.control").empty());
+}
+
+TEST_CASE("knob and fader drags use the nudge keys' edit and are one undo step") {
+    Fixture byDrag;
+    Fixture byKey;
+    const std::uint32_t id = byDrag.undo.Document().tracks[1].id;
+    const float start = byDrag.undo.Document().FindTrack(id)->gainDb;
+    byKey.controller.Select(id);
+    byKey.controller.Commands().RunKey({kUp, kModShift});
+    byDrag.controller.SetGain(id, start + 1.0f);
+    CHECK(byDrag.undo.Document() == byKey.undo.Document());
+    CHECK(byDrag.undo.UndoName() == byKey.undo.UndoName());
+
+    // A drag sends many values; they merge into one step that undoes to the start.
+    const auto depth = byDrag.undo.UndoDepth();
+    for (int i = 0; i < 30; ++i) byDrag.controller.SetGain(id, start + 1.0f - 0.25f * static_cast<float>(i));
+    CHECK(byDrag.undo.UndoDepth() == depth);
+    byDrag.undo.Undo();
+    CHECK(byDrag.undo.Document().FindTrack(id)->gainDb == start);
+
+    Fixture pan;
+    pan.controller.SetPan(id, -0.4f);
+    pan.controller.SetPan(id, -0.5f);
+    CHECK(pan.undo.Document().FindTrack(id)->pan == doctest::Approx(-0.5f));
+    CHECK(pan.controller.RunOn(id, "track.pan_centre"));
+    CHECK(pan.undo.Document().FindTrack(id)->pan == 0.0f);
+    CHECK_FALSE(pan.controller.RunOn(9999, "track.mute")); // unknown track
 }
 
 TEST_CASE("keys drive the controller") {

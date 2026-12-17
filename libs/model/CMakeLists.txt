@@ -5,7 +5,8 @@ add_library(rgsdaw_model STATIC
     src/Model.cpp
     src/Commands.cpp
     src/Controller.cpp
-    src/ProjectFile.cpp)
+    src/ProjectFile.cpp
+    src/UserSettings.cpp)
 add_library(rgsdaw::model ALIAS rgsdaw_model)
 
 target_include_directories(rgsdaw_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

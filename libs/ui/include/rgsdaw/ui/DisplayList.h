@@ -32,7 +32,19 @@ public:
     void Clear() noexcept {
         vertices_.clear();
         indices_.clear();
+        clips_.clear();
     }
+
+    // Everything added after SetClip is drawn only inside `r` (until the next
+    // SetClip or ClearClip). Used for scrolling lists and panels.
+    struct ClipRange {
+        std::uint32_t firstIndex;
+        bool clipped;
+        Rect rect;
+    };
+    void SetClip(const Rect& r) { clips_.push_back({static_cast<std::uint32_t>(indices_.size()), true, r}); }
+    void ClearClip() { clips_.push_back({static_cast<std::uint32_t>(indices_.size()), false, {}}); }
+    const std::vector<ClipRange>& Clips() const noexcept { return clips_; }
 
     // Solid rectangle. whiteUv is the centre of the atlas's white texel.
     void AddRect(const Rect& r, Color c, Point whiteUv) {
@@ -94,6 +106,7 @@ public:
 private:
     std::vector<Vertex> vertices_;
     std::vector<std::uint32_t> indices_;
+    std::vector<ClipRange> clips_;
 };
 
 } // namespace rgsdaw::ui
