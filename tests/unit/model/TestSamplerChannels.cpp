@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <filesystem>
 
 using namespace rgsdaw::model;
 
@@ -109,7 +110,8 @@ TEST_CASE("the sampler round-trips through the song file; bad ones are reported"
     Track lib;
     lib.id = 2;
     lib.name = "Clap";
-    lib.sampler = SamplerSettings{"/home/me/Music/Samples/clap.wav", {}};
+    // An absolute path on this OS (on Windows "/home/..." has no drive, so isn't one).
+    lib.sampler = SamplerSettings{(std::filesystem::temp_directory_path() / "clap.wav").string(), {}};
     p.tracks = {t, lib};
     p.nextTrackId = 3;
     const auto r = ParseProjectJson(WriteProjectJson(p));
