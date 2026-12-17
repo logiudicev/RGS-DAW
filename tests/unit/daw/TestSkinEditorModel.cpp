@@ -155,9 +155,11 @@ TEST_CASE("export embeds image files; import writes them into the skin folder an
     CHECK(imported->name == "Wood Shop");
     CHECK(imported->images.at("browser").source == "images/wood-shop/wood.png");
     CHECK(imported->images.at("panels").source == "texture:grain"); // textures pass straight through
-    std::ifstream in(to / "images" / "wood-shop" / "wood.png", std::ios::binary);
-    const std::vector<std::uint8_t> got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    CHECK(got == png);
+    {
+        std::ifstream in(to / "images" / "wood-shop" / "wood.png", std::ios::binary); // closed before the folder is removed (Windows)
+        const std::vector<std::uint8_t> got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(got == png);
+    }
 
     // Exporting a skin whose image is missing says so.
     fs::remove(from / "pics" / "wood.png");
