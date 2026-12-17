@@ -116,11 +116,30 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
         for (int n = 127; n >= 0; --n) rows.push_back(n);
     }
     const float content = static_cast<float>(rows.size()) * rowH;
+    // When the channel, pattern or folding changes, centre the view on the
+    // channel's notes (or on C5 when it has none).
+    const auto selTrack = controller_.SelectedTrack();
+    const std::uint64_t viewKey = (std::uint64_t{patternId} << 33) ^ (std::uint64_t{selTrack.value_or(0)} << 1) ^ (pianoFold_ ? 1u : 0u);
+    if (viewKey != pianoViewKey_) {
+        pianoViewKey_ = viewKey;
+        pianoScroll_ = -1.0f;
+    }
     if (pianoScroll_ < 0.0f) {
-        // First time: put C5 (72) near the middle.
+        int centre = 72;
+        if (selTrack) {
+            if (const model::PatternChannel* pc = pat->Find(*selTrack); pc && !pc->notes.empty()) {
+                int lo = 127;
+                int hi = 0;
+                for (const model::Note& n : pc->notes) {
+                    lo = std::min(lo, n.key);
+                    hi = std::max(hi, n.key);
+                }
+                centre = (lo + hi) / 2;
+            }
+        }
         for (std::size_t i = 0; i < rows.size(); ++i) {
-            if (rows[i] <= 72) {
-                pianoScroll_ = static_cast<float>(i) * rowH - grid.h * 0.5f;
+            if (rows[i] <= centre) {
+                pianoScroll_ = static_cast<float>(i) * rowH - grid.h * 0.5f + rowH * 0.5f;
                 break;
             }
         }

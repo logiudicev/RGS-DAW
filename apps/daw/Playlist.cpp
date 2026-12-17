@@ -72,13 +72,15 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
 
     // Empty grid: click places the selected pattern.
     const ui::WidgetId gridId = ui::MakeWidgetId(kWPlaylistGrid);
-    Interact(gridId, grid, [this, wheel, xToBeat, grid, laneH, perBar](const ui::PointerEvent& e) {
+    // Handlers run later, after this frame's locals are gone: capture values only.
+    Interact(gridId, grid, [this, wheel, grid, ppb, laneH, perBar](const ui::PointerEvent& e) {
+        auto beatAt = [this, grid, ppb](float x) { return plScrollBeats_ + static_cast<double>((x - grid.x) / ppb); };
         if (e.kind == ui::PointerEventKind::Wheel) wheel(e);
         if (e.kind != ui::PointerEventKind::Click) return;
         const model::Project& d = undo_.Document();
         const model::Pattern* pat = d.FindPattern(controller_.SelectedPattern());
         if (pat == nullptr) return;
-        const double beat = std::max(0.0, std::floor(xToBeat(e.position.x)));
+        const double beat = std::max(0.0, std::floor(beatAt(e.position.x)));
         const float rel = e.position.y - grid.y + plScrollY_;
         const auto lane = static_cast<std::uint32_t>(std::max(0.0f, std::floor(rel / laneH)));
         model::Clip clip;

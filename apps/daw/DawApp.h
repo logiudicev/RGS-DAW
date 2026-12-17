@@ -206,7 +206,8 @@ private:
     // Piano Roll
     bool pianoFold_ = false;
     bool pianoSnap_ = true;
-    float pianoScroll_ = -1.0f; // pixels from the top row; -1 = centre on C5 when first shown
+    float pianoScroll_ = -1.0f; // pixels from the top row; -1 = centre on the notes when next drawn
+    std::uint64_t pianoViewKey_ = 0; // pattern / channel / fold the scroll belongs to
     // Mixer
     float mixerScroll_ = 0.0f;
     std::map<std::string, std::vector<std::pair<float, float>>> waveforms_; // take file -> min/max per bucket

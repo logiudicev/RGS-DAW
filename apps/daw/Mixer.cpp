@@ -147,8 +147,23 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         smallBold_->Draw(list_, {std::round(strip.x + (strip.w - nw) * 0.5f), y}, name, track.muted ? theme::kTextDim : theme::kText);
         y += smallBold_->LineHeight() + std::round(6 * s);
 
+        // What fits, by priority: the fader and readout always; then the
+        // buttons, the insert slot and the pan knob while there is room for a
+        // usable fader (pan and the plugin are also on the Channel Rack row).
+        const float bottomReserve = std::round(36 * s) + std::round(4 * s);
+        const float faderMin = std::round(70 * s);
+        const float buttonsH = std::round(22 * s) + std::round(10 * s);
+        const float slotH = std::round(24 * s) + std::round(8 * s);
+        const float panH = 2 * std::round(13 * s) + std::round(8 * s);
+        float room = strip.Bottom() - y - bottomReserve - faderMin;
+        const bool showButtons = room >= buttonsH;
+        if (showButtons) room -= buttonsH;
+        const bool showSlot = room >= slotH;
+        if (showSlot) room -= slotH;
+        const bool showPan = room >= panH;
+
         // Insert slot: the channel's plugin.
-        {
+        if (showSlot) {
             const ui::Rect slot{strip.x + 5 * s, y, strip.w - 10 * s, std::round(24 * s)};
             y = slot.Bottom() + std::round(8 * s);
             std::string_view control = "channel.plugin_slot";
@@ -185,8 +200,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
 
         // Pan knob, unless the strip is too short to keep a usable fader
         // (pan is also on the channel's Channel Rack row).
-        const float needBelow = std::round(22 * s) + std::round(10 * s) + std::round(36 * s) + std::round(80 * s);
-        if (strip.Bottom() - y - std::round(34 * s) >= needBelow) {
+        if (showPan) {
             const float r = std::round(13 * s);
             DrawLabelledKnob(p, ui::MakeWidgetId(kWMixerPan, id), {strip.x + strip.w * 0.5f, y + r}, r, (track.pan + 1.0f) * 0.5f, true,
                              color, "Pan " + PanText(track.pan), [this, id](const ui::PointerEvent& e) {
@@ -209,7 +223,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         }
 
         // Mute, arm (red), monitor.
-        {
+        if (showButtons) {
             const float bw = std::floor((strip.w - 10 * s - 2 * 3 * s) / 3.0f);
             const float bh = std::round(22 * s);
             float bx = strip.x + 5 * s;
@@ -240,7 +254,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         // Fader and meter fill the rest, above the readout and route.
         const float bottomH = std::round(36 * s);
         const ui::Rect area{strip.x + 6 * s, y, strip.w - 12 * s, strip.Bottom() - bottomH - y - std::round(4 * s)};
-        if (area.h > 40 * s) {
+        if (area.h > 24 * s) {
             float l = idx * 2 + 1 < trackLevels_.size() ? trackLevels_[idx * 2] : 0.0f;
             float r = idx * 2 + 1 < trackLevels_.size() ? trackLevels_[idx * 2 + 1] : 0.0f;
             if (isInput && (track.armed || track.monitoring)) {
