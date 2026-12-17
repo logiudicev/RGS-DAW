@@ -36,6 +36,35 @@ std::unique_ptr<Edit> MakeSetSource(const Project& project, std::uint32_t trackI
                                     std::uint32_t inputChannel);
 std::unique_ptr<Edit> MakeSetArmed(const Project& project, std::uint32_t trackId, bool armed);
 std::unique_ptr<Edit> MakeSetMonitoring(const Project& project, std::uint32_t trackId, bool monitoring);
+// Song settings, patterns and the playlist. These edits store the project
+// before and after the change; a run of the same mergeable edit (a drag) is
+// one undo step. Each returns null when nothing would change.
+std::unique_ptr<Edit> MakeSnapshotEdit(Project before, Project after, std::string name, std::string mergeKey = {});
+std::unique_ptr<Edit> MakeSetTempo(const Project& project, double bpm);
+std::unique_ptr<Edit> MakeSetTimeSignature(const Project& project, TimeSignature ts);
+std::unique_ptr<Edit> MakeSetProjectKey(const Project& project, MusicalKey key);
+std::unique_ptr<Edit> MakeSetPatternKey(const Project& project, std::uint32_t patternId, std::optional<MusicalKey> key);
+std::unique_ptr<Edit> MakeAddPattern(const Project& project);
+std::unique_ptr<Edit> MakeRemovePattern(const Project& project, std::uint32_t patternId);
+std::unique_ptr<Edit> MakeRenamePattern(const Project& project, std::uint32_t patternId, std::string name);
+std::unique_ptr<Edit> MakeSetPatternLength(const Project& project, std::uint32_t patternId, std::uint32_t steps);
+std::unique_ptr<Edit> MakeToggleStep(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                     std::uint32_t step);
+std::unique_ptr<Edit> MakeAddNote(const Project& project, std::uint32_t patternId, std::uint32_t trackId, Note note);
+std::unique_ptr<Edit> MakeRemoveNote(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                     std::size_t index);
+std::unique_ptr<Edit> MakeMoveNote(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                   std::size_t index, int key, double start);
+std::unique_ptr<Edit> MakeSetNoteVelocity(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                          std::size_t index, float velocity);
+// Moves the given notes (indices into one channel) onto the pattern's scale.
+std::unique_ptr<Edit> MakeFitNotesToScale(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                          const std::vector<std::size_t>& indices);
+std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip);
+std::unique_ptr<Edit> MakeMoveClip(const Project& project, std::uint32_t clipId, std::uint32_t lane, double startBeat);
+std::unique_ptr<Edit> MakeResizeClip(const Project& project, std::uint32_t clipId, double lengthBeats);
+std::unique_ptr<Edit> MakeRemoveClip(const Project& project, std::uint32_t clipId);
+std::unique_ptr<Edit> MakeSetTrackColor(const Project& project, std::uint32_t trackId, std::uint8_t color);
 std::unique_ptr<Edit> MakeSetTake(const Project& project, std::uint32_t trackId, std::optional<std::string> take);
 
 } // namespace rgsdaw::model

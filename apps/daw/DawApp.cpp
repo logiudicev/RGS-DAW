@@ -1,5 +1,7 @@
 #include "DawApp.h"
 
+#include "rgsdaw/model/Timing.h"
+
 #include "Theme.h"
 
 #include "rgsdaw/core/Version.h"
@@ -865,7 +867,7 @@ void DawApp::UpdateMeter(double now) {
     }
     // Transport clock: redraw when its tenths digit changes (only while moving).
     const double rate = device_ ? device_->SampleRate() : 48000.0;
-    const auto tenths = static_cast<std::uint64_t>(static_cast<double>(engine_.PositionFrames()) * 10.0 / rate);
+    const auto tenths = static_cast<std::uint64_t>(static_cast<double>(engine_.PositionFrames()) * 30.0 / rate);
     if (tenths != shownClockTenths_) {
         damage_.Add(ComputeLayout().transport);
     }
@@ -884,15 +886,19 @@ DawApp::Layout DawApp::ComputeLayout() const {
     // Transport cluster in the middle of the header: 3 buttons and the clock.
     const float clusterH = std::round(38 * s);
     const float buttonW = std::round(36 * s);
-    const float timeW = std::round(112 * s);
-    const float clusterW = 3 * buttonW + timeW + std::round(4 * s) * 2 + std::round(10 * s);
+    const float timeW = std::round(124 * s);
+    const float tempoW = std::round(96 * s);
+    const float clusterW = 3 * buttonW + timeW + tempoW + std::round(4 * s) * 2 + std::round(20 * s);
     l.transport = {std::round((w - clusterW) * 0.5f), std::round((l.header.h - clusterH) * 0.5f), clusterW, clusterH};
-    l.time = {l.transport.Right() - std::round(4 * s) - timeW, l.transport.y, timeW, clusterH};
+    l.time = {l.transport.Right() - std::round(4 * s) - tempoW - std::round(10 * s) - timeW, l.transport.y, timeW, clusterH};
+    l.tempo = {l.transport.Right() - std::round(4 * s) - tempoW, l.transport.y + std::round(4 * s), tempoW,
+               clusterH - std::round(8 * s)};
     // Narrow windows: the transport never covers the logo and app name.
     const float leftReserve = std::round(150 * s);
     if (l.transport.x < pad + leftReserve) {
         l.transport.x = pad + leftReserve;
-        l.time.x = l.transport.Right() - std::round(4 * s) - timeW;
+        l.time.x = l.transport.Right() - std::round(4 * s) - tempoW - std::round(10 * s) - timeW;
+        l.tempo.x = l.transport.Right() - std::round(4 * s) - tempoW;
     }
     // Master meter on the right; it shrinks, then hides, before it would
     // touch the transport (room for its label included).
@@ -930,7 +936,7 @@ namespace {
 // Widget kinds for ui::MakeWidgetId.
 enum : std::uint32_t {
     kWRow = 1, kWVolume, kWPan, kWMute, kWArm, kWMonitor, kWPlugin, kWPlay, kWStop, kWRecord, kWTracks,
-    kWScroll, kWPalette, kWPickerRow, kWPickerBox, kWScrim,
+    kWScroll, kWPalette, kWPickerRow, kWPickerBox, kWScrim, kWClock, kWTempo,
 };
 
 std::string PanText(float pan) {
@@ -1329,15 +1335,68 @@ void DawApp::DrawFrame() {
                [this] { RunControl("transport.record_button"); }, "Record armed tracks (Ctrl+R)");
         p.Fill({bx + std::round(5 * s), l.transport.y + std::round(10 * s), line, l.transport.h - std::round(20 * s)},
                theme::kBorder);
+        // Clock: bars:beats:ticks or min:sec; click to switch.
+        const model::Project& doc = undo_.Document();
         const double rate = device_ ? device_->SampleRate() : 48000.0;
-        const auto ms = static_cast<std::uint64_t>(static_cast<double>(engine_.PositionFrames()) * 1000.0 / rate);
-        char clock[32];
-        std::snprintf(clock, sizeof(clock), "%02u:%02u.%u", static_cast<unsigned>(ms / 60000),
-                      static_cast<unsigned>((ms / 1000) % 60), static_cast<unsigned>((ms / 100) % 10));
+        const std::uint64_t frames = engine_.PositionFrames();
+        const double seconds = static_cast<double>(frames) / rate;
+        const std::string clock =
+            clockShowsBars_ ? model::FormatBarsBeatsTicks(model::ToBarsBeatsTicks(model::FramesToBeats(frames, doc.tempo, rate),
+                                                                                  doc.timeSignature))
+                            : model::FormatMinutesSeconds(seconds).substr(0, model::FormatMinutesSeconds(seconds).size() - 1);
+        const ui::WidgetId clockId = ui::MakeWidgetId(kWClock);
+        Interact(clockId, l.time, [this](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) clockShowsBars_ = !clockShowsBars_;
+        });
+        const ui::ControlState clockState = pointer_.StateOf(clockId);
+        if (clockState != ui::ControlState::Normal) {
+            p.FillRound(l.time.Inset(std::round(4 * s)), 6 * s, clockState == ui::ControlState::Pressed ? theme::kWellPressed : theme::kCardHover);
+            DrawTooltip(p, l.time, clockShowsBars_ ? "Bars:beats:ticks - click for min:sec" : "Min:sec - click for bars:beats:ticks");
+        }
         const float cw = time_->Measure(clock);
         time_->Draw(list_, {std::round(l.time.x + (l.time.w - cw) * 0.5f), CentredY(l.time, *time_)}, clock,
                     recordingNow ? theme::kDanger : (playing ? theme::kText : theme::kTextDim));
-        shownClockTenths_ = ms / 100;
+        shownClockTenths_ = static_cast<std::uint64_t>(seconds * 30.0);
+
+        // Tempo: drag up or down (Shift for 0.1 BPM), wheel nudges, double-click resets.
+        p.Fill({l.tempo.x - std::round(6 * s), l.transport.y + std::round(10 * s), line, l.transport.h - std::round(20 * s)},
+               theme::kBorder);
+        const ui::WidgetId tempoId = ui::MakeWidgetId(kWTempo);
+        Interact(tempoId, l.tempo, [this](const ui::PointerEvent& e) {
+            switch (e.kind) {
+            case ui::PointerEventKind::DragStart: dragStartValue_ = static_cast<float>(undo_.Document().tempo); break;
+            case ui::PointerEventKind::Drag: {
+                const bool fine = (e.mods & model::kModShift) != 0;
+                const double step = fine ? 0.1 : 1.0;
+                const double bpm = static_cast<double>(dragStartValue_) - static_cast<double>(e.dy) / (4.0 * static_cast<double>(scale_)) * step;
+                controller_.SetTempo(std::round(bpm / step) * step);
+                break;
+            }
+            case ui::PointerEventKind::Wheel: RunControl(e.wheel > 0 ? "song.tempo_wheel_up" : "song.tempo_wheel_down"); break;
+            case ui::PointerEventKind::DoubleClick: controller_.Commands().Run("song.tempo_reset"); break;
+            default: break;
+            }
+        });
+        const ui::ControlState tempoState = pointer_.StateOf(tempoId);
+        p.FillRound(l.tempo, 6 * s,
+                    tempoState == ui::ControlState::Pressed ? theme::kWellPressed
+                                                            : (tempoState == ui::ControlState::Hover ? theme::kCardHover : theme::kWell));
+        char bpm[32];
+        const double t = doc.tempo;
+        if (std::fabs(t - std::round(t)) < 0.001) std::snprintf(bpm, sizeof(bpm), "%.0f", t);
+        else std::snprintf(bpm, sizeof(bpm), "%.1f", t);
+        const std::string sig = std::to_string(doc.timeSignature.beatsPerBar) + "/" + std::to_string(doc.timeSignature.beatUnit);
+        const float bw2 = bold_->Measure(bpm);
+        const float unitW = small_->Measure("BPM");
+        const float total = bw2 + std::round(5 * s) + unitW;
+        const float tx = std::round(l.tempo.x + (l.tempo.w - total) * 0.5f);
+        const float rowY = std::round(l.tempo.y + (l.tempo.h - bold_->LineHeight() - small_->LineHeight() * 0.85f) * 0.5f);
+        bold_->Draw(list_, {tx, rowY}, bpm, theme::kText);
+        small_->Draw(list_, {tx + bw2 + std::round(5 * s), rowY + std::round(2 * s)}, "BPM", theme::kTextDim);
+        const float sw = small_->Measure(sig);
+        small_->Draw(list_, {std::round(l.tempo.x + (l.tempo.w - sw) * 0.5f), rowY + bold_->LineHeight() - std::round(3 * s)}, sig,
+                     theme::kTextFaint);
+        if (tempoState != ui::ControlState::Normal) DrawTooltip(p, l.tempo, "Tempo: drag, wheel or Alt+Up/Down; double-click for 120");
     }
     {
         // Master meter (hidden on very narrow windows).

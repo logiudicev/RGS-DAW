@@ -134,7 +134,7 @@ private:
     void DrawPicker(float s, float pad);
 
     struct Layout {
-        ui::Rect header, transport, time, meter, tracks, status;
+        ui::Rect header, transport, time, tempo, meter, tracks, status;
         float trackHeight = 0, trackGap = 0;
     };
     // Small UI pieces shared by the track rows, status bar and picker.
@@ -167,6 +167,7 @@ private:
     std::array<float, audio::kMaxTrackMeters * 2> trackLevels_{}; // displayed L/R per meter slot
     std::array<ui::PeakHold, audio::kMaxTrackMeters> trackPeaks_{};
     ui::PeakHold masterPeakL_, masterPeakR_;
+    bool clockShowsBars_ = true; // FL default: bars:beats:ticks
     std::uint64_t shownClockTenths_ = ~0ull; // transport clock as last drawn, in 0.1 s
     ui::DamageTracker damage_;
 

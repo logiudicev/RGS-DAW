@@ -1,5 +1,7 @@
 #include "rgsdaw/model/Controller.h"
 
+#include <cmath>
+
 #include <algorithm>
 #include <cstdio>
 
@@ -51,6 +53,8 @@ void Controller::SetPan(std::uint32_t trackId, float pan) {
     undo_.Do(MakeSetPan(undo_.Document(), trackId, pan), /*allowMerge=*/true);
 }
 
+void Controller::SetTempo(double bpm) { undo_.Do(MakeSetTempo(undo_.Document(), bpm), /*allowMerge=*/true); }
+
 void Controller::AddTrack() {
     const Project& p = undo_.Document();
     Track track;
@@ -58,6 +62,7 @@ void Controller::AddTrack() {
     track.name = "Track " + std::to_string(track.id);
     track.toneHz = kTones[(track.id - 1) % (sizeof(kTones) / sizeof(kTones[0]))];
     track.gainDb = -6.0f;
+    track.color = static_cast<std::uint8_t>((track.id - 1) % 8);
     const int index = selected_ ? p.IndexOf(*selected_) + 1 : static_cast<int>(p.tracks.size());
     undo_.Do(MakeAddTrack(track, index));
     selected_ = track.id;
@@ -187,6 +192,11 @@ void Controller::RegisterAll() {
     commands_.Add({"file.save_as", "Save project as", {{Letter('s'), kModCtrl | kModShift}}, false, nullptr,
                    [this] { services_.SaveProjectAs(); }});
 
+    commands_.Add({"song.tempo_up", "Tempo up 1 BPM", {{kKeyUp, kModAlt}}, false, nullptr,
+                   [this] { SetTempo(std::floor(undo_.Document().tempo) + 1.0); }});
+    commands_.Add({"song.tempo_down", "Tempo down 1 BPM", {{kKeyDown, kModAlt}}, false, nullptr,
+                   [this] { SetTempo(std::ceil(undo_.Document().tempo) - 1.0); }});
+    commands_.Add({"song.tempo_reset", "Tempo to 120 BPM", {}, true, nullptr, [this] { SetTempo(120.0); }});
     constexpr std::uint32_t kKeypadPlus = 0x40000057u;
     constexpr std::uint32_t kKeypadMinus = 0x40000056u;
     commands_.Add({"view.zoom_in", "Zoom in (bigger UI)",

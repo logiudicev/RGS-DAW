@@ -29,6 +29,8 @@ inline constexpr ControlBinding kControlBindings[] = {
     {"channel.plugin_window", "plugin.open_editor", true},
     {"channel.plugin_reload", "plugin.reload", true},
     {"app.palette_button", "app.palette", false},
+    {"song.tempo_wheel_up", "song.tempo_up", false},
+    {"song.tempo_wheel_down", "song.tempo_down", false},
 };
 
 // The command for a control, or an empty view if there is none.

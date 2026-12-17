@@ -18,7 +18,9 @@
 
 namespace rgsdaw::model {
 
-inline constexpr int kProjectSchemaVersion = 1;
+// 1: tracks. 2: adds channel colours, tempo, time signature, key, patterns
+// (steps and notes) and playlist clips. Version 1 files still load.
+inline constexpr int kProjectSchemaVersion = 2;
 inline constexpr std::string_view kProjectFileName = "project.json";
 inline constexpr std::string_view kTakesFolderName = "takes";
 

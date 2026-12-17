@@ -127,23 +127,6 @@ private:
     std::uint32_t previousNextId_ = 0;
 };
 
-class RemoveTrack final : public Edit {
-public:
-    RemoveTrack(Track track, int index) : track_(std::move(track)), index_(index) {}
-    void Apply(Project& p) override {
-        const int i = p.IndexOf(track_.id);
-        if (i >= 0) p.tracks.erase(p.tracks.begin() + i);
-    }
-    void Revert(Project& p) override {
-        const auto at = std::clamp(index_, 0, static_cast<int>(p.tracks.size()));
-        p.tracks.insert(p.tracks.begin() + at, track_);
-    }
-    std::string Name() const override { return "Remove " + track_.name; }
-
-private:
-    Track track_;
-    int index_;
-};
 
 class SetGain final : public Edit {
 public:
@@ -241,7 +224,14 @@ std::unique_ptr<Edit> MakeAddTrack(Track track, int index) {
 std::unique_ptr<Edit> MakeRemoveTrack(const Project& project, std::uint32_t trackId) {
     const int index = project.IndexOf(trackId);
     if (index < 0) return nullptr;
-    return std::make_unique<RemoveTrack>(project.tracks[static_cast<std::size_t>(index)], index);
+    // The channel's steps, notes and audio clips go with it (and come back on undo).
+    Project after = project;
+    after.tracks.erase(after.tracks.begin() + index);
+    for (Pattern& p : after.patterns) {
+        std::erase_if(p.channels, [&](const PatternChannel& c) { return c.trackId == trackId; });
+    }
+    std::erase_if(after.clips, [&](const Clip& c) { return c.kind == ClipKind::Audio && c.trackId == trackId; });
+    return MakeSnapshotEdit(project, std::move(after), "Remove " + project.tracks[static_cast<std::size_t>(index)].name);
 }
 
 std::unique_ptr<Edit> MakeSetGain(const Project& project, std::uint32_t trackId, float newGainDb) {

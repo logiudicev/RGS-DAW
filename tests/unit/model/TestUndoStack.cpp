@@ -108,7 +108,10 @@ TEST_CASE("a new edit clears the redo history") {
 }
 
 TEST_CASE("history is capped and the version counter moves on every change") {
-    UndoStack undo(Project{{}, {MakeTrack(1)}, 2}, 3);
+    Project start;
+    start.tracks = {MakeTrack(1)};
+    start.nextTrackId = 2;
+    UndoStack undo(start, 3);
     const auto v0 = undo.Version();
     for (int i = 1; i <= 5; ++i) {
         undo.Do(MakeSetGain(undo.Document(), 1, static_cast<float>(-i)));

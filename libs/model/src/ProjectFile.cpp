@@ -94,7 +94,7 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
         return;
     }
     r.RejectUnknown(j, path, {"id", "name", "source", "toneHz", "stereo", "inputChannel", "gainDb", "pan", "muted",
-                              "armed", "monitoring", "take", "plugin"});
+                              "armed", "monitoring", "take", "plugin", "color"});
     std::int64_t id = 0;
     if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, id)) t.id = static_cast<std::uint32_t>(id);
     if (r.String(r.Get(j, path, "name", true), path + "/name", t.name) && t.name.empty()) r.Error(path + "/name", "must not be empty");
@@ -116,6 +116,8 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     r.Bool(r.Get(j, path, "muted", false), path + "/muted", t.muted);
     r.Bool(r.Get(j, path, "armed", false), path + "/armed", t.armed);
     r.Bool(r.Get(j, path, "monitoring", false), path + "/monitoring", t.monitoring);
+    std::int64_t color = 0;
+    if (r.Integer(r.Get(j, path, "color", false), path + "/color", 0, 255, color)) t.color = static_cast<std::uint8_t>(color);
     std::string take;
     if (r.String(r.Get(j, path, "take", false), path + "/take", take)) {
         if (IsValidProjectRelativePath(take)) t.take = take;
@@ -137,6 +139,209 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     }
     if (t.source != TrackSource::Input && (t.armed || t.monitoring)) {
         r.Error(path, "only input tracks can be armed or monitored");
+    }
+}
+
+Json KeyJson(const MusicalKey& k) {
+    return Json{{"tonic", std::string(PitchClassName(k.tonic))}, {"scale", std::string(ScaleId(k.scale))}};
+}
+
+bool ReadKey(Reader& r, const Json* v, const std::string& path, MusicalKey& out) {
+    if (v == nullptr) return false;
+    if (!v->is_object()) {
+        r.Error(path, "must be an object");
+        return false;
+    }
+    r.RejectUnknown(*v, path, {"tonic", "scale"});
+    std::string tonic;
+    std::string scale;
+    bool ok = true;
+    if (r.String(r.Get(*v, path, "tonic", true), path + "/tonic", tonic)) {
+        int pc = -1;
+        for (int i = 0; i < 12; ++i) {
+            if (PitchClassName(i) == tonic) pc = i;
+        }
+        if (pc < 0) {
+            r.Error(path + "/tonic", "must be a note name from C to B (sharps as #)");
+            ok = false;
+        } else {
+            out.tonic = pc;
+        }
+    } else {
+        ok = false;
+    }
+    if (r.String(r.Get(*v, path, "scale", true), path + "/scale", scale)) {
+        if (const auto sc = ParseScaleId(scale)) {
+            out.scale = *sc;
+        } else {
+            r.Error(path + "/scale", "unknown scale \"" + scale + "\"");
+            ok = false;
+        }
+    } else {
+        ok = false;
+    }
+    return ok;
+}
+
+bool Double(Reader& r, const Json* v, const std::string& path, double min, double max, double& out) {
+    if (v == nullptr) return false;
+    if (!v->is_number() || !std::isfinite(v->get<double>()) || v->get<double>() < min || v->get<double>() > max) {
+        r.Error(path, "must be a number from " + std::to_string(static_cast<long long>(min)) + " to " +
+                          std::to_string(static_cast<long long>(max)));
+        return false;
+    }
+    out = v->get<double>();
+    return true;
+}
+
+void ReadArrangement(Reader& r, const Json& root, Project& p) {
+    // All optional: version 1 files have none of these and get the defaults.
+    Double(r, r.Get(root, "", "tempo", false), "/tempo", kMinTempo, kMaxTempo, p.tempo);
+    if (const Json* ts = r.Get(root, "", "timeSignature", false)) {
+        if (!ts->is_object()) {
+            r.Error("/timeSignature", "must be an object");
+        } else {
+            r.RejectUnknown(*ts, "/timeSignature", {"beatsPerBar", "beatUnit"});
+            std::int64_t v = 0;
+            if (r.Integer(r.Get(*ts, "/timeSignature", "beatsPerBar", true), "/timeSignature/beatsPerBar", 1, 32, v)) {
+                p.timeSignature.beatsPerBar = static_cast<std::uint32_t>(v);
+            }
+            if (r.Integer(r.Get(*ts, "/timeSignature", "beatUnit", true), "/timeSignature/beatUnit", 2, 16, v)) {
+                if (v != 2 && v != 4 && v != 8 && v != 16) r.Error("/timeSignature/beatUnit", "must be 2, 4, 8 or 16");
+                else p.timeSignature.beatUnit = static_cast<std::uint32_t>(v);
+            }
+        }
+    }
+    ReadKey(r, r.Get(root, "", "key", false), "/key", p.key);
+    std::int64_t next = 0;
+    if (r.Integer(r.Get(root, "", "nextPatternId", false), "/nextPatternId", 1, 0xFFFFFFFF, next)) {
+        p.nextPatternId = static_cast<std::uint32_t>(next);
+    }
+    if (r.Integer(r.Get(root, "", "nextClipId", false), "/nextClipId", 1, 0xFFFFFFFF, next)) {
+        p.nextClipId = static_cast<std::uint32_t>(next);
+    }
+    if (const Json* pats = r.Get(root, "", "patterns", false)) {
+        if (!pats->is_array() || pats->empty()) {
+            r.Error("/patterns", "must be a non-empty array");
+        } else {
+            p.patterns.clear();
+            for (std::size_t i = 0; i < pats->size(); ++i) {
+                const std::string path = "/patterns/" + std::to_string(i);
+                const Json& j = (*pats)[i];
+                if (!j.is_object()) {
+                    r.Error(path, "must be an object");
+                    continue;
+                }
+                r.RejectUnknown(j, path, {"id", "name", "color", "lengthSteps", "key", "channels"});
+                Pattern pat;
+                std::int64_t v = 0;
+                if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) pat.id = static_cast<std::uint32_t>(v);
+                if (pat.id != 0 && p.FindPattern(pat.id) != nullptr) r.Error(path + "/id", "duplicate pattern id");
+                if (pat.id >= p.nextPatternId) r.Error(path + "/id", "must be below nextPatternId");
+                if (r.String(r.Get(j, path, "name", true), path + "/name", pat.name) && pat.name.empty()) {
+                    r.Error(path + "/name", "must not be empty");
+                }
+                if (r.Integer(r.Get(j, path, "color", false), path + "/color", 0, 255, v)) pat.color = static_cast<std::uint8_t>(v);
+                if (r.Integer(r.Get(j, path, "lengthSteps", true), path + "/lengthSteps", 1, kMaxPatternSteps, v)) {
+                    pat.lengthSteps = static_cast<std::uint32_t>(v);
+                }
+                MusicalKey k;
+                if (ReadKey(r, r.Get(j, path, "key", false), path + "/key", k)) pat.key = k;
+                if (const Json* chans = r.Get(j, path, "channels", true)) {
+                    if (!chans->is_array()) {
+                        r.Error(path + "/channels", "must be an array");
+                    } else {
+                        for (std::size_t c = 0; c < chans->size(); ++c) {
+                            const std::string cp = path + "/channels/" + std::to_string(c);
+                            const Json& cj = (*chans)[c];
+                            if (!cj.is_object()) {
+                                r.Error(cp, "must be an object");
+                                continue;
+                            }
+                            r.RejectUnknown(cj, cp, {"track", "steps", "notes"});
+                            PatternChannel ch;
+                            if (r.Integer(r.Get(cj, cp, "track", true), cp + "/track", 1, 0xFFFFFFFF, v)) {
+                                ch.trackId = static_cast<std::uint32_t>(v);
+                                if (p.FindTrack(ch.trackId) == nullptr) r.Error(cp + "/track", "no track with id " + std::to_string(v));
+                            }
+                            std::string steps;
+                            if (r.String(r.Get(cj, cp, "steps", true), cp + "/steps", steps)) {
+                                if (steps.size() != pat.lengthSteps || steps.find_first_not_of("x.") != std::string::npos) {
+                                    r.Error(cp + "/steps", "must be " + std::to_string(pat.lengthSteps) + " characters of x (on) and . (off)");
+                                } else {
+                                    for (char ch2 : steps) ch.steps.push_back(ch2 == 'x');
+                                }
+                            }
+                            if (const Json* notes = r.Get(cj, cp, "notes", false)) {
+                                if (!notes->is_array()) {
+                                    r.Error(cp + "/notes", "must be an array");
+                                } else {
+                                    for (std::size_t n = 0; n < notes->size(); ++n) {
+                                        const std::string np = cp + "/notes/" + std::to_string(n);
+                                        const Json& nj = (*notes)[n];
+                                        if (!nj.is_object()) {
+                                            r.Error(np, "must be an object");
+                                            continue;
+                                        }
+                                        r.RejectUnknown(nj, np, {"key", "start", "length", "velocity"});
+                                        Note note;
+                                        if (r.Integer(r.Get(nj, np, "key", true), np + "/key", 0, 127, v)) note.key = static_cast<int>(v);
+                                        Double(r, r.Get(nj, np, "start", true), np + "/start", 0.0, 1e6, note.start);
+                                        Double(r, r.Get(nj, np, "length", true), np + "/length", 1e-6, 1e6, note.length);
+                                        r.Number(r.Get(nj, np, "velocity", false), np + "/velocity", 0.0, 1.0, note.velocity);
+                                        ch.notes.push_back(note);
+                                    }
+                                }
+                            }
+                            pat.channels.push_back(std::move(ch));
+                        }
+                    }
+                }
+                p.patterns.push_back(std::move(pat));
+            }
+        }
+    }
+    if (const Json* clips = r.Get(root, "", "clips", false)) {
+        if (!clips->is_array()) {
+            r.Error("/clips", "must be an array");
+            return;
+        }
+        for (std::size_t i = 0; i < clips->size(); ++i) {
+            const std::string path = "/clips/" + std::to_string(i);
+            const Json& j = (*clips)[i];
+            if (!j.is_object()) {
+                r.Error(path, "must be an object");
+                continue;
+            }
+            r.RejectUnknown(j, path, {"id", "lane", "startBeat", "lengthBeats", "kind", "pattern", "track"});
+            Clip c;
+            std::int64_t v = 0;
+            if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) c.id = static_cast<std::uint32_t>(v);
+            if (c.id != 0 && p.FindClip(c.id) != nullptr) r.Error(path + "/id", "duplicate clip id");
+            if (c.id >= p.nextClipId) r.Error(path + "/id", "must be below nextClipId");
+            if (r.Integer(r.Get(j, path, "lane", true), path + "/lane", 0, kMaxPlaylistLanes - 1, v)) c.lane = static_cast<std::uint32_t>(v);
+            Double(r, r.Get(j, path, "startBeat", true), path + "/startBeat", 0.0, 1e7, c.startBeat);
+            Double(r, r.Get(j, path, "lengthBeats", true), path + "/lengthBeats", 1e-6, 1e7, c.lengthBeats);
+            std::string kind;
+            if (r.String(r.Get(j, path, "kind", true), path + "/kind", kind)) {
+                if (kind == "pattern") {
+                    c.kind = ClipKind::Pattern;
+                    if (r.Integer(r.Get(j, path, "pattern", true), path + "/pattern", 1, 0xFFFFFFFF, v)) {
+                        c.patternId = static_cast<std::uint32_t>(v);
+                        if (p.FindPattern(c.patternId) == nullptr) r.Error(path + "/pattern", "no pattern with id " + std::to_string(v));
+                    }
+                } else if (kind == "audio") {
+                    c.kind = ClipKind::Audio;
+                    if (r.Integer(r.Get(j, path, "track", true), path + "/track", 1, 0xFFFFFFFF, v)) {
+                        c.trackId = static_cast<std::uint32_t>(v);
+                        if (p.FindTrack(c.trackId) == nullptr) r.Error(path + "/track", "no track with id " + std::to_string(v));
+                    }
+                } else {
+                    r.Error(path + "/kind", "must be \"pattern\" or \"audio\"");
+                }
+            }
+            p.clips.push_back(c);
+        }
     }
 }
 
@@ -167,9 +372,50 @@ std::string WriteProjectJson(const Project& p) {
         }
         if (t.take) j["take"] = *t.take;
         if (t.plugin) j["plugin"] = Json{{"path", t.plugin->path}, {"id", t.plugin->pluginId}, {"name", t.plugin->name}};
+        j["color"] = t.color;
         tracks.push_back(std::move(j));
     }
     root["tracks"] = std::move(tracks);
+    root["tempo"] = p.tempo;
+    root["timeSignature"] = Json{{"beatsPerBar", p.timeSignature.beatsPerBar}, {"beatUnit", p.timeSignature.beatUnit}};
+    root["key"] = KeyJson(p.key);
+    root["nextPatternId"] = p.nextPatternId;
+    Json patterns = Json::array();
+    for (const Pattern& pat : p.patterns) {
+        Json j;
+        j["id"] = pat.id;
+        j["name"] = pat.name;
+        j["color"] = pat.color;
+        j["lengthSteps"] = pat.lengthSteps;
+        if (pat.key) j["key"] = KeyJson(*pat.key);
+        Json channels = Json::array();
+        for (const PatternChannel& c : pat.channels) {
+            std::string steps;
+            for (bool b : c.steps) steps += b ? 'x' : '.';
+            Json notes = Json::array();
+            for (const Note& n : c.notes) {
+                notes.push_back(Json{{"key", n.key}, {"start", n.start}, {"length", n.length}, {"velocity", n.velocity}});
+            }
+            channels.push_back(Json{{"track", c.trackId}, {"steps", steps}, {"notes", std::move(notes)}});
+        }
+        j["channels"] = std::move(channels);
+        patterns.push_back(std::move(j));
+    }
+    root["patterns"] = std::move(patterns);
+    root["nextClipId"] = p.nextClipId;
+    Json clips = Json::array();
+    for (const Clip& c : p.clips) {
+        Json j{{"id", c.id}, {"lane", c.lane}, {"startBeat", c.startBeat}, {"lengthBeats", c.lengthBeats}};
+        if (c.kind == ClipKind::Pattern) {
+            j["kind"] = "pattern";
+            j["pattern"] = c.patternId;
+        } else {
+            j["kind"] = "audio";
+            j["track"] = c.trackId;
+        }
+        clips.push_back(std::move(j));
+    }
+    root["clips"] = std::move(clips);
     return root.dump(2) + "\n";
 }
 
@@ -188,7 +434,8 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
                                       "); update the program");
         return result;
     }
-    r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks"});
+    r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks", "tempo", "timeSignature", "key",
+                               "nextPatternId", "patterns", "nextClipId", "clips"});
 
     Project p;
     p.tracks.clear();
@@ -212,6 +459,7 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
             }
         }
     }
+    ReadArrangement(r, root, p);
     if (result.errors.empty()) result.project = std::move(p);
     return result;
 }

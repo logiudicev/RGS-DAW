@@ -69,6 +69,8 @@ public:
     bool RunOn(std::uint32_t trackId, std::string_view commandId);
     void SetGain(std::uint32_t trackId, float gainDb);
     void SetPan(std::uint32_t trackId, float pan);
+    // Tempo drags use the same edit as the tempo keys; a drag is one undo step.
+    void SetTempo(double bpm);
 
 private:
     void RegisterAll();
