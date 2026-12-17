@@ -29,15 +29,18 @@ layout:
   left out, with a warning.
 - **Mastering:** Master's limiter is skipped on export; its other inserts and
   its fader stay. The engine limits whatever combination plays.
-- **Sections start clean and end with their tails.** Notes that start inside a
-  section play (cut at its end); audio inside it plays. Each render runs past
+- **Sections end with their tails.** Notes that sound inside a section play,
+  cut at its end; a note held over the section line from before is struck
+  again at the section's start (if at least 30 ms of it is left), so pads
+  carry into the next section. Audio inside it plays. Each render runs past
   the end until the stem falls below -80 dBFS (at most 10 s). All stems of a
   section share one length: the section plus its longest tail. A stem silent
   through a section is neither written nor listed.
-- **Fresh processors per render** for our effects and samplers. Plugin
-  settings aren't saved in the song yet, so plugins render through the live
-  instances, which the live graph lets go of during the export; a 1 s silent
-  pre-roll settles them.
+- **Fresh processors per render** for our effects and samplers. Plugins
+  render through the live instances (with their current settings, ADR 0008),
+  which the live graph lets go of during the export; a 1 s silent pre-roll
+  settles them. Renders run in fixed blocks, wait for plugins before each
+  block, and drop the mix's latency from the front (ADR 0009).
 - **All or nothing on disk:** stems render into `.stems-staging`, which
   replaces `stems/` only when everything rendered; `song.json` is written
   last, atomically. Cancelling or failing leaves the old export untouched.
@@ -49,4 +52,3 @@ layout:
 
 - Vocal phrases and loudness in the manifest (the importer measures loudness).
 - `music/library.json` (the engine side's song index).
-- A notes-crossing-the-boundary option (pads held over a section line).

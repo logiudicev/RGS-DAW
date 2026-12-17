@@ -199,15 +199,23 @@ float Peak(const std::vector<float>& v) {
 
 TEST_SUITE("daw/StemExport") {
 
-TEST_CASE("a section's schedule keeps what starts inside it, cut at its end") {
+TEST_CASE("a section's schedule keeps what sounds inside it, cut at its end; held notes carry over") {
     audio::TrackSchedule s;
-    s.notes = {{100, 300, 440, 0.2f, 60, 0.8f}, {900, 1500, 440, 0.2f, 60, 0.8f}, {2000, 2100, 440, 0.2f, 60, 0.8f}};
+    s.notes = {{100, 300, 440, 0.2f, 60, 0.8f},   // over before the section
+               {400, 800, 550, 0.2f, 62, 0.8f},   // held over the section line
+               {450, 520, 660, 0.2f, 64, 0.8f},   // held over, but only 20 frames left
+               {900, 1500, 440, 0.2f, 60, 0.8f},  // runs past the end
+               {2000, 2100, 440, 0.2f, 60, 0.8f}}; // after
     s.audio = {{0, 5000, 10}};
     s.longestNote = 600;
-    const audio::TrackSchedule cut = CutSchedule(s, 500, 1200);
-    REQUIRE(cut.notes.size() == 1); // the note from 100 belongs to the section before
-    CHECK(cut.notes[0].start == 900);
-    CHECK(cut.notes[0].end == 1200);
+    const audio::TrackSchedule cut = CutSchedule(s, 500, 1200, 30);
+    REQUIRE(cut.notes.size() == 2);
+    CHECK(cut.notes[0].start == 500); // struck again at the section's start
+    CHECK(cut.notes[0].end == 800);
+    CHECK(cut.notes[0].key == 62);
+    CHECK(cut.notes[1].start == 900);
+    CHECK(cut.notes[1].end == 1200);
+    CHECK(CutSchedule(s, 500, 1200).notes.size() == 3); // no minimum: the short leftover too
     REQUIRE(cut.audio.size() == 1);
     CHECK(cut.audio[0].start == 500);
     CHECK(cut.audio[0].end == 1200);
@@ -334,6 +342,44 @@ TEST_CASE("plugin latency is compensated: stems start exactly at their section")
         CAPTURE(firstDiff);
         CHECK(worst < 1e-4f); // sample for sample the same: nothing shifted
     }
+}
+
+TEST_CASE("a note held over a section line sounds at the start of the next section's stem") {
+    model::Project p;
+    p.name = "Held";
+    p.tempo = 120.0;
+    model::Track pad;
+    pad.id = 1;
+    pad.name = "Pad";
+    pad.toneHz = 500.0f;
+    p.tracks = {pad};
+    p.nextTrackId = 2;
+    model::Pattern pat{1, "Pad", 0, 64, std::nullopt, {}};
+    pat.Ensure(1).notes.push_back({72, 24.0, 16.0, 0.8f}); // beats 6 to 10
+    p.patterns = {pat};
+    p.nextPatternId = 2;
+    model::Clip cl;
+    cl.id = 1;
+    cl.startBeat = 0.0;
+    cl.lengthBeats = 16.0;
+    cl.patternId = 1;
+    p.clips = {cl};
+    p.nextClipId = 2;
+    p = Apply(p, model::MakeAddStemBuses(p));
+    p.tracks[0].outputBus = p.StemBusFor(songfile::StemBus::Leads)->id;
+    p = Apply(p, model::MakeAddSection(p, {0, "A", songfile::SectionKind::Verse, {}, 0.0, 8.0}));
+    p = Apply(p, model::MakeAddSection(p, {0, "B", songfile::SectionKind::Chorus, {}, 8.0, 16.0}));
+    TempDir dir;
+    StemExportSettings settings;
+    settings.songFolder = dir.path / "held";
+    const StemExportResult r = ExportStems(p, settings, Sources());
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const auto a = Read(settings.songFolder / "stems/a/leads.wav");
+    const auto b = Read(settings.songFolder / "stems/b/leads.wav");
+    const double hz = 440.0 * std::pow(2.0, (72 - 69) / 12.0);
+    CHECK(ToneLevel(a->left, 6 * 24000 + 2000, 8 * 24000 - 2000, hz) > 0.02); // beats 6-8 in A
+    CHECK(ToneLevel(b->left, 0, 2000, hz) > 0.02);                            // carried into B at once
+    CHECK(ToneLevel(b->left, 2 * 24000 + 4000, 2 * 24000 + 10000, hz) < 0.002); // and over after beat 10
 }
 
 TEST_CASE("exporting again replaces the old stems; cancelling leaves them as they were") {

@@ -20,7 +20,8 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::uint32_t kBlock = kStemExportBlockFrames;
-constexpr double kSettleSeconds = 0.2; // silence the tail must hold before it counts as over
+constexpr double kSettleSeconds = 0.2;
+constexpr double kMinHeldSeconds = 0.03; // a held-over note shorter than this in a section isn't worth a new attack // silence the tail must hold before it counts as over
 constexpr double kEndFadeSeconds = 0.005;
 
 struct Rendered {
@@ -33,11 +34,16 @@ std::string StemFileName(songfile::StemBus stem) { return std::string(songfile::
 
 } // namespace
 
-audio::TrackSchedule CutSchedule(const audio::TrackSchedule& schedule, std::uint64_t start, std::uint64_t end) {
+audio::TrackSchedule CutSchedule(const audio::TrackSchedule& schedule, std::uint64_t start, std::uint64_t end,
+                                 std::uint64_t minHeld) {
     audio::TrackSchedule out;
     for (const audio::ScheduledNote& n : schedule.notes) {
-        if (n.start < start || n.start >= end) continue; // a note belongs to the section it starts in
+        if (n.start >= end || n.end <= start) continue;
+        // A note held over the section line sounds in this section too, from
+        // its start (as if struck there), if enough of it is left to hear.
+        if (n.start < start && n.end - start < minHeld) continue;
         audio::ScheduledNote cut = n;
+        cut.start = std::max(n.start, start);
         cut.end = std::min(n.end, end);
         out.notes.push_back(cut);
     }
@@ -135,7 +141,7 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
                 node.armed = false;
                 if (t->take && sources.take) node.take = sources.take(*t);
                 if (auto it = whole.tracks.find(node.id); it != whole.tracks.end() && it->second) {
-                    node.schedule = std::make_shared<audio::TrackSchedule>(CutSchedule(*it->second, startF, endF));
+                    node.schedule = std::make_shared<audio::TrackSchedule>(CutSchedule(*it->second, startF, endF, static_cast<std::uint64_t>(kMinHeldSeconds * fs)));
                 } else {
                     node.schedule = std::make_shared<audio::TrackSchedule>();
                 }

@@ -83,8 +83,11 @@ struct StemExportPlan {
 };
 StemExportPlan PlanStemExport(const model::Project& project);
 
-// The schedule of a whole song cut to one section: notes starting before
-// `end` (ending by `end` at the latest) and audio inside it.
-audio::TrackSchedule CutSchedule(const audio::TrackSchedule& schedule, std::uint64_t start, std::uint64_t end);
+// The schedule of a whole song cut to one section: the notes sounding in it,
+// ending by `end` at the latest, and the audio inside it. A note held over
+// from before `start` starts at `start` if at least `minHeld` frames of it
+// are left.
+audio::TrackSchedule CutSchedule(const audio::TrackSchedule& schedule, std::uint64_t start, std::uint64_t end,
+                                 std::uint64_t minHeld = 0);
 
 } // namespace rgsdaw::app
