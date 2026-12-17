@@ -4,6 +4,12 @@ project(RGS_DAW
     VERSION 0.0.1
     DESCRIPTION "Squashed Bug Games DAW for Retro Game Studio"
     LANGUAGES CXX)
+# macOS: Objective-C++ for the VST3 SDK's bundle loading and the test plugins'
+# Cocoa views. Enabled here, before any subdirectory, so every directory gets
+# the language's build rules.
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 # Only the top-level project sets global options. When Retro Game Studio pulls
 # libs/songfile in through FetchContent, this file is not run at all.
@@ -28,9 +34,6 @@ add_subdirectory(libs/dsp)
 add_subdirectory(libs/model)
 # Out-of-process plugin hosting (ADR 0003, ADR 0011): Linux, Windows and
 # macOS. The Windows bridge (Windows plugins under Wine) is Linux only.
-if(APPLE)
-    enable_language(OBJCXX) # the VST3 SDK's bundle loading, Cocoa test views
-endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32 OR APPLE)
     include(Vst3Sdk)
     add_subdirectory(libs/plugins)

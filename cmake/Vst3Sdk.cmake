@@ -41,6 +41,9 @@ set(RGSDAW_VST3_COMMON_SOURCES
 function(rgsdaw_vst3_target target)
     target_include_directories(${target} SYSTEM PUBLIC "${VST3}")
     target_compile_features(${target} PUBLIC cxx_std_17)
+    # The SDK's own sources are C++17: in C++20 path::u8string() returns
+    # std::u8string, which module_win32.cpp doesn't expect (MSVC rejects it).
+    set_target_properties(${target} PROPERTIES CXX_STANDARD 17 OBJCXX_STANDARD 17)
     # The SDK picks debug or release behaviour from these.
     target_compile_definitions(${target} PUBLIC $<IF:$<CONFIG:Debug>,DEVELOPMENT=1,RELEASE=1>)
     set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
