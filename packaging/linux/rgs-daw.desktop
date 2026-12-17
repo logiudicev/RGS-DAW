@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RGS-DAW
+GenericName=Digital Audio Workstation
+Comment=Squashed Bug Games DAW for Retro Game Studio
+Exec=rgs-daw
+Icon=rgs-daw
+Terminal=false
+Categories=AudioVideo;Audio;Midi;
+StartupWMClass=rgs-daw

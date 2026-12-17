@@ -1,7 +1,7 @@
 # Builds RGS-DAW and runs every test on each push and pull request.
 # Linux runs GCC (Debug), Clang (Release) and the RealtimeSanitizer build, with
 # a virtual display and software Vulkan so the GPU tests run too.
-# macOS and Windows build and run the unit tests.
+# macOS and Windows build Debug and Release and run the unit tests.
 name: CI
 
 on:
@@ -70,8 +70,16 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --preset ${{ matrix.preset }}
 
   macos:
-    name: macOS Debug
+    name: macOS ${{ matrix.name }}
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debug
+            preset: mac-debug
+          - name: Release
+            preset: mac-release
     steps:
       - uses: actions/checkout@v4
       - name: Install Ninja
@@ -79,18 +87,26 @@ jobs:
       - name: Cache fetched dependencies
         uses: actions/cache@v4
         with:
-          path: build/mac-debug/_deps
-          key: deps-mac-${{ hashFiles('cmake/Dependencies.cmake', 'libs/songfile/CMakeLists.txt') }}
+          path: build/${{ matrix.preset }}/_deps
+          key: deps-${{ matrix.preset }}-${{ hashFiles('cmake/Dependencies.cmake', 'libs/songfile/CMakeLists.txt') }}
       - name: Configure
-        run: cmake --preset mac-debug
+        run: cmake --preset ${{ matrix.preset }}
       - name: Build
-        run: cmake --build --preset mac-debug
+        run: cmake --build --preset ${{ matrix.preset }}
       - name: Test
-        run: ctest --preset mac-debug
+        run: ctest --preset ${{ matrix.preset }}
 
   windows:
-    name: Windows MSVC Debug
+    name: Windows MSVC ${{ matrix.name }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debug
+            preset: windows-msvc-debug
+          - name: Release
+            preset: windows-msvc-release
     steps:
       - uses: actions/checkout@v4
       - name: Set up MSVC
@@ -98,11 +114,11 @@ jobs:
       - name: Cache fetched dependencies
         uses: actions/cache@v4
         with:
-          path: build/windows-msvc-debug/_deps
-          key: deps-windows-${{ hashFiles('cmake/Dependencies.cmake', 'libs/songfile/CMakeLists.txt') }}
+          path: build/${{ matrix.preset }}/_deps
+          key: deps-${{ matrix.preset }}-${{ hashFiles('cmake/Dependencies.cmake', 'libs/songfile/CMakeLists.txt') }}
       - name: Configure
-        run: cmake --preset windows-msvc-debug
+        run: cmake --preset ${{ matrix.preset }}
       - name: Build
-        run: cmake --build --preset windows-msvc-debug
+        run: cmake --build --preset ${{ matrix.preset }}
       - name: Test
-        run: ctest --preset windows-msvc-debug
+        run: ctest --preset ${{ matrix.preset }}

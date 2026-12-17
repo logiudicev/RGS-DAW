@@ -1,0 +1,177 @@
+# Builds release packages for Linux, macOS and Windows.
+#
+# On a version tag (v1.2.3, matching project(VERSION) in CMakeLists.txt) it
+# publishes them as a GitHub release. Run by hand (Actions > Release > Run
+# workflow), or through packages.yml on a push that changes the packaging, it
+# only builds them, as artifacts on the run.
+#
+# Packages are unsigned for now: macOS Gatekeeper and Windows SmartScreen warn
+# on first open (the release notes say how to get past that).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  workflow_call: # packages.yml: build only, on packaging changes
+
+
+permissions:
+  contents: write
+
+env:
+  LINUXDEPLOY_VERSION: 1-alpha-20251107-1
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Work out the version
+        run: |
+          project=$(sed -n 's/^ *VERSION \([0-9.]*\)$/\1/p' CMakeLists.txt | head -1)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/v}"
+            if [ "$tag" != "$project" ]; then
+              echo "::error::tag v$tag doesn't match project(VERSION $project) in CMakeLists.txt"
+              exit 1
+            fi
+            echo "version=$tag" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$project-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+  linux:
+    name: Linux AppImage
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build clang \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
+            libxfixes-dev libxkbcommon-dev libxtst-dev libgl-dev xvfb mesa-vulkan-drivers libvulkan1 \
+            wine64 wine64-tools libwine-dev g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix
+      - name: Prepare Wine's runtime folder
+        run: |
+          sudo mkdir -p /run/user/$(id -u)
+          sudo chown $(id -u):$(id -g) /run/user/$(id -u)
+          chmod 700 /run/user/$(id -u)
+      - name: Configure
+        run: cmake --preset linux-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ -DRGSDAW_WINE_BRIDGE=ON
+      - name: Build
+        run: cmake --build --preset linux-release
+      - name: Test
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" ctest --preset linux-release -E "jack|hardware"
+      - name: Package
+        run: |
+          curl -fsSL -o linuxdeploy "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-x86_64.AppImage"
+          chmod +x linuxdeploy
+          LINUXDEPLOY="$PWD/linuxdeploy" packaging/package-linux.sh build/linux-release "${{ needs.version.outputs.version }}" dist
+      - name: Check the package starts
+        run: |
+          app=$(ls dist/*.AppImage)
+          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a "$app" --exit-after-first-frame --no-audio
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.AppImage
+
+  macos:
+    name: macOS app
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure
+        run: cmake --preset mac-release
+      - name: Build
+        run: cmake --build --preset mac-release
+      - name: Test
+        run: ctest --preset mac-release
+      - name: Package
+        run: packaging/package-macos.sh build/mac-release "${{ needs.version.outputs.version }}" dist
+      - name: Check the package starts
+        run: |
+          ditto -x -k dist/*.zip check
+          lipo -info check/RGS-DAW.app/Contents/MacOS/rgs-daw
+          # Hosted runners may have no GPU for the app to draw with: then only check it's whole.
+          if build/mac-release/tests/gpu_render_offscreen; then
+            check/RGS-DAW.app/Contents/MacOS/rgs-daw --exit-after-first-frame --no-audio
+          else
+            echo "::notice::no GPU on this runner; the app wasn't started"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/*.zip
+            dist/*.dmg
+
+  windows:
+    name: Windows zip
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure
+        run: cmake --preset windows-msvc-release
+      - name: Build
+        run: cmake --build --preset windows-msvc-release
+      - name: Test
+        run: ctest --preset windows-msvc-release
+      - name: Package
+        shell: pwsh
+        run: ./packaging/package-windows.ps1 -Build build/windows-msvc-release -Version "${{ needs.version.outputs.version }}" -Out dist
+      - name: Check the package starts
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-ChildItem dist/*.zip).FullName check
+          # Hosted runners may have no GPU for the app to draw with: then only check it's whole.
+          $gpu = Start-Process -FilePath build/windows-msvc-release/tests/gpu_render_offscreen.exe -PassThru -Wait -NoNewWindow
+          if ($gpu.ExitCode -eq 0) {
+            $p = Start-Process -FilePath check/RGS-DAW/rgs-daw.exe -ArgumentList '--exit-after-first-frame','--no-audio' -PassThru -Wait
+            if ($p.ExitCode -ne 0) { throw "rgs-daw exited with $($p.ExitCode)" }
+          } else {
+            Write-Output "::notice::no GPU on this runner; the app wasn't started"
+            if (-not (Test-Path check/RGS-DAW/assets/fonts/Inter-Regular.ttf)) { throw "assets missing from the package" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+
+  publish:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, linux, macos, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ needs.version.outputs.version }}"
+          cat > notes.md <<EOF
+          RGS-DAW $v
+
+          These builds aren't signed yet, so your system will warn the first time:
+          - **Linux**: \`chmod +x RGS-DAW-$v-linux-x86_64.AppImage\`, then run it.
+          - **macOS** (Apple Silicon and Intel): open the .dmg and drag RGS-DAW to Applications. The first time, right-click it and choose Open (or run \`xattr -dr com.apple.quarantine /Applications/RGS-DAW.app\`).
+          - **Windows**: unzip and run \`rgs-daw.exe\`. If SmartScreen stops it, choose "More info", then "Run anyway".
+          EOF
+          gh release create "v$v" dist/* --repo "$GITHUB_REPOSITORY" --title "RGS-DAW $v" --notes-file notes.md
