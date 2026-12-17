@@ -1,6 +1,8 @@
-// Mixer: the master strip, then one insert strip per channel. Each strip has
-// its insert slot, pan knob, mute / arm / monitor buttons, a fader with a dB
-// scale and a stereo meter with peak hold, and its route.
+// Mixer: the master strip, one strip per channel, then the buses. A channel
+// strip has its insert slot, sends, pan knob, mute / arm / monitor buttons, a
+// fader with a dB scale, a stereo meter with peak hold, and its route (click
+// to send the channel to Master or a bus). Bus strips sum what is routed and
+// sent to them and have their own fader, pan, mute and route.
 
 #include "DawApp.h"
 #include "DrawUtil.h"
@@ -9,10 +11,106 @@
 
 #include "rgsdaw/model/Edits.h"
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <cmath>
 
 namespace rgsdaw::app {
+
+void DawApp::ChooseRoute(std::uint32_t trackId, std::uint32_t busId) {
+    const model::Project& doc = undo_.Document();
+    std::vector<PickerItem> items;
+    const std::uint32_t current = trackId != 0 ? (doc.FindTrack(trackId) ? doc.FindTrack(trackId)->outputBus : 0)
+                                               : (doc.FindBus(busId) ? doc.FindBus(busId)->outputBus : 0);
+    auto add = [&](std::uint32_t target) {
+        // A bus can't feed itself or anything that already feeds it.
+        if (busId != 0 && target != model::kMasterBus && doc.BusReaches(target, busId)) return;
+        items.push_back({doc.BusName(target), target == current ? "current" : "", [this, trackId, busId, target] {
+                             if (trackId != 0) undo_.Do(model::MakeSetTrackOutput(undo_.Document(), trackId, target));
+                             else undo_.Do(model::MakeSetBusOutput(undo_.Document(), busId, target));
+                             SyncWithDocument();
+                         }});
+    };
+    add(model::kMasterBus);
+    for (const model::MixerBus& b : doc.buses) add(b.id);
+    items.push_back({"New bus", "", [this, trackId, busId] {
+                         const std::uint32_t id = undo_.Document().nextBusId;
+                         undo_.Do(model::MakeAddBus(undo_.Document()));
+                         if (trackId != 0) undo_.Do(model::MakeSetTrackOutput(undo_.Document(), trackId, id));
+                         else undo_.Do(model::MakeSetBusOutput(undo_.Document(), busId, id));
+                         SyncWithDocument();
+                     }});
+    const std::string who = trackId != 0 ? (doc.FindTrack(trackId) ? doc.FindTrack(trackId)->name : "") : doc.BusName(busId);
+    picker_.Open("Route " + who + " to", std::move(items));
+    SDL_StartTextInput(window_);
+    DamageAll();
+}
+
+void DawApp::BusMenu(std::uint32_t busId) {
+    const model::MixerBus* b = undo_.Document().FindBus(busId);
+    if (b == nullptr) return;
+    std::vector<PickerItem> items;
+    items.push_back({"Rename", "double-click the name", [this, busId] {
+                         picker_.OpenText("Bus name", undo_.Document().BusName(busId), [this, busId](const std::string& typed) {
+                             undo_.Do(model::MakeRenameBus(undo_.Document(), busId, typed));
+                             DamageAll();
+                         });
+                         SDL_StartTextInput(window_);
+                     }});
+    const char* names[] = {"Orange", "Blue", "Green", "Purple", "Yellow", "Teal", "Pink", "Amber"};
+    for (std::uint8_t i = 0; i < 8; ++i) {
+        items.push_back({std::string("Colour: ") + names[i], i == b->color ? "current" : "",
+                         [this, busId, i] { undo_.Do(model::MakeSetBusColor(undo_.Document(), busId, i)); }});
+    }
+    items.push_back({"Remove " + b->name, "what fed it goes where it went", [this, busId] {
+                         undo_.Do(model::MakeRemoveBus(undo_.Document(), busId));
+                         SyncWithDocument();
+                     }});
+    picker_.Open(b->name, std::move(items));
+    SDL_StartTextInput(window_);
+    DamageAll();
+}
+
+void DawApp::SendMenu(std::uint32_t trackId, std::uint32_t busId) {
+    const model::Project& doc = undo_.Document();
+    const model::Track* t = doc.FindTrack(trackId);
+    if (t == nullptr) return;
+    std::vector<PickerItem> items;
+    if (busId == 0) {
+        // Add a send: the buses this channel doesn't send to yet.
+        for (const model::MixerBus& b : doc.buses) {
+            if (std::any_of(t->sends.begin(), t->sends.end(), [&](const model::Send& x) { return x.busId == b.id; })) continue;
+            const std::uint32_t id = b.id;
+            items.push_back({"Send to " + b.name, "", [this, trackId, id] {
+                                 undo_.Do(model::MakeAddSend(undo_.Document(), trackId, id, -6.0f));
+                                 SyncWithDocument();
+                             }});
+        }
+        items.push_back({"Send to a new bus", "", [this, trackId] {
+                             const std::uint32_t id = undo_.Document().nextBusId;
+                             undo_.Do(model::MakeAddBus(undo_.Document()));
+                             undo_.Do(model::MakeAddSend(undo_.Document(), trackId, id, -6.0f));
+                             SyncWithDocument();
+                         }});
+        picker_.Open("Add a send from " + t->name, std::move(items));
+    } else {
+        bool pre = false;
+        for (const model::Send& x : t->sends) if (x.busId == busId) pre = x.preFader;
+        items.push_back({pre ? "Post-fader (after the fader and mute)" : "Pre-fader (before the fader and mute)", pre ? "now pre" : "now post",
+                         [this, trackId, busId, pre] {
+                             undo_.Do(model::MakeSetSendPreFader(undo_.Document(), trackId, busId, !pre));
+                             SyncWithDocument();
+                         }});
+        items.push_back({"Remove the send", "", [this, trackId, busId] {
+                             undo_.Do(model::MakeRemoveSend(undo_.Document(), trackId, busId));
+                             SyncWithDocument();
+                         }});
+        picker_.Open(t->name + " send to " + doc.BusName(busId), std::move(items));
+    }
+    SDL_StartTextInput(window_);
+    DamageAll();
+}
 
 void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
     const float s = scale_;
@@ -22,8 +120,9 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
     const float stripW = std::round(theme::Sk().mixerStripWidth * s);
     const float gap = std::round(3 * s);
     const float pad = std::round(6 * s);
-    const std::size_t strips = doc.tracks.size() + 1;
-    const float content = pad * 2 + static_cast<float>(strips) * (stripW + gap) - gap;
+    const float addW = std::round(34 * s);
+    const std::size_t strips = doc.tracks.size() + doc.buses.size() + 1;
+    const float content = pad * 2 + static_cast<float>(strips) * (stripW + gap) + addW;
     mixerScroll_ = ui::ClampScroll(mixerScroll_, content, body.w);
     auto wheel = [this](const ui::PointerEvent& e) {
         if (e.kind == ui::PointerEventKind::Wheel) mixerScroll_ -= e.wheel * theme::Sk().mixerStripWidth * scale_;
@@ -161,11 +260,15 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         const float buttonsH = std::round(22 * s) + std::round(10 * s);
         const float slotH = std::round(24 * s) + std::round(8 * s);
         const float panH = 2 * std::round(13 * s) + std::round(8 * s);
+        const float sendKnobR = std::round(9 * s);
+        const float sendsH = 2 * sendKnobR + small_->LineHeight() + std::round(8 * s);
         float room = strip.Bottom() - y - bottomReserve - faderMin;
         const bool showButtons = room >= buttonsH;
         if (showButtons) room -= buttonsH;
         const bool showSlot = room >= slotH;
         if (showSlot) room -= slotH;
+        const bool showSends = room >= sendsH && (!doc.buses.empty() || !track.sends.empty());
+        if (showSends) room -= sendsH;
         const bool showPan = room >= panH;
 
         // Insert slot: the channel's plugin.
@@ -202,6 +305,77 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
             if (cs == ui::ControlState::Hover) {
                 DrawTooltip(p, slot, track.plugin ? "Click: open the window  -  right-click: remove" : "Click to add a plugin (P)");
             }
+        }
+
+        // Sends: a small knob per bus this channel sends to (drag: level,
+        // double-click: 0 dB, right-click: pre/post or remove), and "+".
+        if (showSends) {
+            // Each cell is as wide as its knob or its label ("send", "pre", a 3-letter bus name).
+            const float cell = std::max(2 * sendKnobR + std::round(6 * s), std::max(small_->Measure("send"), small_->Measure("WWW")) + std::round(8 * s));
+            const std::size_t fit = static_cast<std::size_t>(std::max(1.0f, (strip.w - 10 * s - cell) / cell));
+            float kx = strip.x + 5 * s + cell * 0.5f;
+            const float ky = y + sendKnobR;
+            for (std::size_t si = 0; si < track.sends.size() && si < fit; ++si) {
+                const model::Send& send = track.sends[si];
+                const model::MixerBus* bus = doc.FindBus(send.busId);
+                const ui::Color bc = bus ? theme::PaletteColor(bus->color) : theme::Sk().face;
+                const std::uint32_t busId = send.busId;
+                const std::string tip = "Send to " + doc.BusName(busId) + " " + GainText(send.levelDb) + (send.preFader ? " (pre-fader)" : "") +
+                                        "  -  right-click for pre/post or remove";
+                DrawLabelledKnob(p, ui::MakeWidgetId(kWMixerSend, id, busId), {kx, ky}, sendKnobR, ui::GainDbToFader(send.levelDb), false,
+                                 send.preFader ? theme::Sk().textDim : bc, tip, [this, id, busId](const ui::PointerEvent& e) {
+                                     const model::Track* t = undo_.Document().FindTrack(id);
+                                     if (t == nullptr) return;
+                                     float level = 0.0f;
+                                     for (const model::Send& sv : t->sends) if (sv.busId == busId) level = sv.levelDb;
+                                     switch (e.kind) {
+                                     case ui::PointerEventKind::DragStart: dragStartValue_ = ui::GainDbToFader(level); break;
+                                     case ui::PointerEventKind::Drag: {
+                                         const float v = ui::KnobDragValue(dragStartValue_, e.dy, std::round(200 * scale_), (e.mods & model::kModShift) != 0);
+                                         undo_.Do(model::MakeSetSendLevel(undo_.Document(), id, busId, std::round(ui::FaderToGainDb(v) * 10.0f) / 10.0f), true);
+                                         SyncWithDocument();
+                                         break;
+                                     }
+                                     case ui::PointerEventKind::DoubleClick:
+                                         undo_.Do(model::MakeSetSendLevel(undo_.Document(), id, busId, 0.0f));
+                                         SyncWithDocument();
+                                         break;
+                                     case ui::PointerEventKind::Wheel:
+                                         undo_.Do(model::MakeSetSendLevel(undo_.Document(), id, busId, level + (e.wheel > 0 ? 1.0f : -1.0f)), true);
+                                         SyncWithDocument();
+                                         break;
+                                     case ui::PointerEventKind::RightClick: SendMenu(id, busId); break;
+                                     default: break;
+                                     }
+                                 });
+                std::string label = bus ? bus->name.substr(0, 3) : "?";
+                if (send.preFader) label = "pre";
+                const float lw = small_->Measure(label);
+                small_->Draw(list_, {std::round(kx - lw * 0.5f), ky + sendKnobR + std::round(2 * s)}, label, send.preFader ? theme::Sk().warning : theme::Sk().textDim);
+                kx += cell;
+            }
+            if (track.sends.size() > fit) {
+                const std::string more = "+" + std::to_string(track.sends.size() - fit);
+                small_->Draw(list_, {std::round(kx - small_->Measure(more) * 0.5f), CentredY({kx - cell * 0.5f, y, cell, 2 * sendKnobR}, *small_)}, more,
+                             theme::Sk().textFaint);
+            } else if (track.sends.size() < model::kMaxSendsPerTrack) {
+                // "+": add a send.
+                const ui::Rect plus{std::round(kx - sendKnobR), std::round(ky - sendKnobR), 2 * sendKnobR, 2 * sendKnobR};
+                const ui::WidgetId aid = ui::MakeWidgetId(kWMixerAddSend, id);
+                Interact(aid, plus, [this, id](const ui::PointerEvent& e) {
+                    if (e.kind == ui::PointerEventKind::Click) SendMenu(id, 0);
+                });
+                const ui::ControlState as = pointer_.StateOf(aid);
+                p.FillRound(plus, sendKnobR, as == ui::ControlState::Pressed ? st.wellPressed : (as == ui::ControlState::Hover ? st.wellHover : st.well));
+                const float a = std::round(4 * s);
+                const ui::Color pc = as == ui::ControlState::Normal ? theme::Sk().textDim : theme::Sk().text;
+                p.Line({kx - a, ky}, {kx + a, ky}, std::max(1.5f, 1.5f * s), pc);
+                p.Line({kx, ky - a}, {kx, ky + a}, std::max(1.5f, 1.5f * s), pc);
+                const char* sendLabel = "send";
+                small_->Draw(list_, {std::round(kx - small_->Measure(sendLabel) * 0.5f), ky + sendKnobR + std::round(2 * s)}, sendLabel, theme::Sk().textFaint);
+                if (as == ui::ControlState::Hover) DrawTooltip(p, plus, "Add a send to a bus");
+            }
+            y += sendsH;
         }
 
         // Pan knob, unless the strip is too short to keep a usable fader
@@ -284,9 +458,168 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& body) {
         const std::string db = GainText(track.gainDb);
         const float dw = small_->Measure(db);
         small_->Draw(list_, {std::round(strip.x + (strip.w - dw) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::Sk().textDim);
-        const char* route = "> Master";
-        const float rw = small_->Measure(route);
-        small_->Draw(list_, {std::round(strip.x + (strip.w - rw) * 0.5f), strip.Bottom() - std::round(18 * s)}, route, theme::Sk().textFaint);
+        // Route: click to send the channel to Master or a bus.
+        {
+            const ui::Rect rr{strip.x + 4 * s, strip.Bottom() - std::round(22 * s), strip.w - 8 * s, std::round(18 * s)};
+            const ui::WidgetId rid = ui::MakeWidgetId(kWMixerRoute, id);
+            Interact(rid, rr, [this, id](const ui::PointerEvent& e) {
+                if (e.kind == ui::PointerEventKind::Click) ChooseRoute(id, 0);
+            });
+            const ui::ControlState rs = pointer_.StateOf(rid);
+            if (rs != ui::ControlState::Normal) p.FillRound(rr, 4 * s, rs == ui::ControlState::Pressed ? st.wellPressed : st.wellHover);
+            const std::string route = FitText(*small_, "> " + doc.BusName(track.outputBus), rr.w - 4 * s);
+            small_->Draw(list_, {std::round(rr.x + (rr.w - small_->Measure(route)) * 0.5f), CentredY(rr, *small_)}, route,
+                         track.outputBus == model::kMasterBus ? theme::Sk().textFaint : theme::Sk().text);
+            if (rs == ui::ControlState::Hover) DrawTooltip(p, rr, "Where this channel goes: click to route it to Master or a bus");
+        }
+    }
+
+    // Bus strips.
+    for (std::size_t bi = 0; bi < doc.buses.size(); ++bi) {
+        const model::MixerBus& bus = doc.buses[bi];
+        const ui::Rect strip{x, body.y + pad, stripW, body.h - 2 * pad};
+        x += stripW + gap;
+        if (strip.Right() < body.x || strip.x > body.Right()) continue;
+        const std::uint32_t bid = bus.id;
+        const ui::Color color = theme::PaletteColor(bus.color);
+        const ui::WidgetId sid = ui::MakeWidgetId(kWMixerBusStrip, bid);
+        Interact(sid, strip, [this, bid, wheel](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::RightClick) BusMenu(bid);
+            wheel(e);
+        });
+        // Bus strips use the header shade, so they read as a separate group.
+        const ui::ControlState bs = pointer_.StateOf(sid);
+        p.FillRound(strip, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s,
+                    bs == ui::ControlState::Normal ? theme::Sk().panelHeader : MixColor(theme::Sk().panelHeader, theme::Sk().rowHover, 0.6f));
+        float y = strip.y + std::round(5 * s);
+        p.FillRound({strip.x + 6 * s, y, strip.w - 12 * s, std::round(3 * s)}, s, bus.muted ? theme::WithAlpha(color, 90) : color);
+        y += std::round(7 * s);
+        // Name: double-click to rename; right-click the strip for colour or remove.
+        const ui::Rect nameR{strip.x + 3 * s, y - 2 * s, strip.w - 6 * s, smallBold_->LineHeight() + 4 * s};
+        const ui::WidgetId nid = ui::MakeWidgetId(kWMixerBusName, bid);
+        Interact(nid, nameR, [this, bid](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::DoubleClick) {
+                picker_.OpenText("Bus name", undo_.Document().BusName(bid), [this, bid](const std::string& typed) {
+                    undo_.Do(model::MakeRenameBus(undo_.Document(), bid, typed));
+                    DamageAll();
+                });
+                SDL_StartTextInput(window_);
+                DamageAll();
+            }
+            if (e.kind == ui::PointerEventKind::RightClick) BusMenu(bid);
+        });
+        if (pointer_.StateOf(nid) != ui::ControlState::Normal) p.FillRound(nameR, 3 * s, st.wellHover);
+        const std::string name = FitText(*smallBold_, bus.name, strip.w - 10 * s);
+        smallBold_->Draw(list_, {std::round(strip.x + (strip.w - smallBold_->Measure(name)) * 0.5f), y}, name,
+                         bus.muted ? theme::Sk().textDim : theme::Sk().text);
+        if (pointer_.StateOf(nid) == ui::ControlState::Hover) DrawTooltip(p, nameR, "Double-click to rename - right-click for colour or remove");
+        y += smallBold_->LineHeight() + std::round(6 * s);
+        const char* kind = "BUS";
+        small_->Draw(list_, {std::round(strip.x + (strip.w - small_->Measure(kind)) * 0.5f), y}, kind, theme::Sk().textFaint);
+        y += small_->LineHeight() + std::round(6 * s);
+
+        const float bottomH = std::round(36 * s);
+        const float r = std::round(13 * s);
+        const bool showPan = strip.Bottom() - y - bottomH - std::round(70 * s) >= 2 * r + std::round(8 * s) + std::round(32 * s);
+        if (showPan) {
+            DrawLabelledKnob(p, ui::MakeWidgetId(kWMixerBusPan, bid), {strip.x + strip.w * 0.5f, y + r}, r, (bus.pan + 1.0f) * 0.5f, true, color,
+                             "Pan " + PanText(bus.pan), [this, bid](const ui::PointerEvent& e) {
+                                 const model::MixerBus* b = undo_.Document().FindBus(bid);
+                                 if (b == nullptr) return;
+                                 switch (e.kind) {
+                                 case ui::PointerEventKind::DragStart: dragStartValue_ = (b->pan + 1.0f) * 0.5f; break;
+                                 case ui::PointerEventKind::Drag: {
+                                     float pan = ui::KnobDragValue(dragStartValue_, e.dy, std::round(160 * scale_), (e.mods & model::kModShift) != 0) * 2.0f - 1.0f;
+                                     if (std::fabs(pan) < 0.02f) pan = 0.0f;
+                                     undo_.Do(model::MakeSetBusPan(undo_.Document(), bid, std::round(pan * 100.0f) / 100.0f), true);
+                                     SyncWithDocument();
+                                     break;
+                                 }
+                                 case ui::PointerEventKind::DoubleClick:
+                                     undo_.Do(model::MakeSetBusPan(undo_.Document(), bid, 0.0f));
+                                     SyncWithDocument();
+                                     break;
+                                 default: break;
+                                 }
+                             });
+            y += 2 * r + std::round(8 * s);
+            // Mute.
+            const ui::Rect mb{strip.x + 5 * s, y, strip.w - 10 * s, std::round(22 * s)};
+            const ui::WidgetId mid = ui::MakeWidgetId(kWMixerBusMute, bid);
+            Interact(mid, mb, [this, bid](const ui::PointerEvent& e) {
+                if (e.kind != ui::PointerEventKind::Click) return;
+                const model::MixerBus* b = undo_.Document().FindBus(bid);
+                if (b == nullptr) return;
+                undo_.Do(model::MakeSetBusMute(undo_.Document(), bid, !b->muted));
+                SyncWithDocument();
+            });
+            ui::ControlStyle mbs = st;
+            mbs.radius = 4 * s;
+            ui::DrawToggle(p, *smallBold_, mb, "M", bus.muted, theme::Sk().warning, pointer_.StateOf(mid), true, mbs);
+            y += mb.h + std::round(10 * s);
+        }
+        const ui::Rect area{strip.x + 6 * s, y, strip.w - 12 * s, strip.Bottom() - bottomH - y - std::round(4 * s)};
+        const std::size_t slot = doc.tracks.size() + bi;
+        if (area.h > 24 * s) {
+            const float l = slot * 2 + 1 < trackLevels_.size() ? trackLevels_[slot * 2] : 0.0f;
+            const float rr = slot * 2 + 1 < trackLevels_.size() ? trackLevels_[slot * 2 + 1] : 0.0f;
+            const float peak = slot < trackPeaks_.size() ? trackPeaks_[slot].Value() : 0.0f;
+            drawFaderAndMeter(area, bus.gainDb, l, rr, peak, color, ui::MakeWidgetId(kWMixerBusFader, bid),
+                              faderHandler([this, bid] {
+                                  const model::MixerBus* b = undo_.Document().FindBus(bid);
+                                  return b ? b->gainDb : 0.0f;
+                              },
+                                           [this, bid](float db) {
+                                               undo_.Do(model::MakeSetBusGain(undo_.Document(), bid, db), true);
+                                               SyncWithDocument();
+                                           },
+                                           [this, bid] {
+                                               undo_.Do(model::MakeSetBusGain(undo_.Document(), bid, 0.0f));
+                                               SyncWithDocument();
+                                           },
+                                           [this, bid](int d) {
+                                               const model::MixerBus* b = undo_.Document().FindBus(bid);
+                                               if (b == nullptr) return;
+                                               undo_.Do(model::MakeSetBusGain(undo_.Document(), bid, b->gainDb + static_cast<float>(d)), true);
+                                               SyncWithDocument();
+                                           },
+                                           area),
+                              bus.name + " " + GainText(bus.gainDb) + "  -  double-click for 0 dB");
+        }
+        const std::string db = GainText(bus.gainDb);
+        small_->Draw(list_, {std::round(strip.x + (strip.w - small_->Measure(db)) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::Sk().textDim);
+        const ui::Rect rr{strip.x + 4 * s, strip.Bottom() - std::round(22 * s), strip.w - 8 * s, std::round(18 * s)};
+        const ui::WidgetId rid = ui::MakeWidgetId(kWMixerBusRoute, bid);
+        Interact(rid, rr, [this, bid](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) ChooseRoute(0, bid);
+        });
+        const ui::ControlState rs = pointer_.StateOf(rid);
+        if (rs != ui::ControlState::Normal) p.FillRound(rr, 4 * s, rs == ui::ControlState::Pressed ? st.wellPressed : st.wellHover);
+        const std::string route = FitText(*small_, "> " + doc.BusName(bus.outputBus), rr.w - 4 * s);
+        small_->Draw(list_, {std::round(rr.x + (rr.w - small_->Measure(route)) * 0.5f), CentredY(rr, *small_)}, route,
+                     bus.outputBus == model::kMasterBus ? theme::Sk().textFaint : theme::Sk().text);
+        if (rs == ui::ControlState::Hover) DrawTooltip(p, rr, "Where this bus goes: Master or another bus");
+    }
+
+    // Add a bus.
+    {
+        const ui::Rect add{x, body.y + pad, addW, body.h - 2 * pad};
+        const ui::WidgetId aid = ui::MakeWidgetId(kWMixerAddBus);
+        Interact(aid, add, [this, wheel](const ui::PointerEvent& e) {
+            if (e.kind == ui::PointerEventKind::Click) {
+                undo_.Do(model::MakeAddBus(undo_.Document()));
+                SyncWithDocument();
+            }
+            wheel(e);
+        });
+        const ui::ControlState as = pointer_.StateOf(aid);
+        p.FillRound(add, (theme::Sk().panelRadius * theme::Sk().radiusScale) * s,
+                    as == ui::ControlState::Pressed ? st.wellPressed : (as == ui::ControlState::Hover ? theme::Sk().rowHover : theme::Sk().rowAlt));
+        const float cx = add.x + add.w * 0.5f, cy = add.y + std::round(22 * s), a = std::round(6 * s);
+        const ui::Color pc = as == ui::ControlState::Normal ? theme::Sk().textDim : theme::Sk().text;
+        p.Line({cx - a, cy}, {cx + a, cy}, std::max(1.5f, 2 * s), pc);
+        p.Line({cx, cy - a}, {cx, cy + a}, std::max(1.5f, 2 * s), pc);
+        if (as == ui::ControlState::Hover) DrawTooltip(p, add, "Add a bus");
     }
 
     if (content > body.w) {

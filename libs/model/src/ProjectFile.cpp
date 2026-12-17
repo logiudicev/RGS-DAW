@@ -94,7 +94,7 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
         return;
     }
     r.RejectUnknown(j, path, {"id", "name", "source", "toneHz", "stereo", "inputChannel", "gainDb", "pan", "muted",
-                              "armed", "monitoring", "take", "plugin", "color"});
+                              "armed", "monitoring", "take", "plugin", "color", "output", "sends"});
     std::int64_t id = 0;
     if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, id)) t.id = static_cast<std::uint32_t>(id);
     if (r.String(r.Get(j, path, "name", true), path + "/name", t.name) && t.name.empty()) r.Error(path + "/name", "must not be empty");
@@ -118,6 +118,29 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     r.Bool(r.Get(j, path, "monitoring", false), path + "/monitoring", t.monitoring);
     std::int64_t color = 0;
     if (r.Integer(r.Get(j, path, "color", false), path + "/color", 0, 255, color)) t.color = static_cast<std::uint8_t>(color);
+    std::int64_t out = 0;
+    if (r.Integer(r.Get(j, path, "output", false), path + "/output", 0, 0xFFFFFFFF, out)) t.outputBus = static_cast<std::uint32_t>(out);
+    if (const Json* sends = r.Get(j, path, "sends", false)) {
+        if (!sends->is_array() || sends->size() > kMaxSendsPerTrack) {
+            r.Error(path + "/sends", "must be an array of at most 8 sends");
+        } else {
+            for (std::size_t i = 0; i < sends->size(); ++i) {
+                const std::string sp = path + "/sends/" + std::to_string(i);
+                const Json& sj = (*sends)[i];
+                if (!sj.is_object()) {
+                    r.Error(sp, "must be an object");
+                    continue;
+                }
+                r.RejectUnknown(sj, sp, {"bus", "levelDb", "pre"});
+                Send send;
+                std::int64_t bus = 0;
+                if (r.Integer(r.Get(sj, sp, "bus", true), sp + "/bus", 1, 0xFFFFFFFF, bus)) send.busId = static_cast<std::uint32_t>(bus);
+                r.Number(r.Get(sj, sp, "levelDb", false), sp + "/levelDb", static_cast<double>(kMinGainDb), static_cast<double>(kMaxGainDb), send.levelDb);
+                r.Bool(r.Get(sj, sp, "pre", false), sp + "/pre", send.preFader);
+                t.sends.push_back(send);
+            }
+        }
+    }
     std::string take;
     if (r.String(r.Get(j, path, "take", false), path + "/take", take)) {
         if (IsValidProjectRelativePath(take)) t.take = take;
@@ -393,6 +416,57 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
 
 } // namespace
 
+namespace {
+
+// Buses, then checks that every output and send points at a bus that exists
+// and that bus outputs don't loop.
+void ReadMixer(Reader& r, const Json& root, Project& p) {
+    std::int64_t next = 1;
+    if (r.Integer(r.Get(root, "", "nextBusId", false), "/nextBusId", 1, 0xFFFFFFFF, next)) p.nextBusId = static_cast<std::uint32_t>(next);
+    if (const Json* buses = r.Get(root, "", "buses", false)) {
+        if (!buses->is_array() || buses->size() > kMaxBuses) {
+            r.Error("/buses", "must be an array of at most 64 buses");
+        } else {
+            for (std::size_t i = 0; i < buses->size(); ++i) {
+                const std::string path = "/buses/" + std::to_string(i);
+                const Json& j = (*buses)[i];
+                if (!j.is_object()) {
+                    r.Error(path, "must be an object");
+                    continue;
+                }
+                r.RejectUnknown(j, path, {"id", "name", "color", "gainDb", "pan", "muted", "output"});
+                MixerBus b;
+                std::int64_t v = 0;
+                if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) b.id = static_cast<std::uint32_t>(v);
+                if (b.id != 0 && p.FindBus(b.id) != nullptr) r.Error(path + "/id", "duplicate bus id");
+                if (b.id >= p.nextBusId) r.Error(path + "/id", "must be below nextBusId");
+                if (r.String(r.Get(j, path, "name", true), path + "/name", b.name) && b.name.empty()) r.Error(path + "/name", "must not be empty");
+                if (r.Integer(r.Get(j, path, "color", false), path + "/color", 0, 255, v)) b.color = static_cast<std::uint8_t>(v);
+                r.Number(r.Get(j, path, "gainDb", false), path + "/gainDb", static_cast<double>(kMinGainDb), static_cast<double>(kMaxGainDb), b.gainDb);
+                r.Number(r.Get(j, path, "pan", false), path + "/pan", -1.0, 1.0, b.pan);
+                r.Bool(r.Get(j, path, "muted", false), path + "/muted", b.muted);
+                if (r.Integer(r.Get(j, path, "output", false), path + "/output", 0, 0xFFFFFFFF, v)) b.outputBus = static_cast<std::uint32_t>(v);
+                p.buses.push_back(std::move(b));
+            }
+        }
+    }
+    auto exists = [&](std::uint32_t id) { return id == kMasterBus || p.FindBus(id) != nullptr; };
+    for (std::size_t i = 0; i < p.buses.size(); ++i) {
+        const std::string path = "/buses/" + std::to_string(i) + "/output";
+        if (!exists(p.buses[i].outputBus)) r.Error(path, "no bus with id " + std::to_string(p.buses[i].outputBus));
+        else if (p.buses[i].outputBus != kMasterBus && p.BusReaches(p.buses[i].outputBus, p.buses[i].id)) r.Error(path, "routing loops back to this bus");
+    }
+    for (std::size_t i = 0; i < p.tracks.size(); ++i) {
+        const std::string path = "/tracks/" + std::to_string(i);
+        if (!exists(p.tracks[i].outputBus)) r.Error(path + "/output", "no bus with id " + std::to_string(p.tracks[i].outputBus));
+        for (std::size_t k = 0; k < p.tracks[i].sends.size(); ++k) {
+            if (p.FindBus(p.tracks[i].sends[k].busId) == nullptr) r.Error(path + "/sends/" + std::to_string(k) + "/bus", "no bus with that id");
+        }
+    }
+}
+
+} // namespace
+
 std::string WriteProjectJson(const Project& p) {
     Json root;
     root["schemaVersion"] = kProjectSchemaVersion;
@@ -419,6 +493,16 @@ std::string WriteProjectJson(const Project& p) {
         if (t.take) j["take"] = *t.take;
         if (t.plugin) j["plugin"] = Json{{"path", t.plugin->path}, {"id", t.plugin->pluginId}, {"name", t.plugin->name}};
         j["color"] = t.color;
+        if (t.outputBus != kMasterBus) j["output"] = t.outputBus;
+        if (!t.sends.empty()) {
+            Json sends = Json::array();
+            for (const Send& send : t.sends) {
+                Json sj{{"bus", send.busId}, {"levelDb", send.levelDb}};
+                if (send.preFader) sj["pre"] = true;
+                sends.push_back(std::move(sj));
+            }
+            j["sends"] = std::move(sends);
+        }
         tracks.push_back(std::move(j));
     }
     root["tracks"] = std::move(tracks);
@@ -480,6 +564,14 @@ std::string WriteProjectJson(const Project& p) {
                  {"loopEndBeat", p.markers.loopEndBeat}};
     if (p.markers.endBeat) markers["endBeat"] = *p.markers.endBeat;
     root["markers"] = std::move(markers);
+    root["nextBusId"] = p.nextBusId;
+    Json buses = Json::array();
+    for (const MixerBus& b : p.buses) {
+        Json j{{"id", b.id}, {"name", b.name}, {"color", b.color}, {"gainDb", b.gainDb}, {"pan", b.pan}, {"muted", b.muted}};
+        if (b.outputBus != kMasterBus) j["output"] = b.outputBus;
+        buses.push_back(std::move(j));
+    }
+    if (!buses.empty()) root["buses"] = std::move(buses);
     return root.dump(2) + "\n";
 }
 
@@ -499,7 +591,7 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
         return result;
     }
     r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks", "tempo", "masterGainDb", "timeSignature", "key",
-                               "nextPatternId", "patterns", "nextClipId", "clips", "lanes", "markers"});
+                               "nextPatternId", "patterns", "nextClipId", "clips", "lanes", "markers", "nextBusId", "buses"});
 
     Project p;
     p.tracks.clear();
@@ -524,6 +616,7 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
         }
     }
     ReadArrangement(r, root, p);
+    ReadMixer(r, root, p);
     if (result.errors.empty()) result.project = std::move(p);
     return result;
 }

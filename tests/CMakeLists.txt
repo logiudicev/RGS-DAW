@@ -13,6 +13,7 @@ add_executable(rgsdaw_unit_tests
     unit/ui/TestControls.cpp
     unit/audio/TestEngine.cpp
     unit/audio/TestEngineSequencing.cpp
+    unit/audio/TestEngineBuses.cpp
     unit/audio/TestRecording.cpp
     unit/model/TestUndoStack.cpp
     unit/model/TestCommands.cpp
@@ -23,6 +24,7 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestSongKeys.cpp
     unit/model/TestNoteSelection.cpp
     unit/model/TestPlaylistEdits.cpp
+    unit/model/TestMixerRouting.cpp
     unit/model/TestArrangement.cpp
     unit/daw/TestMainLayout.cpp
     unit/daw/TestSkin.cpp

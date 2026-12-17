@@ -673,6 +673,36 @@ void DawApp::PushGraph() {
         node.meterSlot = static_cast<std::uint32_t>(graph->tracks.size()); // = row index
         graph->tracks.push_back(node);
     }
+    // Mixer buses, feeders first; meter slots after the channels, in Mixer order.
+    const model::Project& doc = undo_.Document();
+    const std::vector<std::uint32_t> order = doc.BusOrder();
+    auto indexOf = [&](std::uint32_t busId) -> std::int32_t {
+        for (std::size_t i = 0; i < order.size(); ++i) if (order[i] == busId) return static_cast<std::int32_t>(i);
+        return -1;
+    };
+    for (std::uint32_t busId : order) {
+        const model::MixerBus* b = doc.FindBus(busId);
+        audio::BusNode bus;
+        bus.id = busId;
+        bus.gain = DbToLinear(b->gainDb);
+        bus.pan = b->pan;
+        bus.muted = b->muted;
+        bus.outputIndex = b->outputBus == model::kMasterBus ? -1 : indexOf(b->outputBus);
+        for (std::size_t i = 0; i < doc.buses.size(); ++i) {
+            if (doc.buses[i].id == busId) bus.meterSlot = static_cast<std::uint32_t>(doc.tracks.size() + i);
+        }
+        if (bus.meterSlot >= audio::kMaxTrackMeters) bus.meterSlot = 0xFFFFFFFFu;
+        graph->buses.push_back(std::move(bus));
+    }
+    for (audio::TrackNode& node : graph->tracks) {
+        const model::Track* t = doc.FindTrack(node.id);
+        if (t == nullptr) continue;
+        node.outputIndex = t->outputBus == model::kMasterBus ? -1 : indexOf(t->outputBus);
+        for (const model::Send& send : t->sends) {
+            const std::int32_t at = indexOf(send.busId);
+            if (at >= 0) node.sends.push_back({at, DbToLinear(send.levelDb), send.preFader, -1.0f});
+        }
+    }
     // What plays: the Playlist (song mode) or the selected pattern, looped.
     scheduledSongMode_ = songMode_;
     scheduledPattern_ = controller_.SelectedPattern();
@@ -1081,7 +1111,8 @@ void DawApp::UpdateMeter(double now) {
     masterPeakR_.Update(meterRight_, static_cast<float>(dt));
     // Track meters (same fall-off) and their peak holds, redrawn with the rows.
     bool tracksChanged = false;
-    const std::size_t trackCount = std::min<std::size_t>(undo_.Document().tracks.size(), audio::kMaxTrackMeters);
+    // Slots: channels by row, then buses in Mixer order.
+    const std::size_t trackCount = std::min<std::size_t>(undo_.Document().tracks.size() + undo_.Document().buses.size(), audio::kMaxTrackMeters);
     for (std::size_t i = 0; i < trackCount; ++i) {
         const audio::MeterReading r = engine_.ReadTrackMeter(static_cast<std::uint32_t>(i));
         for (std::size_t c = 0; c < 2; ++c) {

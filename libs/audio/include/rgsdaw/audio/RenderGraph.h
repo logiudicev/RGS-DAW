@@ -87,6 +87,14 @@ PanGains StereoBalanceGains(float pan) noexcept;
 
 inline constexpr std::uint32_t kMaxTrackMeters = 256;
 
+// A channel's send to a bus.
+struct SendNode {
+    std::int32_t busIndex = -1;  // index into RenderGraph::buses
+    float gain = 1.0f;           // linear send level
+    bool preFader = false;       // before the channel's fader and mute (pan still applies)
+    float appliedGain = -1.0f;   // audio thread: ramp state, carried over by track id and bus index
+};
+
 struct TrackNode {
     std::uint32_t id = 0;          // stable across graphs: carries state over on swap
     SourceKind source = SourceKind::TestTone;
@@ -107,10 +115,27 @@ struct TrackNode {
     // Sequenced: the tone plays only these notes and the take only in these
     // regions. Null: the tone plays all the time and the take from frame 0.
     std::shared_ptr<const TrackSchedule> schedule;
+    // Where the post-fader output goes: -1 = Master, else an index into buses.
+    std::int32_t outputIndex = -1;
+    std::vector<SendNode> sends;
 
     // Audio-thread state, carried over from the previous graph by id.
     double phase = 0.0;
     float appliedGain = -1.0f;     // gain actually applied last block (-1 = not yet)
+    PanGains appliedPan{-1.0f, -1.0f};
+};
+
+// A mixer bus: sums what is routed and sent to it, then fader, pan, mute and
+// meter, then feeds Master or another bus that comes later in `buses`.
+struct BusNode {
+    std::uint32_t id = 0;
+    float gain = 1.0f;
+    float pan = 0.0f;              // balance
+    bool muted = false;
+    std::int32_t outputIndex = -1; // -1 = Master, else a LATER index into buses
+    std::uint32_t meterSlot = 0xFFFFFFFFu;
+    std::vector<float> left, right; // sized maxBlockFrames by Prepare()
+    // Audio-thread state, carried over by id.
     PanGains appliedPan{-1.0f, -1.0f};
 };
 
@@ -128,6 +153,7 @@ struct RenderGraph {
     std::uint64_t loopStart = 0;
     std::uint64_t loopEnd = 0;
     std::vector<TrackNode> tracks;
+    std::vector<BusNode> buses;          // mixing order: each bus before any bus it feeds
     std::vector<float> scratchLeft;      // sized maxBlockFrames by Prepare()
     std::vector<float> scratchRight;
 
@@ -135,6 +161,10 @@ struct RenderGraph {
     void Prepare() {
         scratchLeft.assign(maxBlockFrames, 0.0f);
         scratchRight.assign(maxBlockFrames, 0.0f);
+        for (BusNode& b : buses) {
+            b.left.assign(maxBlockFrames, 0.0f);
+            b.right.assign(maxBlockFrames, 0.0f);
+        }
     }
 };
 

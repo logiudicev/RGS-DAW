@@ -84,6 +84,21 @@ std::unique_ptr<Edit> MakeSliceClip(const Project& project, std::uint32_t clipId
 std::unique_ptr<Edit> MakeSetClipsMuted(const Project& project, const std::vector<std::uint32_t>& ids, bool muted);
 std::unique_ptr<Edit> MakeSetLane(const Project& project, std::uint32_t index, PlaylistLane lane, std::string mergeKey = {});
 std::unique_ptr<Edit> MakeSetMarkers(const Project& project, SongMarkers markers, std::string mergeKey = {});
+// Mixer buses and sends. Routing that would loop is refused (null).
+// Removing a bus reroutes what fed it to where it went and drops sends to it.
+std::unique_ptr<Edit> MakeAddBus(const Project& project, std::string name = {});
+std::unique_ptr<Edit> MakeRemoveBus(const Project& project, std::uint32_t busId);
+std::unique_ptr<Edit> MakeRenameBus(const Project& project, std::uint32_t busId, std::string name);
+std::unique_ptr<Edit> MakeSetBusColor(const Project& project, std::uint32_t busId, std::uint8_t color);
+std::unique_ptr<Edit> MakeSetBusGain(const Project& project, std::uint32_t busId, float gainDb);
+std::unique_ptr<Edit> MakeSetBusPan(const Project& project, std::uint32_t busId, float pan);
+std::unique_ptr<Edit> MakeSetBusMute(const Project& project, std::uint32_t busId, bool muted);
+std::unique_ptr<Edit> MakeSetBusOutput(const Project& project, std::uint32_t busId, std::uint32_t target);
+std::unique_ptr<Edit> MakeSetTrackOutput(const Project& project, std::uint32_t trackId, std::uint32_t target);
+std::unique_ptr<Edit> MakeAddSend(const Project& project, std::uint32_t trackId, std::uint32_t busId, float levelDb = 0.0f);
+std::unique_ptr<Edit> MakeRemoveSend(const Project& project, std::uint32_t trackId, std::uint32_t busId);
+std::unique_ptr<Edit> MakeSetSendLevel(const Project& project, std::uint32_t trackId, std::uint32_t busId, float levelDb);
+std::unique_ptr<Edit> MakeSetSendPreFader(const Project& project, std::uint32_t trackId, std::uint32_t busId, bool pre);
 std::unique_ptr<Edit> MakeSetTrackColor(const Project& project, std::uint32_t trackId, std::uint8_t color);
 std::unique_ptr<Edit> MakeSetTake(const Project& project, std::uint32_t trackId, std::optional<std::string> take);
 

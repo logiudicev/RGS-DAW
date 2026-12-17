@@ -25,6 +25,30 @@ enum class TrackSource : std::uint8_t {
     Input,    // a device input: mono (one channel) or stereo (inputs 1+2)
 };
 
+// A send from a channel to a mixer bus, alongside its main output.
+struct Send {
+    std::uint32_t busId = 0;
+    float levelDb = 0.0f;
+    bool preFader = false; // taken before the channel's fader and mute
+    bool operator==(const Send&) const = default;
+};
+
+// A mixer bus (FL Studio's insert): it sums what is routed and sent to it,
+// then feeds Master or another bus.
+struct MixerBus {
+    std::uint32_t id = 0;
+    std::string name;
+    std::uint8_t color = 0;
+    float gainDb = 0.0f;
+    float pan = 0.0f;
+    bool muted = false;
+    std::uint32_t outputBus = 0; // 0 = Master
+    bool operator==(const MixerBus&) const = default;
+};
+inline constexpr std::uint32_t kMasterBus = 0;
+inline constexpr std::size_t kMaxBuses = 64;
+inline constexpr std::size_t kMaxSendsPerTrack = 8;
+
 struct Track {
     std::uint32_t id = 0;
     std::string name;
@@ -40,6 +64,8 @@ struct Track {
     std::optional<std::string> take; // recorded WAV file, played when not armed
     std::optional<PluginRef> plugin;
     std::uint8_t color = 0;         // index into the UI's channel palette
+    std::uint32_t outputBus = kMasterBus; // where the channel's fader output goes
+    std::vector<Send> sends;
     bool operator==(const Track&) const = default;
 
     // "Mono in 1", "Stereo in 1+2", "Test tone 220 Hz"
@@ -135,6 +161,8 @@ struct Project {
     std::uint32_t nextClipId = 1;
     std::vector<PlaylistLane> lanes; // by lane index; may be shorter than the lanes in use
     SongMarkers markers;
+    std::vector<MixerBus> buses;      // in Mixer order
+    std::uint32_t nextBusId = 1;
     bool operator==(const Project&) const = default;
 
     // The header for lane `index` (defaults when it has none).
@@ -145,6 +173,16 @@ struct Project {
     // True if `clip` should sound: not muted, its lane not muted, and if any
     // lane is soloed, its lane is one of them.
     bool ClipAudible(const Clip& clip) const noexcept;
+
+    MixerBus* FindBus(std::uint32_t id) noexcept;
+    const MixerBus* FindBus(std::uint32_t id) const noexcept;
+    // "Master" or the bus's name.
+    std::string BusName(std::uint32_t id) const;
+    // True if audio from bus `from` reaches bus `to` through bus outputs
+    // (a bus reaches itself). Routing `to` into `from` would then loop.
+    bool BusReaches(std::uint32_t from, std::uint32_t to) const noexcept;
+    // Buses in the order the engine mixes them: every bus before the bus it feeds.
+    std::vector<std::uint32_t> BusOrder() const;
 
     Pattern* FindPattern(std::uint32_t id) noexcept;
     const Pattern* FindPattern(std::uint32_t id) const noexcept;

@@ -80,6 +80,8 @@ private:
                                      std::uint32_t frames, float* out) noexcept RGSDAW_NONBLOCKING;
     static bool RenderScheduledAudio(const TrackSchedule& s, const Clip& take, double sampleRate, std::uint64_t position,
                                      std::uint32_t frames, float* outL, float* outR) noexcept RGSDAW_NONBLOCKING;
+    static void AddSend(RenderGraph& graph, SendNode& send, const float* srcL, const float* srcR, PanGains pan,
+                        std::uint32_t frames) noexcept RGSDAW_NONBLOCKING;
     static void StoreMax(std::atomic<float>& target, float value) noexcept RGSDAW_NONBLOCKING;
 
     static constexpr std::size_t kQueueSize = 64;

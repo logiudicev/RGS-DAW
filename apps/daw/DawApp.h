@@ -322,6 +322,10 @@ private:
     double plRulerDragStart_ = 0.0;
     std::optional<PanelId> focusPanel_;              // the panel clicked last: its keys apply
     void DrawPlaylistToolbar(ui::Painter& p, const ui::Rect& r);
+    // Mixer routing: a picker of where a channel (trackId) or bus (busId) can go.
+    void ChooseRoute(std::uint32_t trackId, std::uint32_t busId);
+    void BusMenu(std::uint32_t busId);
+    void SendMenu(std::uint32_t trackId, std::uint32_t busId);
     void DrawToolIcon(ui::Painter& p, PlaylistTool tool, const ui::Rect& r, ui::Color c);
     // Adds a clip; with a mergeKey, edits with the same key are one undo step (a paint stroke).
     void PlaceClipAt(model::ClipKind kind, std::uint32_t patternId, std::uint32_t trackId, std::uint32_t lane, double beat, bool select,

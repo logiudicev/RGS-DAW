@@ -5,6 +5,7 @@
 #include "rgsdaw/model/Project.h"
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <cstdio>
 
@@ -101,6 +102,55 @@ bool Project::ClipAudible(const Clip& clip) const noexcept {
     if (lane.muted) return false;
     const bool anySolo = std::any_of(lanes.begin(), lanes.end(), [](const PlaylistLane& l) { return l.solo; });
     return !anySolo || lane.solo;
+}
+
+MixerBus* Project::FindBus(std::uint32_t id) noexcept {
+    for (MixerBus& b : buses) if (b.id == id) return &b;
+    return nullptr;
+}
+
+const MixerBus* Project::FindBus(std::uint32_t id) const noexcept {
+    for (const MixerBus& b : buses) if (b.id == id) return &b;
+    return nullptr;
+}
+
+std::string Project::BusName(std::uint32_t id) const {
+    if (id == kMasterBus) return "Master";
+    const MixerBus* b = FindBus(id);
+    return b ? b->name : "Master";
+}
+
+bool Project::BusReaches(std::uint32_t from, std::uint32_t to) const noexcept {
+    // Follow outputs; a well-formed project has no loops, but stop anyway.
+    std::uint32_t at = from;
+    for (std::size_t hops = 0; hops <= buses.size() + 1; ++hops) {
+        if (at == to) return true;
+        if (at == kMasterBus) return false;
+        const MixerBus* b = FindBus(at);
+        if (b == nullptr) return false;
+        at = b->outputBus;
+    }
+    return false;
+}
+
+std::vector<std::uint32_t> Project::BusOrder() const {
+    // Depth of each bus = hops to Master; deeper buses mix first.
+    std::vector<std::pair<std::size_t, std::uint32_t>> depth;
+    for (std::size_t i = 0; i < buses.size(); ++i) {
+        std::size_t d = 0;
+        std::uint32_t at = buses[i].outputBus;
+        while (at != kMasterBus && d <= buses.size()) {
+            const MixerBus* b = FindBus(at);
+            if (b == nullptr) break;
+            at = b->outputBus;
+            ++d;
+        }
+        depth.push_back({d, buses[i].id});
+    }
+    std::stable_sort(depth.begin(), depth.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<std::uint32_t> order;
+    for (const auto& [d, id] : depth) order.push_back(id);
+    return order;
 }
 
 // --- Snapshot edit -----------------------------------------------------------------
@@ -533,6 +583,133 @@ std::unique_ptr<Edit> MakeSetMarkers(const Project& project, SongMarkers markers
     if (o.loop != markers.loop) what = markers.loop ? "Loop on" : "Loop off";
     else if (o.loopStartBeat != markers.loopStartBeat || o.loopEndBeat != markers.loopEndBeat) what = "Set loop region";
     return Snapshot(project, std::move(after), what, std::move(mergeKey));
+}
+
+// --- Mixer buses and sends -----------------------------------------------------------
+
+std::unique_ptr<Edit> MakeAddBus(const Project& project, std::string name) {
+    if (project.buses.size() >= kMaxBuses) return nullptr;
+    Project after = project;
+    MixerBus b;
+    b.id = after.nextBusId++;
+    b.name = name.empty() ? "Bus " + std::to_string(b.id) : std::move(name);
+    b.color = static_cast<std::uint8_t>((b.id + 3) % 8);
+    after.buses.push_back(b);
+    return Snapshot(project, std::move(after), "Add " + b.name);
+}
+
+std::unique_ptr<Edit> MakeRemoveBus(const Project& project, std::uint32_t busId) {
+    const MixerBus* gone = project.FindBus(busId);
+    if (gone == nullptr) return nullptr;
+    Project after = project;
+    const std::uint32_t downstream = gone->outputBus;
+    // What fed the bus now feeds where the bus went; sends to it are dropped.
+    for (Track& t : after.tracks) {
+        if (t.outputBus == busId) t.outputBus = downstream;
+        std::erase_if(t.sends, [&](const Send& s) { return s.busId == busId; });
+    }
+    for (MixerBus& b : after.buses) if (b.outputBus == busId) b.outputBus = downstream;
+    std::erase_if(after.buses, [&](const MixerBus& b) { return b.id == busId; });
+    return Snapshot(project, std::move(after), "Remove " + gone->name);
+}
+
+namespace {
+std::unique_ptr<Edit> EditBus(const Project& project, std::uint32_t busId, const std::function<bool(MixerBus&)>& change,
+                              const std::string& what, std::string mergeKey = {}) {
+    Project after = project;
+    MixerBus* b = after.FindBus(busId);
+    if (b == nullptr || !change(*b)) return nullptr;
+    return Snapshot(project, std::move(after), what + " " + b->name, std::move(mergeKey));
+}
+} // namespace
+
+std::unique_ptr<Edit> MakeRenameBus(const Project& project, std::uint32_t busId, std::string name) {
+    if (name.empty()) return nullptr;
+    if (name.size() > 100) name.resize(100);
+    return EditBus(project, busId, [&](MixerBus& b) { b.name = name; return true; }, "Rename");
+}
+
+std::unique_ptr<Edit> MakeSetBusColor(const Project& project, std::uint32_t busId, std::uint8_t color) {
+    return EditBus(project, busId, [&](MixerBus& b) { b.color = color; return true; }, "Colour");
+}
+
+std::unique_ptr<Edit> MakeSetBusGain(const Project& project, std::uint32_t busId, float gainDb) {
+    if (!std::isfinite(gainDb)) return nullptr;
+    gainDb = std::clamp(gainDb, kMinGainDb, kMaxGainDb);
+    return EditBus(project, busId, [&](MixerBus& b) { b.gainDb = gainDb; return true; }, "Set volume of",
+                   "bus-gain/" + std::to_string(busId));
+}
+
+std::unique_ptr<Edit> MakeSetBusPan(const Project& project, std::uint32_t busId, float pan) {
+    if (!std::isfinite(pan)) return nullptr;
+    pan = std::clamp(pan, -1.0f, 1.0f);
+    return EditBus(project, busId, [&](MixerBus& b) { b.pan = pan; return true; }, "Pan", "bus-pan/" + std::to_string(busId));
+}
+
+std::unique_ptr<Edit> MakeSetBusMute(const Project& project, std::uint32_t busId, bool muted) {
+    return EditBus(project, busId, [&](MixerBus& b) { b.muted = muted; return true; }, muted ? "Mute" : "Unmute");
+}
+
+std::unique_ptr<Edit> MakeSetBusOutput(const Project& project, std::uint32_t busId, std::uint32_t target) {
+    if (target != kMasterBus && project.FindBus(target) == nullptr) return nullptr;
+    if (target != kMasterBus && project.BusReaches(target, busId)) return nullptr; // would loop
+    Project after = project;
+    MixerBus* b = after.FindBus(busId);
+    if (b == nullptr) return nullptr;
+    b->outputBus = target;
+    return Snapshot(project, std::move(after), "Route " + b->name + " to " + project.BusName(target));
+}
+
+std::unique_ptr<Edit> MakeSetTrackOutput(const Project& project, std::uint32_t trackId, std::uint32_t target) {
+    if (target != kMasterBus && project.FindBus(target) == nullptr) return nullptr;
+    Project after = project;
+    Track* t = after.FindTrack(trackId);
+    if (t == nullptr) return nullptr;
+    t->outputBus = target;
+    return Snapshot(project, std::move(after), "Route " + t->name + " to " + project.BusName(target));
+}
+
+std::unique_ptr<Edit> MakeAddSend(const Project& project, std::uint32_t trackId, std::uint32_t busId, float levelDb) {
+    if (project.FindBus(busId) == nullptr || !std::isfinite(levelDb)) return nullptr;
+    Project after = project;
+    Track* t = after.FindTrack(trackId);
+    if (t == nullptr || t->sends.size() >= kMaxSendsPerTrack) return nullptr;
+    if (std::any_of(t->sends.begin(), t->sends.end(), [&](const Send& s) { return s.busId == busId; })) return nullptr;
+    t->sends.push_back({busId, std::clamp(levelDb, kMinGainDb, kMaxGainDb), false});
+    return Snapshot(project, std::move(after), "Send " + t->name + " to " + project.BusName(busId));
+}
+
+std::unique_ptr<Edit> MakeRemoveSend(const Project& project, std::uint32_t trackId, std::uint32_t busId) {
+    Project after = project;
+    Track* t = after.FindTrack(trackId);
+    if (t == nullptr || std::erase_if(t->sends, [&](const Send& s) { return s.busId == busId; }) == 0) return nullptr;
+    return Snapshot(project, std::move(after), "Remove send from " + t->name + " to " + project.BusName(busId));
+}
+
+std::unique_ptr<Edit> MakeSetSendLevel(const Project& project, std::uint32_t trackId, std::uint32_t busId, float levelDb) {
+    if (!std::isfinite(levelDb)) return nullptr;
+    Project after = project;
+    Track* t = after.FindTrack(trackId);
+    if (t == nullptr) return nullptr;
+    for (Send& s : t->sends) {
+        if (s.busId != busId) continue;
+        s.levelDb = std::clamp(levelDb, kMinGainDb, kMaxGainDb);
+        return Snapshot(project, std::move(after), "Set " + t->name + " send to " + project.BusName(busId),
+                        "send/" + std::to_string(trackId) + "/" + std::to_string(busId));
+    }
+    return nullptr;
+}
+
+std::unique_ptr<Edit> MakeSetSendPreFader(const Project& project, std::uint32_t trackId, std::uint32_t busId, bool pre) {
+    Project after = project;
+    Track* t = after.FindTrack(trackId);
+    if (t == nullptr) return nullptr;
+    for (Send& s : t->sends) {
+        if (s.busId != busId) continue;
+        s.preFader = pre;
+        return Snapshot(project, std::move(after), std::string(pre ? "Pre-fader" : "Post-fader") + " send from " + t->name);
+    }
+    return nullptr;
 }
 
 } // namespace rgsdaw::model

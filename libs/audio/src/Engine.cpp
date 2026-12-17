@@ -124,8 +124,24 @@ void Engine::SwapInNewGraph() noexcept {
                         track.phase = old.phase;
                         track.appliedGain = old.appliedGain;
                         track.appliedPan = old.appliedPan;
+                        // Sends keep their ramp when they still go to the same bus.
+                        for (SendNode& send : track.sends) {
+                            if (send.busIndex < 0 || static_cast<std::size_t>(send.busIndex) >= next->buses.size()) continue;
+                            const std::uint32_t busId = next->buses[static_cast<std::size_t>(send.busIndex)].id;
+                            for (const SendNode& was : old.sends) {
+                                if (was.busIndex >= 0 && static_cast<std::size_t>(was.busIndex) < current_->buses.size() &&
+                                    current_->buses[static_cast<std::size_t>(was.busIndex)].id == busId) {
+                                    send.appliedGain = was.appliedGain;
+                                }
+                            }
+                        }
                         break;
                     }
+                }
+            }
+            for (BusNode& bus : next->buses) {
+                for (const BusNode& old : current_->buses) {
+                    if (old.id == bus.id) bus.appliedPan = old.appliedPan;
                 }
             }
             RenderGraph* finished = current_;
@@ -303,6 +319,17 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         const PanGains startLR = track.appliedPan.left < 0.0f ? targetLR : track.appliedPan;
         const float stepL = (targetLR.left - startLR.left) / static_cast<float>(frames);
         const float stepR = (targetLR.right - startLR.right) / static_cast<float>(frames);
+        // Pre-fader sends: the signal with pan, before the fader and mute.
+        for (SendNode& send : track.sends) {
+            if (!send.preFader) continue;
+            AddSend(graph, send, scratchL, scratchR, pan, frames);
+        }
+        float* destL = left;
+        float* destR = right;
+        if (track.outputIndex >= 0 && static_cast<std::size_t>(track.outputIndex) < graph.buses.size()) {
+            destL = graph.buses[static_cast<std::size_t>(track.outputIndex)].left.data();
+            destR = graph.buses[static_cast<std::size_t>(track.outputIndex)].right.data();
+        }
         float gl = startLR.left;
         float gr = startLR.right;
         float trackPeakL = 0.0f;
@@ -312,10 +339,17 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
             gr += stepR;
             const float outL = scratchL[i] * gl;
             const float outR = scratchR[i] * gr;
-            left[i] += outL;
-            right[i] += outR;
+            // Post-fader sends read the faded signal from scratch.
+            scratchL[i] = outL;
+            scratchR[i] = outR;
+            destL[i] += outL;
+            destR[i] += outR;
             trackPeakL = std::max(trackPeakL, std::fabs(outL));
             trackPeakR = std::max(trackPeakR, std::fabs(outR));
+        }
+        for (SendNode& send : track.sends) {
+            if (send.preFader) continue;
+            AddSend(graph, send, scratchL, scratchR, PanGains{1.0f, 1.0f}, frames);
         }
         if (track.meterSlot < kMaxTrackMeters) {
             StoreMax(trackPeaks_[track.meterSlot * 2], trackPeakL);
@@ -324,6 +358,58 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         track.appliedGain = target;
         track.appliedPan = targetLR;
     }
+
+    // Buses, feeders first: fader, pan and mute, meter, then into their target.
+    for (std::size_t bi = 0; bi < graph.buses.size(); ++bi) {
+        BusNode& bus = graph.buses[bi];
+        const float target = bus.muted ? 0.0f : bus.gain;
+        const PanGains pan = StereoBalanceGains(bus.pan);
+        const PanGains targetLR{target * pan.left, target * pan.right};
+        const PanGains startLR = bus.appliedPan.left < 0.0f ? targetLR : bus.appliedPan;
+        const float stepL = (targetLR.left - startLR.left) / static_cast<float>(frames);
+        const float stepR = (targetLR.right - startLR.right) / static_cast<float>(frames);
+        float* destL = left;
+        float* destR = right;
+        if (bus.outputIndex > static_cast<std::int32_t>(bi) && static_cast<std::size_t>(bus.outputIndex) < graph.buses.size()) {
+            destL = graph.buses[static_cast<std::size_t>(bus.outputIndex)].left.data();
+            destR = graph.buses[static_cast<std::size_t>(bus.outputIndex)].right.data();
+        }
+        float gl = startLR.left, gr = startLR.right, peakL = 0.0f, peakR = 0.0f;
+        float* inL = bus.left.data();
+        float* inR = bus.right.data();
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            gl += stepL;
+            gr += stepR;
+            const float outL = inL[i] * gl;
+            const float outR = inR[i] * gr;
+            destL[i] += outL;
+            destR[i] += outR;
+            peakL = std::max(peakL, std::fabs(outL));
+            peakR = std::max(peakR, std::fabs(outR));
+            inL[i] = 0.0f; // ready for the next chunk
+            inR[i] = 0.0f;
+        }
+        if (bus.meterSlot < kMaxTrackMeters) {
+            StoreMax(trackPeaks_[bus.meterSlot * 2], peakL);
+            StoreMax(trackPeaks_[bus.meterSlot * 2 + 1], peakR);
+        }
+        bus.appliedPan = targetLR;
+    }
+}
+
+void Engine::AddSend(RenderGraph& graph, SendNode& send, const float* srcL, const float* srcR, PanGains pan,
+                     std::uint32_t frames) noexcept {
+    if (send.busIndex < 0 || static_cast<std::size_t>(send.busIndex) >= graph.buses.size()) return;
+    BusNode& bus = graph.buses[static_cast<std::size_t>(send.busIndex)];
+    const float start = send.appliedGain < 0.0f ? send.gain : send.appliedGain;
+    const float step = (send.gain - start) / static_cast<float>(frames);
+    float g = start;
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        g += step;
+        bus.left[i] += srcL[i] * pan.left * g;
+        bus.right[i] += srcR[i] * pan.right * g;
+    }
+    send.appliedGain = send.gain;
 }
 
 void Engine::Seek(std::uint64_t frame) noexcept {
