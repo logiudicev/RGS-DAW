@@ -238,12 +238,12 @@ TEST_CASE("Windows CLAP and VST3 plugins scan through the bridge, next to Linux 
     const auto result = ScanPlugins(Hosts(), {kLinuxClap, kWinClap, kWinVst3}, {}, 20000);
     CHECK(result.failures.empty());
     for (const auto& f : result.failures) MESSAGE(f.path << ": " << f.reason);
-    REQUIRE(result.plugins.size() == 15); // 6 Linux CLAP + 6 Windows CLAP + 3 Windows VST3
+    REQUIRE(result.plugins.size() == 16); // 6 Linux CLAP + 6 Windows CLAP + 4 Windows VST3
     int windowsInstruments = 0;
     for (const auto& p : result.plugins) {
         if (IsWindowsPlugin(p.path) && IsInstrument(p)) ++windowsInstruments;
     }
-    CHECK(windowsInstruments == 4); // synth, MIDI synth, drum kit, VST3 synth
+    CHECK(windowsInstruments == 5); // synth, MIDI synth, drum kit, VST3 synth, VST3 drum kit
     CHECK(result.plugins[6].path == kWinClap);
     CHECK(result.plugins[6].id == "com.squashedbuggames.test.gain");
     CHECK(result.plugins[12].name == "RGS Test Gain VST3");

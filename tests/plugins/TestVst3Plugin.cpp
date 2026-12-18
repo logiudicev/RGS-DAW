@@ -249,6 +249,97 @@ private:
     Voice voices_[16];
 };
 
+// A multi-output instrument, like a drum plugin: a silent main bus and 8
+// named aux buses (mono and stereo). A piece's key plays its pitch at 0.25
+// for 4800 frames on its own bus only (the CLAP test kit's pieces).
+class TestKit : public SingleComponentEffect {
+public:
+    static FUnknown* Create(void*) { return static_cast<IAudioProcessor*>(new TestKit()); }
+
+    tresult PLUGIN_API initialize(FUnknown* context) override {
+        const tresult result = SingleComponentEffect::initialize(context);
+        if (result != kResultOk) return result;
+        addAudioOutput(STR16("Main"), SpeakerArr::kStereo);
+        for (const Piece& p : kPieces) {
+            addAudioOutput(p.name, p.channels == 1 ? SpeakerArr::kMono : SpeakerArr::kStereo, BusTypes::kAux);
+        }
+        addEventInput(STR16("Notes"), 1);
+        return kResultOk;
+    }
+
+    // Only the layout it declares.
+    tresult PLUGIN_API setBusArrangements(SpeakerArrangement* inputs, int32 numIns, SpeakerArrangement* outputs,
+                                          int32 numOuts) override {
+        if (numIns != 0 || numOuts != 9 || outputs[0] != SpeakerArr::kStereo) return kResultFalse;
+        for (int32 i = 0; i < 8; ++i) {
+            if (outputs[i + 1] != (kPieces[i].channels == 1 ? SpeakerArr::kMono : SpeakerArr::kStereo)) return kResultFalse;
+        }
+        return SingleComponentEffect::setBusArrangements(inputs, numIns, outputs, numOuts);
+    }
+
+    tresult PLUGIN_API canProcessSampleSize(int32 size) override { return size == kSample32 ? kResultTrue : kResultFalse; }
+
+    tresult PLUGIN_API setupProcessing(ProcessSetup& setup) override {
+        sampleRate_ = setup.sampleRate;
+        return SingleComponentEffect::setupProcessing(setup);
+    }
+
+    tresult PLUGIN_API process(ProcessData& data) override {
+        if (data.numSamples <= 0) return kResultOk;
+        const auto frames = static_cast<int32>(data.numSamples);
+        for (int32 b = 0; b < data.numOutputs; ++b) {
+            for (int32 c = 0; c < data.outputs[b].numChannels; ++c) {
+                std::memset(data.outputs[b].channelBuffers32[c], 0, static_cast<std::size_t>(frames) * sizeof(float));
+            }
+        }
+        if (data.numOutputs < 9) return kResultFalse; // a host must give every bus its buffers
+        int32 at = 0;
+        const int32 count = data.inputEvents ? data.inputEvents->getEventCount() : 0;
+        for (int32 i = 0; i < count; ++i) {
+            Event e{};
+            if (data.inputEvents->getEvent(i, e) != kResultOk) continue;
+            const int32 when = std::min(std::max(e.sampleOffset, 0), frames);
+            Render(data, at, when);
+            at = when;
+            if (e.type == Event::kNoteOnEvent) {
+                for (int p = 0; p < 8; ++p) {
+                    if (kPieces[p].key == e.noteOn.pitch) {
+                        left_[p] = 4800;
+                        phase_[p] = 0.0;
+                    }
+                }
+            }
+        }
+        Render(data, at, frames);
+        return kResultOk;
+    }
+
+private:
+    struct Piece {
+        const char16_t* name;
+        int channels;
+        int key;
+        double hz;
+    };
+    static constexpr Piece kPieces[8] = {{u"Kick", 1, 36, 60.0},  {u"Snare", 1, 38, 200.0}, {u"Tom 1", 1, 48, 120.0},
+                                         {u"Tom 2", 1, 45, 90.0}, {u"Hats", 1, 42, 3000.0}, {u"Ride", 2, 51, 1500.0},
+                                         {u"OH", 2, 49, 700.0},   {u"Room", 2, 47, 450.0}};
+    void Render(ProcessData& data, int32 from, int32 to) {
+        for (int p = 0; p < 8; ++p) {
+            const AudioBusBuffers& out = data.outputs[p + 1];
+            const double step = 2.0 * 3.14159265358979 * kPieces[p].hz / sampleRate_;
+            for (int32 i = from; i < to && left_[p] > 0; ++i, --left_[p]) {
+                const float v = 0.25f * static_cast<float>(std::sin(phase_[p]));
+                phase_[p] += step;
+                for (int32 c = 0; c < out.numChannels; ++c) out.channelBuffers32[c][i] = v;
+            }
+        }
+    }
+    double sampleRate_ = 48000.0;
+    int left_[8]{};
+    double phase_[8]{};
+};
+
 } // namespace
 
 BEGIN_FACTORY_DEF("Squashed Bug Games", "https://github.com/logiudicev/RGS-DAW", "")
@@ -264,5 +355,9 @@ DEF_CLASS2(INLINE_UID(0x52475344, 0x56535433, 0x43524153, 0x00000002), PClassInf
 DEF_CLASS2(INLINE_UID(0x52475344, 0x56535433, 0x53594E54, 0x00000003), PClassInfo::kManyInstances,
            kVstAudioEffectClass, "RGS Test Synth VST3", Vst::kDistributable, "Instrument|Synth", "1.0.0",
            kVstVersionString, TestSynth::Create)
+
+DEF_CLASS2(INLINE_UID(0x52475344, 0x56535433, 0x4B495433, 0x00000004), PClassInfo::kManyInstances,
+           kVstAudioEffectClass, "RGS Test Drum Kit VST3", Vst::kDistributable, "Instrument|Drum", "1.0.0",
+           kVstVersionString, TestKit::Create)
 
 END_FACTORY

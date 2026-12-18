@@ -159,7 +159,7 @@ TEST_CASE("scans a VST3 bundle out of process") {
     const fs::path cache = fs::temp_directory_path() / "rgsdaw-test-vst3-cache.tsv";
     fs::remove(cache);
     const auto first = ScanPlugins(RGSDAW_PLUGHOST, {kVst3Bundle}, cache, 5000);
-    REQUIRE(first.plugins.size() == 3);
+    REQUIRE(first.plugins.size() == 4);
     CHECK(first.failures.empty());
     CHECK(first.plugins[0].id == kVst3GainId);
     CHECK(first.plugins[0].name == "RGS Test Gain VST3");
@@ -172,10 +172,12 @@ TEST_CASE("scans a VST3 bundle out of process") {
     CHECK(first.plugins[1].id == kVst3CrashId);
     CHECK(first.plugins[2].id == kVst3SynthId);
     CHECK(IsInstrument(first.plugins[2]));
+    CHECK(first.plugins[3].name == "RGS Test Drum Kit VST3");
+    CHECK(IsInstrument(first.plugins[3]));
     CHECK_FALSE(IsInstrument(first.plugins[0]));
     const auto second = ScanPlugins(RGSDAW_PLUGHOST, {kVst3Bundle}, cache, 5000);
     CHECK(second.filesCached == 1); // the bundle's binary is what's stamped
-    CHECK(second.plugins.size() == 3);
+    CHECK(second.plugins.size() == 4);
     fs::remove(cache);
 }
 
@@ -647,8 +649,11 @@ constexpr KitPieceInfo kKit[] = {{"Kick", 1, 36, 60.0},  {"Snare", 1, 38, 200.0}
                                  {"Tom 2", 1, 45, 90.0}, {"Hats", 1, 42, 3000.0}, {"Ride", 2, 51, 1500.0},
                                  {"OH", 2, 49, 700.0},   {"Room", 2, 47, 450.0}};
 
-std::shared_ptr<RemotePlugin> LaunchKit(std::atomic<int>& changes, bool extraOutputs) {
-    LaunchInfo info{RGSDAW_PLUGHOST, kPluginFile, kKitId, 48000.0, 256, {}};
+constexpr const char* kVst3KitId = "52475344565354334B49543300000004";
+
+std::shared_ptr<RemotePlugin> LaunchKit(std::atomic<int>& changes, bool extraOutputs, const std::string& file = kPluginFile,
+                                        const char* id = kKitId) {
+    LaunchInfo info{RGSDAW_PLUGHOST, file, id, 48000.0, 256, {}};
     info.extraOutputs = extraOutputs;
     std::string error;
     auto plugin = RemotePlugin::Launch(info, [&] { ++changes; }, error);
@@ -706,9 +711,8 @@ TEST_CASE("a multi-output instrument reports every output with its name, main fi
     CHECK(plugin->ExtraOutputCount() == 8);
 }
 
-TEST_CASE("each kit piece arrives on its own output, all one block late together, nothing dropped") {
-    std::atomic<int> changes{0};
-    auto plugin = LaunchKit(changes, true);
+void CheckKitPieces(RemotePlugin& plugin_) {
+    RemotePlugin* plugin = &plugin_;
     constexpr std::uint32_t kFrames = 256;
     constexpr std::uint64_t kHit = 1000;
     const KitRun run = HitAll(*plugin, 40, kFrames, kHit);
@@ -731,6 +735,27 @@ TEST_CASE("each kit piece arrives on its own output, all one block late together
         CHECK(energy == doctest::Approx(4800 * 0.25 * 0.25 / 2.0).epsilon(0.02));
     }
     CHECK(plugin->LateBlocks() == 0);
+}
+
+TEST_CASE("each kit piece arrives on its own output, all one block late together, nothing dropped") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchKit(changes, true);
+    CheckKitPieces(*plugin);
+}
+
+TEST_CASE("VST3: every output bus is on, named, with its own layout; each piece on its own bus") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchKit(changes, true, kVst3Bundle, kVst3KitId);
+    const auto outputs = plugin->Outputs();
+    REQUIRE(outputs.size() == 9);
+    CHECK(outputs[0].name == "Main");
+    for (std::size_t i = 0; i < 8; ++i) {
+        CAPTURE(i);
+        CHECK(outputs[i + 1].name == kKit[i].name);
+        CHECK(outputs[i + 1].channels == kKit[i].channels);
+    }
+    REQUIRE(plugin->ExtraOutputCount() == 8);
+    CheckKitPieces(*plugin);
 }
 
 TEST_CASE("an effect slot leaves no room for extra outputs: the instrument still plays, its extras fall away") {
