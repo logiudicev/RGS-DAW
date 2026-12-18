@@ -78,6 +78,15 @@ jobs:
         run: |
           app=$(ls dist/*.AppImage)
           APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a "$app" --exit-after-first-frame --no-audio
+      - name: Wine's source, published with the package (LGPL)
+        run: |
+          ver=$(dpkg-query -W -f='${Version}' wine64)
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update -qq
+          mkdir -p "$RUNNER_TEMP/wine-source" && cd "$RUNNER_TEMP/wine-source"
+          apt-get source --download-only "wine=$ver"
+          tar -cf "$GITHUB_WORKSPACE/dist/RGS-DAW-${{ needs.version.outputs.version }}-wine-$ver-source.tar" -C "$RUNNER_TEMP" wine-source
+          ls -la "$GITHUB_WORKSPACE/dist"
       - name: Check the bundled Wine runs the bridge without the system's
         run: |
           app=$(realpath "$(ls dist/*.AppImage)")
@@ -98,7 +107,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: dist/*.AppImage
+          path: |
+            dist/*.AppImage
+            dist/*-wine-*-source.tar
 
   macos:
     name: macOS app
