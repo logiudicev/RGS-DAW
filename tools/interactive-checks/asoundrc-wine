@@ -1,0 +1,11 @@
+pcm.!default {
+    type plug
+    slave.pcm "filesink"
+}
+pcm.filesink {
+    type file
+    slave.pcm "null"
+    file "/tmp/wine-wasapi-out.raw"
+    format "raw"
+}
+ctl.!default { type hw card 0 }
