@@ -48,6 +48,7 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestTakes.cpp
     unit/daw/TestSnapshots.cpp
     unit/daw/TestPrint.cpp
+    unit/daw/TestFreeze.cpp
     unit/daw/TestStemExport.cpp
     unit/daw/TestOpenRequests.cpp
     unit/daw/TestPlaylistGeometry.cpp

@@ -100,6 +100,7 @@ void DawApp::PrepareExportSnapshots(const model::Project& project, StemExportSou
     struct Load {
         std::shared_ptr<plugins::RemotePlugin> remote;
         std::string bytes;
+        model::SectionSnapshot slot{};
     };
     auto plan = std::make_shared<std::map<std::uint32_t, std::vector<Load>>>(); // by section id
     auto restore = std::make_shared<std::vector<Load>>();
@@ -120,17 +121,27 @@ void DawApp::PrepareExportSnapshots(const model::Project& project, StemExportSou
         // Its base: kept by the switcher if a snapshot plays now, else what it has.
         const auto baseFile = files.find(BaseStateFileName(slot));
         const std::string base = baseFile != files.end() ? baseFile->second.bytes : now->bytes;
+        (*plan)[0].push_back({it->second.remote, base, slot}); // outside every section (section ids start at 1)
         for (const model::SongSection& s : project.sections) {
             const bool has = std::find(s.snapshots.begin(), s.snapshots.end(), slot) != s.snapshots.end();
             const auto snapFile = has ? files.find(SectionStateFileName(s.id, slot)) : files.end();
-            (*plan)[s.id].push_back({it->second.remote, snapFile != files.end() ? snapFile->second.bytes : base});
+            (*plan)[s.id].push_back({it->second.remote, snapFile != files.end() ? snapFile->second.bytes : base, slot});
         }
     }
     if (restore->empty()) return;
-    sources.beforeSection = [plan](const model::SongSection& sec) {
-        const auto it = plan->find(sec.id);
+    sources.beforeSection = [plan](const model::SongSection* sec) {
+        const auto it = plan->find(sec != nullptr ? sec->id : 0);
         if (it == plan->end()) return;
         for (const Load& l : it->second) {
+            std::string error;
+            l.remote->LoadState(l.bytes, error, 5000);
+        }
+    };
+    sources.beforeSectionSlot = [plan](const model::SongSection* sec, const model::SectionSnapshot& slot) {
+        const auto it = plan->find(sec != nullptr ? sec->id : 0);
+        if (it == plan->end()) return;
+        for (const Load& l : it->second) {
+            if (!(l.slot == slot)) continue;
             std::string error;
             l.remote->LoadState(l.bytes, error, 5000);
         }

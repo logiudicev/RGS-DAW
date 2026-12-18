@@ -108,6 +108,16 @@ struct OutputRoute {
     bool operator==(const OutputRoute&) const = default;
 };
 
+// A frozen channel: its instrument and effects rendered to audio (with its
+// pan, before its fader), played instead of running its plugins. The
+// plugins and their settings stay, for unfreezing on a machine that has them.
+struct FrozenAudio {
+    std::string file;        // project-relative WAV
+    double startBeat = 0.0;  // where the audio starts on the timeline
+    double lengthBeats = 0.0; // how long it plays (tail included)
+    bool operator==(const FrozenAudio&) const = default;
+};
+
 struct Track {
     std::uint32_t id = 0;
     std::string name;
@@ -128,6 +138,7 @@ struct Track {
     std::uint8_t color = 0;         // index into the UI's channel palette
     std::uint32_t outputBus = kMasterBus; // where the channel's fader output goes
     std::vector<Send> sends;
+    std::optional<FrozenAudio> frozen = std::nullopt; // set: plays this audio, not its instrument and effects
     bool operator==(const Track&) const = default;
 
     // "Mono in 1", "Stereo in 1+2", "Test tone 220 Hz", the instrument's name or the sample's

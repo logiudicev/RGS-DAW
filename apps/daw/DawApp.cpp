@@ -332,7 +332,7 @@ bool DawApp::CanRecord() const {
     if (engine_.IsRecording()) return true; // so Ctrl+R can also stop
     if (!device_) return false;
     for (const model::Track& t : undo_.Document().tracks) {
-        if (t.armed && t.source == model::TrackSource::Input) return true;
+        if (t.armed && t.source == model::TrackSource::Input && !t.frozen) return true;
     }
     return false;
 }
@@ -348,7 +348,7 @@ void DawApp::ToggleRecord() {
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
     std::vector<audio::TakeRequest> takes;
     for (const model::Track& t : undo_.Document().tracks) {
-        if (!t.armed || t.source != model::TrackSource::Input) continue;
+        if (!t.armed || t.source != model::TrackSource::Input || t.frozen) continue;
         std::string name = t.name;
         for (char& c : name) if (!std::isalnum(static_cast<unsigned char>(c))) c = '-';
         takes.push_back({t.id, TakesFolder() / (name + "-" + stamp + ".wav"), t.stereo ? 2u : 1u});
@@ -748,9 +748,13 @@ void DawApp::SyncPlugins() {
     const model::Project& doc = undo_.Document();
     std::map<std::uint64_t, const model::PluginRef*> wanted;
     for (const model::Track& t : doc.tracks) {
-        if (t.instrument) wanted[InstrumentKey(t.id)] = &*t.instrument;
+        if (t.instrument && !t.frozen) wanted[InstrumentKey(t.id)] = &*t.instrument; // frozen: its hosts stop, settings kept
     }
     for (const auto& [chainOwner, chain] : doc.AllInsertChains()) {
+        if (chainOwner.kind == model::InsertOwner::Kind::Track) {
+            const model::Track* t = doc.FindTrack(chainOwner.id);
+            if (t != nullptr && t->frozen) continue;
+        }
         for (const model::InsertSlot& slot : *chain) {
             if (slot.plugin) wanted[InsertKey(slot.id)] = &*slot.plugin;
         }
@@ -1045,8 +1049,8 @@ void DawApp::PushGraph() {
     for (audio::TrackNode& node : graph->tracks) {
         const model::Track* track = doc.FindTrack(node.id);
         if (track == nullptr) continue;
-        node.monitor = track->monitoring;
-        node.armed = track->armed;
+        node.monitor = track->monitoring && !track->frozen; // a frozen channel plays only its audio
+        node.armed = track->armed && !track->frozen;
         if (!track->armed) {
             // Every take its clips play (comping), in the order the schedule indexes them.
             const std::vector<std::string> takes = doc.TakesOf(track->id);

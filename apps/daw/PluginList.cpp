@@ -126,7 +126,7 @@ void DawApp::CheckOpenedProjectPlugins() {
         } else {
             where = "Master effects";
         }
-        std::string hint = issue.kind == model::PluginIssueKind::Missing ? "not on this machine"
+        std::string hint = issue.kind == model::PluginIssueKind::Missing ? "not here: freeze its channel where it is"
                            : issue.kind == model::PluginIssueKind::Blocked ? (issue.insertId ? "blocked: skipped" : "blocked: silent")
                                                                            : "marked as crashing";
         if (!issue.note.empty()) hint += " - " + issue.note;

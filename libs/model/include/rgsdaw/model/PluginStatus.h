@@ -61,7 +61,8 @@ bool WritePluginStatusFile(const std::filesystem::path& file, const PluginStatus
 std::filesystem::path DefaultPluginStatusFile();
 
 // The check when a project opens: every plugin it uses that is missing on
-// this machine, blocked, or marked as crashing.
+// this machine, blocked, or marked as crashing. Frozen channels' plugins
+// don't count: those channels play their audio.
 enum class PluginIssueKind : std::uint8_t { Missing, Blocked, Crashes };
 
 // Where the plugin sits: a track's instrument (trackId, no insertId), a

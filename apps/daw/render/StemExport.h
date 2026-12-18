@@ -56,9 +56,14 @@ struct StemExportSources {
     // Called before every block the export renders (on its thread): waits
     // for sandboxed plugins to finish the last one. Optional.
     std::function<void()> beforeBlock;
-    // Called before each section renders (on the export's thread): gives
-    // plugins that section's settings (per-section snapshots). Optional.
-    std::function<void(const model::SongSection&)> beforeSection;
+    // Called when a render enters a section (on the render's thread): gives
+    // plugins that section's settings (per-section snapshots); null: outside
+    // every section, their base settings. Optional.
+    std::function<void(const model::SongSection*)> beforeSection;
+    // The same for one plugin slot only, so a render that runs through
+    // section lines (print, freeze) can switch each plugin when its own input
+    // crosses the line: later for an effect fed by a late instrument. Optional.
+    std::function<void(const model::SongSection*, const model::SectionSnapshot&)> beforeSectionSlot;
     // Called once at the end, however the export ends (done, failed,
     // cancelled): puts the plugins' settings back. Optional.
     std::function<void()> afterExport;
@@ -89,6 +94,12 @@ struct StemExportPlan {
     std::string problem;               // why it can't export yet, or empty
 };
 StemExportPlan PlanStemExport(const model::Project& project);
+
+// How long a render has to stay below the silence level before its tail
+// counts as over: `minimum`, or the longest tail any insert reports if that's
+// longer (a delay's echoes have quiet gaps between them), at most `maxTail`.
+// Only render time is spent on it: the quiet end isn't kept.
+std::size_t QuietFrames(const audio::RenderGraph& graph, std::size_t minimum, std::size_t maxTail);
 
 // The schedule of a whole song cut to one section: the notes sounding in it,
 // ending by `end` at the latest, and the audio inside it. A note held over

@@ -315,6 +315,13 @@ void DawApp::DrawInsertList(ui::Painter& p, const ui::Rect& area, model::InsertO
             }
         }
         if (slot.bypass) dot = theme::Sk().textFaint;
+        if (owner.kind == model::InsertOwner::Kind::Track) {
+            const model::Track* ft = undo_.Document().FindTrack(owner.id);
+            if (ft != nullptr && ft->frozen) {
+                dot = theme::Sk().textFaint; // off: the channel plays its frozen audio
+                label += " (frozen)";
+            }
+        }
 
         // Bypass switch at the right (FL's green LED).
         const float ledW = std::round(16 * s);

@@ -170,6 +170,13 @@ TEST_CASE("project check: missing, blocked and crashing plugins are listed with 
     CHECK_FALSE(issues[2].busId.has_value());
     CHECK(issues[2].insertId == 7u);
 
+    // A frozen channel plays its audio: its missing or blocked plugins don't count.
+    Project frozen = project;
+    frozen.tracks[0].frozen = FrozenAudio{"takes/lead-freeze.wav", 0.0, 8.0};
+    const auto afterFreeze = CheckProjectPlugins(frozen, list, [&](const PluginRef& r) { return here.count(r.pluginId) > 0; });
+    REQUIRE(afterFreeze.size() == 2); // the bus and Master plugins are still needed
+    CHECK(afterFreeze[0].busId == 2u);
+
     // Everything installed and nothing marked: no issues.
     const auto none = CheckProjectPlugins(project, PluginStatusList{}, [](const PluginRef&) { return true; });
     CHECK(none.empty());

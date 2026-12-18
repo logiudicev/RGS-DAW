@@ -163,6 +163,8 @@ Json InsertsJson(const std::vector<InsertSlot>& chain) {
     return out;
 }
 
+bool Double(Reader& r, const Json* v, const std::string& path, double min, double max, double& out);
+
 void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     if (!j.is_object()) {
         r.Error(path, "must be an object");
@@ -170,7 +172,7 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     }
     r.RejectUnknown(j, path, {"id", "name", "source", "toneHz", "stereo", "inputChannel", "gainDb", "pan", "muted",
                               "armed", "monitoring", "take", "plugin", "inserts", "instrument", "sampler", "color", "output", "sends",
-                              "outputRoutes"});
+                              "outputRoutes", "frozen"});
     std::int64_t id = 0;
     if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, id)) t.id = static_cast<std::uint32_t>(id);
     if (r.String(r.Get(j, path, "name", true), path + "/name", t.name) && t.name.empty()) r.Error(path + "/name", "must not be empty");
@@ -245,6 +247,26 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     if (r.String(r.Get(j, path, "take", false), path + "/take", take)) {
         if (IsValidProjectRelativePath(take)) t.take = take;
         else r.Error(path + "/take", "must be a path inside the project folder: \"" + take + "\"");
+    }
+    // Format 12: a frozen channel's audio.
+    if (const Json* fz = r.Get(j, path, "frozen", false)) {
+        const std::string fp = path + "/frozen";
+        if (!fz->is_object()) {
+            r.Error(fp, "must be an object");
+        } else {
+            r.RejectUnknown(*fz, fp, {"file", "startBeat", "lengthBeats"});
+            FrozenAudio f;
+            const bool ok = r.String(r.Get(*fz, fp, "file", true), fp + "/file", f.file);
+            Double(r, r.Get(*fz, fp, "startBeat", true), fp + "/startBeat", 0.0, 1e7, f.startBeat);
+            Double(r, r.Get(*fz, fp, "lengthBeats", true), fp + "/lengthBeats", 0.0, 1e7, f.lengthBeats);
+            if (ok && !IsValidProjectRelativePath(f.file)) {
+                r.Error(fp + "/file", "must be a path inside the project folder: \"" + f.file + "\"");
+            } else if (ok && f.lengthBeats <= 0.0) {
+                r.Error(fp + "/lengthBeats", "must be more than 0");
+            } else if (ok) {
+                t.frozen = std::move(f);
+            }
+        }
     }
     // Format 5 and older: one insert plugin, now the chain's first slot (its id is given after reading).
     if (const Json* old = r.Get(j, path, "plugin", false)) {
@@ -631,6 +653,7 @@ std::string WriteProjectJson(const Project& p) {
             j["monitoring"] = t.monitoring;
         }
         if (t.take) j["take"] = *t.take;
+        if (t.frozen) j["frozen"] = Json{{"file", t.frozen->file}, {"startBeat", t.frozen->startBeat}, {"lengthBeats", t.frozen->lengthBeats}};
         if (!t.inserts.empty()) j["inserts"] = InsertsJson(t.inserts);
         if (t.instrument) {
             j["instrument"] = PluginRefJson(*t.instrument);

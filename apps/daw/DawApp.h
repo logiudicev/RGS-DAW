@@ -502,10 +502,15 @@ private:
         std::optional<PrintResult> finished; // set by the worker (under mutex)
         std::uint32_t trackId = 0;
         std::uint64_t documentVersion = 0; // the print is of the song as it was then
+        bool freeze = false; // freezing the channel, not printing a new one
     } printJob_;
-    void StartPrint(std::uint32_t trackId);
+    void StartPrint(std::uint32_t trackId, bool freeze = false);
     void PollPrint();
     void AddDouble(std::uint32_t trackId);
+    // Freezing (Reamp.cpp): render the channel's instrument and effects to
+    // audio and play that instead; unfreezing brings them back.
+    void FreezeTrack(std::uint32_t trackId) { StartPrint(trackId, true); }
+    void UnfreezeTrack(std::uint32_t trackId);
     void DrawExportWindow(ui::Painter& p);
     void SectionMenu(std::uint32_t id);
     std::optional<PanelId> focusPanel_;              // the panel clicked last: its keys apply

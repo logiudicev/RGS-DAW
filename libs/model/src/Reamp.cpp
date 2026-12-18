@@ -87,4 +87,26 @@ std::unique_ptr<Edit> MakeAddDouble(const Project& project, std::uint32_t source
     return MakeSnapshotEdit(project, std::move(after), "Add a double of " + name);
 }
 
+std::unique_ptr<Edit> MakeFreezeTrack(const Project& project, std::uint32_t trackId, FrozenAudio audio) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || t->frozen || audio.file.empty() || !IsValidProjectRelativePath(audio.file) || !std::isfinite(audio.startBeat) ||
+        audio.startBeat < 0.0 || !std::isfinite(audio.lengthBeats) || audio.lengthBeats <= 0.0) {
+        return nullptr;
+    }
+    Project after = project;
+    Track& track = *after.FindTrack(trackId);
+    track.frozen = std::move(audio);
+    track.armed = false;
+    track.monitoring = false;
+    return MakeSnapshotEdit(project, std::move(after), "Freeze " + t->name);
+}
+
+std::unique_ptr<Edit> MakeUnfreezeTrack(const Project& project, std::uint32_t trackId) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || !t->frozen) return nullptr;
+    Project after = project;
+    after.FindTrack(trackId)->frozen.reset();
+    return MakeSnapshotEdit(project, std::move(after), "Unfreeze " + t->name);
+}
+
 } // namespace rgsdaw::model

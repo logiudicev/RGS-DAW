@@ -41,8 +41,15 @@ std::unique_ptr<audio::RenderGraph> BuildMixGraph(const model::Project& doc, dou
         node.gain = DbToLinear(track.gainDb);
         node.pan = track.pan;
         node.muted = track.muted;
-        node.inserts = chain(model::InsertOwner::ForTrack(track.id), track.inserts);
-        if (processors.instrument) node.instrument = processors.instrument(track);
+        if (track.frozen) {
+            // Frozen: its audio, with the effects and pan in it; only the fader,
+            // mute and sends stay live.
+            node.source = audio::SourceKind::Input;
+            node.panBaked = true;
+        } else {
+            node.inserts = chain(model::InsertOwner::ForTrack(track.id), track.inserts);
+            if (processors.instrument) node.instrument = processors.instrument(track);
+        }
         node.meterSlot = static_cast<std::uint32_t>(graph->tracks.size()); // = row index
         node.outputIndex = track.outputBus == model::kMasterBus ? -1 : indexOf(track.outputBus);
         for (const model::Send& send : track.sends) {

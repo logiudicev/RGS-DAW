@@ -129,6 +129,14 @@ void DawApp::ChannelMenu(std::uint32_t trackId) {
                              nullptr});
         }
     }
+    // Freeze: render to audio, plugins off (and back on).
+    if (t->frozen) {
+        items.push_back({"Unfreeze", "its instrument and effects play again", [this, trackId] { UnfreezeTrack(trackId); }});
+    } else {
+        const bool hasPlugins = t->instrument.has_value() || std::any_of(t->inserts.begin(), t->inserts.end(), [](const model::InsertSlot& s) { return s.IsPlugin(); });
+        items.push_back({"Freeze (render to audio)", hasPlugins ? "plays the audio, plugins off; unfreeze to edit" : "plays the audio; unfreeze to edit",
+                         [this, trackId] { FreezeTrack(trackId); }});
+    }
     // Guitar helpers: print the DI through its amp, or set up a double.
     const bool hasAudio = std::any_of(doc.clips.begin(), doc.clips.end(), [&](const model::Clip& c) {
         return c.kind == model::ClipKind::Audio && c.trackId == trackId && !c.muted;
@@ -447,6 +455,10 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
                     if (ins.IsPlugin() && InsertNeedsReload(model::InsertOwner::ForTrack(id), ins.id)) dot = theme::Sk().danger;
                 }
             }
+            if (track.frozen) {
+                label = "Frozen";
+                dot = theme::Sk().accent;
+            }
             const ui::WidgetId wid = ui::MakeWidgetId(kWMixerSlot, id);
             Interact(wid, slot, [this, id](const ui::PointerEvent& e) {
                 if (e.kind == ui::PointerEventKind::Click) controller_.SelectOwner(model::InsertOwner::ForTrack(id));
@@ -456,8 +468,11 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
             p.FillRound(slot, 4 * s, cs == ui::ControlState::Pressed ? st.wellPressed : (cs == ui::ControlState::Hover ? st.wellHover : st.well));
             p.Circle({slot.x + 8 * s, slot.y + slot.h * 0.5f}, 3 * s, dot);
             small_->Draw(list_, {slot.x + 15 * s, CentredY(slot, *small_)}, FitText(*small_, label, slot.w - 19 * s),
-                         track.inserts.empty() ? theme::Sk().textFaint : theme::Sk().text);
-            if (cs == ui::ControlState::Hover) DrawTooltip(p, slot, "Effects on this channel  -  double-click to add one");
+                         track.inserts.empty() && !track.frozen ? theme::Sk().textFaint : theme::Sk().text);
+            if (cs == ui::ControlState::Hover) {
+                DrawTooltip(p, slot, track.frozen ? "Frozen: its effects and pan are in its audio and its plugins are off  -  right-click the strip to unfreeze"
+                                                  : "Effects on this channel  -  double-click to add one");
+            }
         }
 
         // Sends: a small knob per bus this channel sends to (drag: level,

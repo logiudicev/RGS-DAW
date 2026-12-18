@@ -107,6 +107,7 @@ const std::string* Project::TakeOf(const Clip& clip) const noexcept {
 std::vector<std::string> Project::TakesOf(std::uint32_t trackId) const {
     std::vector<std::string> others;
     const Track* t = FindTrack(trackId);
+    if (t != nullptr && t->frozen) return {t->frozen->file}; // a frozen channel plays only its frozen audio
     for (const Clip& c : clips) {
         if (c.kind != ClipKind::Audio || c.trackId != trackId) continue;
         const std::string* take = TakeOf(c);

@@ -132,6 +132,12 @@ struct RecordedTake {
 };
 std::unique_ptr<Edit> MakeRecordTakes(const Project& project, const std::vector<RecordedTake>& takes);
 
+// Freezing: the channel plays `audio` (rendered from its instrument and
+// effects) instead of running them; it's disarmed and stops monitoring.
+// Unfreezing brings the instrument and effects back. Each is one undo step.
+std::unique_ptr<Edit> MakeFreezeTrack(const Project& project, std::uint32_t trackId, FrozenAudio audio);
+std::unique_ptr<Edit> MakeUnfreezeTrack(const Project& project, std::uint32_t trackId);
+
 // Guitar helpers (reamp and double-tracking).
 //
 // A channel printed through its effects, as one step: a new channel right

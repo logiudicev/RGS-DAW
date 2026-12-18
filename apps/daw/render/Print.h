@@ -26,6 +26,11 @@ struct PrintSettings {
     double maxTailSeconds = 10.0;
     double silenceDb = -80.0;
     double preRollSeconds = 0.0; // silence run through first, to settle plugins
+    // Freezing: everything the channel plays in the song (notes through its
+    // instrument, and its audio clips), not just its audio clips; and with
+    // its pan in, so the frozen audio plays back as the channel sounded.
+    bool wholeChannel = false;
+    bool bakePan = false;
 };
 
 struct PrintResult {

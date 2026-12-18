@@ -218,6 +218,9 @@ struct TrackNode {
     std::shared_ptr<RecordStream> record;      // set while this track records
     float gain = 1.0f;             // linear fader gain
     float pan = 0.0f;              // -1 .. +1
+    // The source already has its pan in it (a frozen channel's audio): no pan
+    // law or balance, so it sounds as it did when it was frozen.
+    bool panBaked = false;
     bool muted = false;
     // The Mixer insert chain, top to bottom (our effects and plugin slots);
     // released on the UI thread with the graph.

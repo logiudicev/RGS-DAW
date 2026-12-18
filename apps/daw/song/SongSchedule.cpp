@@ -117,6 +117,20 @@ SongSchedule BuildSchedule(const model::Project& project, double sampleRate, Pla
         out.loopStart = BeatToFrame(project, m.loopStartBeat, sampleRate);
         out.loopEnd = BeatToFrame(project, m.loopEndBeat, sampleRate);
     }
+    // A frozen channel plays its frozen audio, once, where it was rendered
+    // from (song mode). Pattern mode has nothing of it to play: the freeze is
+    // of the arrangement.
+    for (const model::Track& t : project.tracks) {
+        if (!t.frozen) continue;
+        auto frozen = std::make_shared<audio::TrackSchedule>();
+        if (mode == PlayMode::Song) {
+            audio::ScheduledAudio a;
+            a.start = BeatToFrame(project, t.frozen->startBeat, sampleRate);
+            a.end = BeatToFrame(project, t.frozen->startBeat + t.frozen->lengthBeats, sampleRate);
+            frozen->audio.push_back(a);
+        }
+        out.tracks[t.id] = std::move(frozen);
+    }
     for (auto& [id, s] : out.tracks) Finish(*s, sampleRate);
     return out;
 }

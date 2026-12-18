@@ -175,6 +175,7 @@ std::vector<PluginIssue> CheckProjectPlugins(const Project& project, const Plugi
         out.push_back(std::move(where));
     };
     for (const Track& t : project.tracks) {
+        if (t.frozen) continue; // it plays its frozen audio: its plugins aren't needed here
         if (t.instrument) check(*t.instrument, PluginIssue{.trackId = t.id});
         for (const InsertSlot& slot : t.inserts) {
             if (slot.plugin) check(*slot.plugin, PluginIssue{.trackId = t.id, .insertId = slot.id});

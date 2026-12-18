@@ -183,10 +183,21 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
                 p.FillRound({textRight - 2 * r, nb.y + nb.h * 0.5f - r, 2 * r, 2 * r}, r, dot);
                 textRight -= 2 * r + std::round(6 * s);
             }
+            if (track.frozen) {
+                // A "FROZEN" tag at the right end: its plugins are off.
+                const std::string tag = "FROZEN";
+                const float tw = small_->Measure(tag) + std::round(8 * s);
+                const ui::Rect tr{textRight - tw, nb.y + std::round(4 * s), tw, nb.h - std::round(8 * s)};
+                if (tr.x > nb.x + 40 * s) {
+                    p.FillRound(tr, 3 * s, theme::WithAlpha(theme::Sk().accent, 60));
+                    small_->Draw(list_, {std::round(tr.x + 4 * s), CentredY(tr, *small_)}, tag, theme::Sk().text);
+                    textRight = tr.x - std::round(6 * s);
+                }
+            }
             regular_->Draw(list_, {nb.x + std::round(11 * s), CentredY(nb, *regular_)},
                            FitText(*regular_, track.name, textRight - nb.x - 11 * s),
                            track.muted ? theme::Sk().textDim : theme::Sk().text);
-            if (cs == ui::ControlState::Hover) DrawTooltip(p, nb, tip);
+            if (cs == ui::ControlState::Hover) DrawTooltip(p, nb, track.frozen ? track.name + " is frozen: it plays its audio, plugins off  -  right-click to unfreeze" : tip);
             x = nb.Right() + std::round(14 * s);
         }
 

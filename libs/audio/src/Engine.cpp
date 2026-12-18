@@ -459,7 +459,7 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
         // Mono sources use constant-power pan: centred, both speakers get the
         // same signal at -3 dB. Stereo sources use balance.
         const float target = track.muted ? 0.0f : track.gain;
-        const PanGains pan = mono ? MonoPanGains(track.pan) : StereoBalanceGains(track.pan);
+        const PanGains pan = track.panBaked ? PanGains{1.0f, 1.0f} : (mono ? MonoPanGains(track.pan) : StereoBalanceGains(track.pan));
         const PanGains targetLR{target * pan.left, target * pan.right};
         const PanGains startLR = track.appliedPan.left < 0.0f ? targetLR : track.appliedPan;
         const float stepL = (targetLR.left - startLR.left) / static_cast<float>(frames);

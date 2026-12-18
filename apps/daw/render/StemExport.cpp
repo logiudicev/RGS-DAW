@@ -60,6 +60,19 @@ audio::TrackSchedule CutSchedule(const audio::TrackSchedule& schedule, std::uint
     return out;
 }
 
+std::size_t QuietFrames(const audio::RenderGraph& graph, std::size_t minimum, std::size_t maxTail) {
+    std::size_t longest = 0;
+    auto look = [&](const std::vector<std::shared_ptr<audio::InsertProcessor>>& chain) {
+        for (const auto& p : chain) {
+            if (p) longest = std::max<std::size_t>(longest, p->TailFrames());
+        }
+    };
+    for (const audio::TrackNode& t : graph.tracks) look(t.inserts);
+    for (const audio::BusNode& b : graph.buses) look(b.inserts);
+    look(graph.masterInserts);
+    return std::max(minimum, std::min(longest, maxTail));
+}
+
 StemExportPlan PlanStemExport(const model::Project& project) {
     StemExportPlan plan;
     plan.sectionIds = model::SectionExportIds(project);
@@ -128,7 +141,7 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
     for (std::size_t si = 0; si < project.sections.size(); ++si) {
         const model::SongSection& sec = project.sections[si];
         const std::string& sectionId = plan.sectionIds[si];
-        if (sources.beforeSection) sources.beforeSection(sec); // its plugin snapshots
+        if (sources.beforeSection) sources.beforeSection(&sec); // its plugin snapshots
         const std::uint64_t startF = BeatToFrame(project, sec.startBeat, fs);
         const std::uint64_t endF = BeatToFrame(project, sec.endBeat, fs);
         const auto bodyFrames = static_cast<std::size_t>(endF - startF);
@@ -194,6 +207,7 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
             // The mix comes out this late (plugins, lookahead): drop that much
             // from the front so the stem starts exactly at the section.
             std::size_t skip = graph->latencyFrames;
+            const std::size_t quiet = QuietFrames(*graph, settle, maxTail);
 
             audio::Engine engine;
             engine.SetGraph(std::move(graph));
@@ -213,10 +227,10 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
                 if (at >= bodyFrames) {
                     const std::size_t tail = at - bodyFrames;
                     if (tail >= maxTail) {
-                        out.tailCut = out.lastLoud + settle > at;
+                        out.tailCut = out.lastLoud + quiet > at;
                         break;
                     }
-                    if (at >= std::max(out.lastLoud, bodyFrames) + settle) break;
+                    if (at >= std::max(out.lastLoud, bodyFrames) + quiet) break;
                 }
                 if (sources.beforeBlock) sources.beforeBlock();
                 engine.Process(l.data(), r.data(), kBlock);
