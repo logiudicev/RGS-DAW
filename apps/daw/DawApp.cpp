@@ -708,11 +708,25 @@ void DawApp::PollPluginChanges() {
 }
 
 bool DawApp::SavePluginStates(std::string& error) {
-    std::map<std::string, model::PluginState> files;
-    for (auto& [key, slot] : pluginSlots_) {
-        std::optional<model::PluginState> state = CaptureState(slot);
-        if (state && !state->bytes.empty()) files[PluginStateFile(key)] = std::move(*state);
+    // Every plugin slot the song has, running here or not: a plugin that's
+    // missing on this machine, blocked or frozen keeps its settings.
+    const model::Project& doc = undo_.Document();
+    std::vector<model::SlotToSave> slots;
+    auto add = [&](std::uint64_t key, const model::PluginRef& ref) {
+        model::SlotToSave slot{PluginStateFile(key), ref.pluginId, std::nullopt, std::nullopt};
+        if (auto it = pluginSlots_.find(key); it != pluginSlots_.end()) slot.live = CaptureState(it->second);
+        if (auto c = pluginStateCache_.find(key); c != pluginStateCache_.end()) slot.remembered = c->second;
+        slots.push_back(std::move(slot));
+    };
+    for (const model::Track& t : doc.tracks) {
+        if (t.instrument) add(InstrumentKey(t.id), *t.instrument);
     }
+    for (const auto& [chainOwner, chain] : doc.AllInsertChains()) {
+        for (const model::InsertSlot& slot : *chain) {
+            if (slot.plugin) add(InsertKey(slot.id), *slot.plugin);
+        }
+    }
+    std::map<std::string, model::PluginState> files = model::StatesToSave(projectDir_, slots);
     // Section snapshots, and the base settings of plugins playing one now.
     for (auto& [name, state] : SnapshotFiles()) files[name] = std::move(state);
     if (!model::WritePluginStates(projectDir_, files, error)) return false;

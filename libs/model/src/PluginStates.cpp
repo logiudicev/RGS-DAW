@@ -94,4 +94,20 @@ std::optional<PluginState> ReadPluginState(const fs::path& songFolder, const std
     return state;
 }
 
+std::map<std::string, PluginState> StatesToSave(const fs::path& songFolder, const std::vector<SlotToSave>& slots) {
+    std::map<std::string, PluginState> out;
+    for (const SlotToSave& slot : slots) {
+        std::optional<PluginState> state;
+        if (slot.live && slot.live->pluginId == slot.pluginId && !slot.live->bytes.empty()) {
+            state = slot.live;
+        } else if (slot.remembered && slot.remembered->pluginId == slot.pluginId && !slot.remembered->bytes.empty()) {
+            state = slot.remembered;
+        } else {
+            state = ReadPluginState(songFolder, slot.file, slot.pluginId);
+        }
+        if (state && !state->bytes.empty()) out[slot.file] = std::move(*state);
+    }
+    return out;
+}
+
 } // namespace rgsdaw::model

@@ -2,6 +2,7 @@
 
 #include "rgsdaw/model/PluginStatus.h"
 #include "rgsdaw/model/UserSettings.h"
+#include "rgsdaw/model/PluginStates.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -172,4 +173,30 @@ TEST_CASE("project check: missing, blocked and crashing plugins are listed with 
     // Everything installed and nothing marked: no issues.
     const auto none = CheckProjectPlugins(project, PluginStatusList{}, [](const PluginRef&) { return true; });
     CHECK(none.empty());
+}
+
+TEST_CASE("saving plugin settings: a slot whose plugin isn't running keeps what it had") {
+    const fs::path folder = fs::temp_directory_path() / "rgsdaw-states-to-save";
+    fs::remove_all(folder);
+    std::string error;
+    // On disk from another machine: the missing plugin's settings, and an old file for a slot that now holds another plugin.
+    REQUIRE(WritePluginStates(folder, {{"insert-1.state", {"com.missing", "AMP1"}}, {"insert-2.state", {"com.old", "OLD"}}}, error));
+    const std::vector<SlotToSave> slots{
+        {"insert-1.state", "com.missing", std::nullopt, std::nullopt},                           // missing here: its file stays
+        {"insert-2.state", "com.new", std::nullopt, std::nullopt},                               // another plugin now: no file
+        {"insert-3.state", "com.blocked", std::nullopt, PluginState{"com.blocked", "BLK"}},      // blocked: remembered settings
+        {"instrument-3.state", "com.synth", PluginState{"com.synth", "LIVE"}, PluginState{"com.synth", "OLDER"}}, // live wins
+        {"insert-4.state", "com.x", std::nullopt, PluginState{"com.y", "WRONG"}},                // remembered for another plugin: not kept
+    };
+    const auto files = StatesToSave(folder, slots);
+    REQUIRE(files.size() == 3);
+    CHECK(files.at("insert-1.state").bytes == "AMP1");
+    CHECK(files.at("insert-3.state").bytes == "BLK");
+    CHECK(files.at("instrument-3.state").bytes == "LIVE");
+    CHECK(files.count("insert-2.state") == 0);
+    CHECK(files.count("insert-4.state") == 0);
+    // Writing them keeps the missing plugin's file.
+    REQUIRE(WritePluginStates(folder, files, error));
+    CHECK(ReadPluginState(folder, "insert-1.state", "com.missing").has_value());
+    fs::remove_all(folder);
 }
