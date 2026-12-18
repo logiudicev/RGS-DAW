@@ -1077,6 +1077,11 @@ void DawApp::PushGraph() {
     graph->loop = schedule.loop;
     graph->loopStart = schedule.loopStart;
     graph->loopEnd = schedule.loopEnd;
+    // The metronome (live playback only; renders build their own graphs).
+    graph->metronome = settings_.metronome;
+    graph->framesPerBeat = 60.0 / undo_.Document().tempo * graph->sampleRate;
+    graph->beatsPerBar = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(undo_.Document().timeSignature.beatsPerBar));
+    graph->metronomeLevel = static_cast<float>(std::pow(10.0, static_cast<double>(settings_.metronomeDb) / 20.0));
     // What the disk thread keeps loaded: every take the song plays, by its
     // clips. Takes that don't play now (an armed track's) are listed too, with
     // nothing to load, so their waveforms still get drawn.
@@ -1124,6 +1129,15 @@ void DawApp::UpdateScale() {
     displayScale_ = scale > 0.0f ? scale : 1.0f;
     scale_ = displayScale_ * settings_.uiZoom; // the UI zoom multiplies the display scale everywhere
     pointer_.dragThreshold = std::round(3.0f * scale_);
+    DamageAll();
+}
+
+void DawApp::ToggleMetronome() {
+    settings_.metronome = !settings_.metronome;
+    std::string error;
+    if (!model::SaveUserSettings(settingsFile_, settings_, error)) settingsNote_ = "Settings not saved: " + error;
+    pluginNote_ = settings_.metronome ? "Metronome on" : "Metronome off";
+    PushGraph(); // clicks start or stop now, mid-play too
     DamageAll();
 }
 

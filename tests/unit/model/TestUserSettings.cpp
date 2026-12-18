@@ -65,3 +65,19 @@ TEST_CASE("zoom steps go 75 to 200 percent and stop at the ends") {
 }
 
 } // TEST_SUITE
+
+TEST_CASE("user settings: the metronome's on/off and level save and load") {
+    UserSettings s;
+    s.metronome = true;
+    s.metronomeDb = -12.0f;
+    const UserSettingsLoad back = ParseUserSettings(WriteUserSettings(s));
+    CHECK(back.problems.empty());
+    CHECK(back.settings.metronome);
+    CHECK(back.settings.metronomeDb == -12.0f);
+    // Defaults aren't written; bad values fall back with a note.
+    CHECK(WriteUserSettings(UserSettings{}).find("metronome") == std::string::npos);
+    const UserSettingsLoad bad = ParseUserSettings(R"({"metronome": "yes", "metronomeDb": 40})");
+    CHECK_FALSE(bad.settings.metronome);
+    CHECK(bad.settings.metronomeDb == -6.0f);
+    CHECK(bad.problems.size() == 2);
+}

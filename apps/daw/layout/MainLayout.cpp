@@ -127,7 +127,7 @@ MainLayout ComputeMainLayout(const LayoutInput& in) {
     tx = t.logo.Right() + pad;
     t.mode = {tx, cy, R(104 * s), itemH};
     tx = t.mode.Right() + R(10 * s);
-    const float buttons = 3 * R(34 * s) + R(8 * s);
+    const float buttons = 4 * R(34 * s) + R(8 * s); // stop, play, record, metronome
     const float clockW = R(118 * s);
     const float tempoW = R(84 * s);
     t.transport = {tx, cy, buttons + clockW + tempoW + R(16 * s), itemH};

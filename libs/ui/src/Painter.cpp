@@ -53,6 +53,20 @@ std::uint8_t ShapeSprites::IconCoverage(Icon icon, int size, int px, int py) {
             return std::hypot(x - cx, y - cy) <= rr;
         });
     }
+    case Icon::Metronome: {
+        // A pyramid-shaped case, outlined, with its arm leaning right.
+        const float w = 0.085f * s;
+        auto segment = [&](float x, float y, float ax, float ay, float bx, float by) {
+            const float dx = bx - ax, dy = by - ay;
+            const float t = std::clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0.0f, 1.0f);
+            return std::hypot(x - (ax + t * dx), y - (ay + t * dy)) <= w * 0.5f;
+        };
+        return Supersample(px, py, [&](float x, float y) {
+            const float lx = 0.22f * s, rx = 0.78f * s, by = 0.86f * s, tl = 0.40f * s, tr = 0.60f * s, ty = 0.14f * s;
+            return segment(x, y, lx, by, rx, by) || segment(x, y, lx, by, tl, ty) || segment(x, y, rx, by, tr, ty) ||
+                   segment(x, y, tl, ty, tr, ty) || segment(x, y, 0.5f * s, 0.72f * s, 0.76f * s, 0.24f * s);
+        });
+    }
     case Icon::Record:
     case Icon::Dot: {
         const float radius = (icon == Icon::Record ? 0.33f : 0.5f) * s;

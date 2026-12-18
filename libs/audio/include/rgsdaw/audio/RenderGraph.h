@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -312,6 +313,16 @@ struct RenderGraph {
     bool loop = false;
     std::uint64_t loopStart = 0;
     std::uint64_t loopEnd = 0;
+    // The metronome: a click on every beat while a sequenced song plays (an
+    // accented one on each bar's first beat), lined up with what's heard (after
+    // the mix's latency). Live playback only: renders leave it off. The clicks
+    // aren't in the loudness meter or the master volume.
+    bool metronome = false;
+    double framesPerBeat = 0.0;     // 60 / tempo * sample rate
+    std::uint32_t beatsPerBar = 4;
+    float metronomeLevel = 0.5f;    // linear
+    std::vector<float> clickAccent; // the click sounds, built by Prepare()
+    std::vector<float> clickBeat;
     std::vector<TrackNode> tracks;
     std::vector<BusNode> buses;          // mixing order: each bus before any bus it feeds
     std::vector<float> scratchLeft;      // sized maxBlockFrames by Prepare()
@@ -319,6 +330,22 @@ struct RenderGraph {
     std::vector<NoteEvent> events;       // kMaxBlockEvents, sized by Prepare()
     std::vector<float> streamLeft;       // streamed take audio before fades; sized by Prepare()
     std::vector<float> streamRight;
+
+    // The metronome's two clicks: short sine blips with a fast decay, a higher
+    // one for the bar's first beat.
+    void BuildClicks() {
+        auto make = [this](std::vector<float>& out, double hz) {
+            const auto n = static_cast<std::size_t>(0.03 * sampleRate);
+            out.assign(n, 0.0f);
+            for (std::size_t i = 0; i < n; ++i) {
+                const double t = static_cast<double>(i) / sampleRate;
+                const double attack = std::min(1.0, t / 0.0008); // no click from the click's own start
+                out[i] = static_cast<float>(attack * std::exp(-t / 0.006) * std::sin(2.0 * 3.14159265358979323846 * hz * t));
+            }
+        };
+        make(clickAccent, 1600.0);
+        make(clickBeat, 1000.0);
+    }
 
     // Call on the UI thread after filling tracks, before handing to the engine.
     void Prepare() {
@@ -328,6 +355,7 @@ struct RenderGraph {
         events.assign(kMaxBlockEvents, NoteEvent{});
         streamLeft.assign(maxBlockFrames, 0.0f);
         streamRight.assign(maxBlockFrames, 0.0f);
+        if (metronome) BuildClicks();
         for (TrackNode& t : tracks) {
             t.extraRoute.assign(kMaxExtraOutputs, -1);
             for (std::size_t i = 0; i < t.extraOutputs.size(); ++i) {

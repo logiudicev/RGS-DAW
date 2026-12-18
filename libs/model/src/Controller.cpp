@@ -252,6 +252,8 @@ void Controller::RegisterAll() {
     }});
     commands_.Add({"transport.record", "Record armed tracks / stop", {{Letter('r'), kModCtrl}}, false,
                    [this] { return services_.CanRecord(); }, [this] { services_.ToggleRecord(); }});
+    commands_.Add({"transport.metronome", "Metronome on or off", {{Letter('m'), kModCtrl}}, false, nullptr,
+                   [this] { services_.ToggleMetronome(); }});
     commands_.Add({"audio.choose_input", "Choose audio input device", {{Letter('i'), kModCtrl | kModShift}}, false,
                    [this] { return services_.HasAudioInput(); }, [this] { services_.ChooseInputDevice(); }});
 

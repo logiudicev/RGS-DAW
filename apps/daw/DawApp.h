@@ -98,6 +98,7 @@ private:
     void SaveProjectAs() override;
     void OpenProject() override;
     void ToggleRecord() override;
+    void ToggleMetronome() override;
     bool CanRecord() const override;
     void ChooseInputDevice() override;
     bool HasAudioInput() const override;

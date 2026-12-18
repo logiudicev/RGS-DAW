@@ -53,6 +53,14 @@ UserSettingsLoad ParseUserSettings(const std::string& text) {
             out.problems.push_back("skin must be a name; using the default skin");
         }
     }
+    if (const auto it = root.find("metronome"); it != root.end()) {
+        if (it->is_boolean()) out.settings.metronome = it->get<bool>();
+        else out.problems.push_back("metronome must be true or false; it's off");
+    }
+    if (const auto it = root.find("metronomeDb"); it != root.end()) {
+        if (it->is_number() && it->get<double>() >= -60.0 && it->get<double>() <= 6.0) out.settings.metronomeDb = it->get<float>();
+        else out.problems.push_back("metronomeDb must be between -60 and 6; using -6");
+    }
     if (const auto it = root.find("musicFolder"); it != root.end()) {
         if (it->is_string()) out.settings.musicFolder = it->get<std::string>();
         else out.problems.push_back("musicFolder must be a path; stem export will ask");
@@ -72,6 +80,8 @@ std::string WriteUserSettings(const UserSettings& s) {
     j["uiZoom"] = std::round(s.uiZoom * 100.0f) / 100.0f;
     j["skin"] = s.skin;
     if (!s.musicFolder.empty()) j["musicFolder"] = s.musicFolder;
+    if (s.metronome) j["metronome"] = true;
+    if (s.metronomeDb != -6.0f) j["metronomeDb"] = s.metronomeDb;
     return j.dump(2) + "\n";
 }
 

@@ -780,6 +780,7 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
                 chunk = static_cast<std::uint32_t>(std::min<std::uint64_t>(chunk, g.endFrame - position));
             }
             RenderChunk(inputs, inputCount, done, left + done, right + done, chunk, position, playing, recording);
+            if (playing && sequenced && g.metronome) ScheduleClicks(g, position, done, chunk);
             done += chunk;
             if (!playing) continue;
             position += chunk;
@@ -847,6 +848,53 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
     const std::size_t n = std::min<std::size_t>(room, frames);
     outLeft_.Write(left, n);
     outRight_.Write(right, n);
+
+    // The metronome goes on last: heard, but not metered or in the master volume.
+    if (current_ != nullptr) MixClicks(*current_, left, right, frames);
+    clickCount_ = 0;
+}
+
+void Engine::ScheduleClicks(const RenderGraph& g, std::uint64_t position, std::uint32_t offset, std::uint32_t frames) noexcept {
+    if (g.framesPerBeat <= 0.0) return;
+    // What's heard now left the transport the mix's latency ago.
+    const std::uint64_t lag = g.latencyFrames;
+    if (position + frames <= lag) return;
+    const std::uint64_t from = position >= lag ? position - lag : 0;
+    const std::uint64_t to = position + frames - lag;
+    const std::uint32_t skip = static_cast<std::uint32_t>(position >= lag ? 0 : lag - position);
+    auto beatFrame = [&](std::uint64_t n) { return static_cast<std::uint64_t>(std::llround(static_cast<double>(n) * g.framesPerBeat)); };
+    auto n = static_cast<std::uint64_t>(std::ceil(static_cast<double>(from) / g.framesPerBeat));
+    if (n > 0 && beatFrame(n - 1) >= from) --n; // rounding: don't miss a beat exactly at `from`
+    for (; beatFrame(n) < to && clickCount_ < clicks_.size(); ++n) {
+        const std::uint64_t at = beatFrame(n);
+        if (at < from) continue;
+        clicks_[clickCount_++] = {offset + skip + static_cast<std::uint32_t>(at - from), g.beatsPerBar > 0 && n % g.beatsPerBar == 0};
+    }
+}
+
+void Engine::MixClicks(const RenderGraph& g, float* left, float* right, std::uint32_t frames) noexcept {
+    std::size_t next = 0;
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        while (next < clickCount_ && clicks_[next].offset <= i) {
+            if (clicks_[next].offset == i) {
+                clickPos_ = 0;
+                clickIsAccent_ = clicks_[next].accent;
+            }
+            ++next;
+        }
+        if (clickPos_ == ~std::size_t{0}) {
+            if (next >= clickCount_) break; // nothing sounding and nothing due
+            continue;
+        }
+        const std::vector<float>& c = clickIsAccent_ ? g.clickAccent : g.clickBeat;
+        if (clickPos_ >= c.size()) {
+            clickPos_ = ~std::size_t{0};
+            continue;
+        }
+        const float v = c[clickPos_++] * g.metronomeLevel;
+        left[i] += v;
+        right[i] += v;
+    }
 }
 
 std::size_t Engine::ReadOutput(float* left, float* right, std::size_t max) noexcept {

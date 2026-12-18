@@ -16,7 +16,7 @@
 
 namespace rgsdaw::ui {
 
-enum class Icon : std::uint8_t { Play, Stop, Record, Dot };
+enum class Icon : std::uint8_t { Play, Stop, Record, Dot, Metronome };
 
 // Icon sprites (transport symbols), antialiased and cached by pixel size in
 // the glyph atlas; re-made if the atlas is reset.

@@ -46,6 +46,7 @@ public:
     virtual void ChooseInstrumentForNewChannel() {}
     // Recording. ToggleRecord starts recording armed tracks, or stops.
     virtual void ToggleRecord() {}
+    virtual void ToggleMetronome() {}
     virtual bool CanRecord() const { return false; }
     virtual void ChooseInputDevice() {}
     virtual bool HasAudioInput() const { return false; }

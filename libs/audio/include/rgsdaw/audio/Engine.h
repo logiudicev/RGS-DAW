@@ -146,6 +146,17 @@ private:
     std::uint32_t previewSeen_ = 0;          // audio thread
     ScheduledNote previewNote_{};            // audio thread: start 0, end = length
     std::uint64_t previewPos_ = ~std::uint64_t{0}; // audio thread: frames into the note, or none
+    // Metronome (audio thread): clicks due in this device block, and the one sounding.
+    struct ClickEvent {
+        std::uint32_t offset = 0;
+        bool accent = false;
+    };
+    std::array<ClickEvent, 64> clicks_{};
+    std::size_t clickCount_ = 0;
+    std::size_t clickPos_ = ~std::size_t{0}; // samples into the sounding click, or none
+    bool clickIsAccent_ = false;
+    void ScheduleClicks(const RenderGraph& g, std::uint64_t position, std::uint32_t offset, std::uint32_t frames) noexcept;
+    void MixClicks(const RenderGraph& g, float* left, float* right, std::uint32_t frames) noexcept;
     std::atomic<std::uint32_t> previewTrack_{0};    // 0: built-in voice
     std::atomic<int> previewKey_{60};
     std::atomic<float> previewVelocity_{0.8f};

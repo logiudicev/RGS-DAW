@@ -370,6 +370,8 @@ void DawApp::DrawToolbar(ui::Painter& p, const MainLayout& l) {
         button(kWRecord, ui::Icon::Record, recordingNow, theme::Sk().danger,
                CanRecord() ? theme::WithAlpha(theme::Sk().danger, 220) : theme::Sk().textFaint,
                [this] { RunControl("transport.record_button"); }, "Record armed channels (Ctrl+R)");
+        button(kWMetronome, ui::Icon::Metronome, settings_.metronome, theme::Sk().accent, theme::Sk().textDim,
+               [this] { controller_.Commands().Run("transport.metronome"); }, settings_.metronome ? "Metronome on (Ctrl+M)" : "Metronome off (Ctrl+M)");
 
         // Clock.
         const double rate = device_ ? device_->SampleRate() : 48000.0;
