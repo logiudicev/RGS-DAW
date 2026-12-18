@@ -1128,3 +1128,23 @@ TEST_CASE("the host executable missing is a launch error") {
 
 } // TEST_SUITE
 
+
+#if defined(__linux__)
+TEST_CASE("the DAW finds the Wine shipped next to it before the system's") {
+    const fs::path root = fs::temp_directory_path() / "rgsdaw-bundled-wine-layout";
+    fs::remove_all(root);
+    fs::create_directories(root / "usr/bin");
+    const fs::path wine = root / "usr/share/rgs-daw/wine/lib/wine/wine64";
+    fs::create_directories(wine.parent_path());
+    std::ofstream(wine) << "#!/bin/sh\n";
+    const char* saved = std::getenv("RGSDAW_WINE");
+    const std::string keep = saved != nullptr ? saved : "";
+    unsetenv("RGSDAW_WINE");
+    CHECK(fs::path(DefaultPluginHosts(root / "usr/bin").wine) == wine);
+    setenv("RGSDAW_WINE", "/opt/other/wine64", 1); // the environment still wins
+    CHECK(DefaultPluginHosts(root / "usr/bin").wine == "/opt/other/wine64");
+    if (saved != nullptr) setenv("RGSDAW_WINE", keep.c_str(), 1);
+    else unsetenv("RGSDAW_WINE");
+    fs::remove_all(root);
+}
+#endif

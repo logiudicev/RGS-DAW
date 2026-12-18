@@ -33,7 +33,8 @@ struct PluginHosts {
 };
 
 // plughost next to the DAW; the bridge next to it if it was built; Wine from
-// $RGSDAW_WINE, else the copy shipped with the DAW (<bin>/../lib/rgs-daw/wine),
+// $RGSDAW_WINE, else the copy shipped with the DAW
+// (<bin>/../share/rgs-daw/wine/lib/wine/wine64, packaging/bundle-wine.sh),
 // else /usr/lib/wine/wine64; the prefix in $XDG_DATA_HOME/rgs-daw/wine.
 PluginHosts DefaultPluginHosts(const std::filesystem::path& binDir);
 

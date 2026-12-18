@@ -94,8 +94,9 @@ PluginHosts DefaultPluginHosts(const fs::path& binDir) {
     }
     if (std::string wine = Env("RGSDAW_WINE"); !wine.empty()) {
         hosts.wine = wine;
-    } else if (const fs::path bundled = binDir / ".." / "lib" / "rgs-daw" / "wine" / "bin" / "wine64";
+    } else if (const fs::path bundled = binDir / ".." / "share" / "rgs-daw" / "wine" / "lib" / "wine" / "wine64";
                fs::is_regular_file(bundled, ec)) {
+        // The release package's own pinned Wine (packaging/bundle-wine.sh).
         hosts.wine = bundled.lexically_normal().string();
     } else if (fs::is_regular_file("/usr/lib/wine/wine64", ec)) {
         hosts.wine = "/usr/lib/wine/wine64"; // development: the distribution's build of the pinned version

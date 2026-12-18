@@ -115,3 +115,23 @@ another process does not work on Wayland, and most plugin GUIs need X11.
 - Not yet: the bundled Wine build, a known-good list of real Windows plugins,
   and a test GUI for the Linux test plugins (the Linux editor path is still
   untested against a real GUI).
+
+## Implementation notes (bundled Wine, 2026-12-17)
+
+- The Linux package ships its own Wine (`packaging/bundle-wine.sh`): the
+  build machine's distribution Wine (9.0 on Ubuntu 24.04), 64-bit parts only,
+  in `usr/share/rgs-daw/wine/` inside the AppImage. It's not under `usr/lib`,
+  so linuxdeploy leaves Wine's own files alone.
+- Wine's layout is kept relative (`lib/wine/wine64` loads
+  `../x86_64-linux-gnu/wine/x86_64-unix/ntdll.so`). Debian's `wineserver`
+  wrapper, which names `/usr/lib/wine`, is replaced with one that runs the
+  `wineserver64` next to it.
+- The DAW looks for Wine in `$RGSDAW_WINE`, then the bundled copy, then
+  `/usr/lib/wine/wine64` (development).
+- Checked with the system's Wine moved away: the bridge tests (11) pass on
+  the bundled copy, and the AppDir's copy scans the Windows test plugins.
+  The release workflow repeats that check on the built AppImage.
+- It adds about 700 MB to the AppDir before compression, nearly all of it
+  Wine's Windows DLLs.
+- Building Wine ourselves from a pinned source tag is still possible later,
+  if the distribution's build ever falls short.

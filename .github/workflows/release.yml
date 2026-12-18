@@ -78,6 +78,23 @@ jobs:
         run: |
           app=$(ls dist/*.AppImage)
           APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a "$app" --exit-after-first-frame --no-audio
+      - name: Check the bundled Wine runs the bridge without the system's
+        run: |
+          app=$(realpath "$(ls dist/*.AppImage)")
+          mkdir -p "$RUNNER_TEMP/unpacked" && cd "$RUNNER_TEMP/unpacked" && "$app" --appimage-extract >/dev/null
+          root="$RUNNER_TEMP/unpacked/squashfs-root"
+          cat "$root/usr/share/rgs-daw/wine/VERSION"
+          # Take the system's Wine away, so only the bundled one can work.
+          sudo mv /usr/lib/wine /usr/lib/wine.away
+          sudo mv /usr/lib/x86_64-linux-gnu/wine /usr/lib/x86_64-linux-gnu/wine.away
+          sudo mv /usr/share/wine /usr/share/wine.away
+          WINEPREFIX="$RUNNER_TEMP/wine-prefix" WINEDEBUG=-all \
+            "$root/usr/share/rgs-daw/wine/lib/wine/wine64" "$root/usr/bin/plughost-win.exe.so" \
+            --scan "$GITHUB_WORKSPACE/build/linux-release/test-plugins/windows/rgsdaw-test-plugins-win.clap" | tee "$RUNNER_TEMP/scan.txt"
+          grep -q "com.squashedbuggames.test.synth" "$RUNNER_TEMP/scan.txt"
+          sudo mv /usr/lib/wine.away /usr/lib/wine
+          sudo mv /usr/lib/x86_64-linux-gnu/wine.away /usr/lib/x86_64-linux-gnu/wine
+          sudo mv /usr/share/wine.away /usr/share/wine
       - uses: actions/upload-artifact@v4
         with:
           name: linux

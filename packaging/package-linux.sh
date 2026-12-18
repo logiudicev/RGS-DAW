@@ -3,8 +3,9 @@
 #
 #   packaging/package-linux.sh <build dir> <version> <output dir> [--appdir-only]
 #
-# Lays out an AppDir (the program, its plugin hosts, assets, desktop file and
-# icon), then turns it into an AppImage with linuxdeploy, which also bundles
+# Lays out an AppDir (the program, its plugin hosts, the pinned Wine for the
+# Windows-plugin bridge (bundle-wine.sh), assets, desktop file and icon),
+# then turns it into an AppImage with linuxdeploy, which also bundles
 # the shared libraries the program needs. Set LINUXDEPLOY to a linuxdeploy
 # executable (the release workflow downloads a pinned one). --appdir-only
 # stops after the AppDir, for checking the layout without linuxdeploy.
@@ -20,8 +21,12 @@ mkdir -p "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/icons/hico
 # The program finds its assets and plugin hosts next to its executable.
 install -m755 "$build/bin/rgs-daw" "$app/usr/bin/"
 if [ -f "$build/bin/plughost" ]; then install -m755 "$build/bin/plughost" "$app/usr/bin/"; fi
-# The Windows-plugin bridge runs under the system's Wine (the pinned version).
-if [ -f "$build/bin/plughost-win.exe.so" ]; then install -m755 "$build/bin/plughost-win.exe.so" "$app/usr/bin/"; fi
+# The Windows-plugin bridge, and the pinned Wine it runs under (bundled, so
+# it never depends on whatever Wine the user's system has).
+if [ -f "$build/bin/plughost-win.exe.so" ]; then
+    install -m755 "$build/bin/plughost-win.exe.so" "$app/usr/bin/"
+    "$here/bundle-wine.sh" "$app" "${RGSDAW_WINE_ROOT:-/usr}"
+fi
 cp -r "$build/bin/assets" "$app/usr/bin/assets"
 install -m644 "$here/linux/rgs-daw.desktop" "$app/usr/share/applications/rgs-daw.desktop"
 install -m644 "$here/icons/rgs-daw-256.png" "$app/usr/share/icons/hicolor/256x256/apps/rgs-daw.png"
