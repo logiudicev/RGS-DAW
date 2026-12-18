@@ -37,6 +37,7 @@ add_executable(rgs-daw
     ChannelRack.cpp
     Playlist.cpp
     SectionSnapshots.cpp
+    PluginList.cpp
     PianoRoll.cpp
     Mixer.cpp
     Inserts.cpp

@@ -656,6 +656,7 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         model::ClipKind kind = model::ClipKind::Pattern;
         std::uint32_t patternId = 0, trackId = 0;
         std::function<void()> doubleOpen = nullptr; // double-click (a sample: add a channel playing it)
+        std::function<void()> menu = nullptr;       // right-click (a plugin: its status in the plugin list)
     };
     constexpr std::size_t kSections = 6;
     std::vector<Item> sections[kSections];
@@ -714,19 +715,38 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
         std::lock_guard lock(scanMutex_);
         for (const plugins::PluginInfo& pi : scanResult_.plugins) {
             model::PluginRef ref{pi.path, pi.id, pi.name};
+            // The dot shows what the plugin list says about it.
+            const model::PluginStatusEntry* known = pluginStatus_.Find(pi.id);
+            const model::PluginStatus status = known != nullptr ? known->status : model::PluginStatus::Untested;
+            const ui::Color dot = status == model::PluginStatus::Works            ? theme::Sk().good
+                                  : status == model::PluginStatus::WorksWithNotes ? theme::Sk().warning
+                                  : status == model::PluginStatus::Crashes || status == model::PluginStatus::Blocked
+                                      ? theme::Sk().danger
+                                      : theme::Sk().textFaint;
+            std::string statusTip = std::string("\n") + std::string(model::StatusLabel(status));
+            if (known != nullptr && !known->note.empty()) statusTip += ": " + known->note;
+            statusTip += " - right-click to change";
+            const auto menu = [this, ref] { PluginStatusMenu(ref); };
+            if (status == model::PluginStatus::Blocked) {
+                sections[plugins::IsInstrument(pi) ? 3 : 4].push_back(
+                    {pi.name, "Blocked", dot, [this, name = pi.name] { pluginNote_ = name + " is blocked in the plugin list (right-click to change)"; },
+                     "Blocked: it never loads on this machine" + statusTip, false, model::ClipKind::Pattern, 0, 0, nullptr, menu});
+                continue;
+            }
             if (plugins::IsInstrument(pi)) {
                 // Instruments make a new channel, as dropping one in FL Studio's Channel Rack does.
-                sections[3].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
-                                       [this, ref] { controller_.AddInstrumentChannel(ref); },
-                                       "Add a channel playing " + pi.name + WindowsNote(pi)});
+                sections[3].push_back({pi.name, plugins::FormatOf(pi.path), dot, [this, ref] { controller_.AddInstrumentChannel(ref); },
+                                       "Add a channel playing " + pi.name + WindowsNote(pi) + statusTip, false, model::ClipKind::Pattern,
+                                       0, 0, nullptr, menu});
             } else {
-                sections[4].push_back({pi.name, plugins::FormatOf(pi.path), theme::Sk().textFaint,
+                sections[4].push_back({pi.name, plugins::FormatOf(pi.path), dot,
                                        [this, ref] {
                                            model::InsertSlot slot;
                                            slot.plugin = ref;
                                            controller_.AddInsert(slot);
                                        },
-                                       "Add " + pi.name + " to the selected Mixer strip's effects" + WindowsNote(pi)});
+                                       "Add " + pi.name + " to the selected Mixer strip's effects" + WindowsNote(pi) + statusTip, false,
+                                       model::ClipKind::Pattern, 0, 0, nullptr, menu});
             }
         }
     }
@@ -794,11 +814,13 @@ void DawApp::DrawBrowser(ui::Painter& p, const ui::Rect& r) {
             const ui::WidgetId iid = ui::MakeWidgetId(kWBrowserItem, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(k));
             const auto open = it.open;
             const auto doubleOpen = it.doubleOpen;
+            const auto menu = it.menu;
             const bool draggable = it.draggable;
             const model::ClipKind kind = it.kind;
             const std::uint32_t pid = it.patternId, tid = it.trackId;
-            Interact(iid, row, [this, open, doubleOpen, draggable, kind, pid, tid](const ui::PointerEvent& e) {
+            Interact(iid, row, [this, open, doubleOpen, menu, draggable, kind, pid, tid](const ui::PointerEvent& e) {
                 if (e.kind == ui::PointerEventKind::Click && open) open();
+                if (e.kind == ui::PointerEventKind::RightClick && menu) menu();
                 if (e.kind == ui::PointerEventKind::DoubleClick && doubleOpen) doubleOpen();
                 if (e.kind == ui::PointerEventKind::Wheel) browserScroll_ -= e.wheel * std::round(3 * theme::Sk().browserRowHeight * scale_);
                 if (!draggable) return;

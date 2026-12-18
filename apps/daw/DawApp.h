@@ -31,6 +31,7 @@
 #include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/NoteSelection.h"
 #include "rgsdaw/model/PluginStates.h"
+#include "rgsdaw/model/PluginStatus.h"
 #include "rgsdaw/songfile/Loudness.h"
 #include "rgsdaw/model/Controller.h"
 #include "rgsdaw/model/UndoStack.h"
@@ -623,6 +624,17 @@ private:
     plugins::ScanResult scanResult_;
 #endif
     std::string pluginNote_; // last plugin message for the status bar
+    // The known-good plugin list (PluginStatus.h): loaded at startup, saved on change.
+    model::PluginStatusList pluginStatus_;
+    std::filesystem::path pluginStatusFile_;
+    void LoadPluginStatus();
+    void SetPluginStatus(const model::PluginRef& ref, model::PluginStatus status, std::string note);
+    void PluginStatusMenu(const model::PluginRef& ref); // right-click on a plugin in the browser
+    // When a project opens: missing, blocked and crashing plugins, listed so you can act on them.
+    void CheckOpenedProjectPlugins();
+    bool pluginCheckPending_ = false; // a project opened: check once the plugin scan is done
+    std::uint64_t pluginCheckAfterMs_ = 0; // not before this (SDL ticks): the second click of a double-click would close it
+    bool PluginInstalled(const model::PluginRef& ref) const;
     // Set while a plugin chooser is open: rebuilds its list as the scan finds more.
     std::function<std::vector<PickerItem>()> pickerRefresh_;
     // trackId 0: the choice becomes a new channel.

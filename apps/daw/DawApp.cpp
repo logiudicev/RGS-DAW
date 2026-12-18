@@ -266,6 +266,8 @@ void DawApp::LoadFrom(const std::filesystem::path& folder) {
     syncedVersion_ = ~0ull;
     songPositionBeat_ = undo_.Document().markers.startBeat;
     pluginNote_ = "Opened " + folder.filename().string();
+    pluginCheckPending_ = true;
+    pluginCheckAfterMs_ = SDL_GetTicks() + 600;
     // Before the Playlist played clips, a take played from the start by
     // itself. Keep such projects sounding the same: give each take that has
     // no audio clip one at the start, as an undoable step.
@@ -665,6 +667,15 @@ void DawApp::LaunchPlugin(std::uint64_t key, const model::PluginRef& ref) {
     }
     if (!state) state = model::ReadPluginState(projectDir_, PluginStateFile(key), ref.pluginId);
     pluginStateCache_.erase(key);
+    if (pluginStatus_.StatusOf(ref.pluginId) == model::PluginStatus::Blocked) {
+        // Blocked in the plugin list: never started. Its settings are kept, so
+        // unblocking (or another machine) brings it back as it was.
+        pluginNote_ = ref.name + (IsInsertKey(key) ? " is blocked in the plugin list, so it's skipped (the sound passes through)"
+                                                    : " is blocked in the plugin list, so its channel is silent");
+        pluginSlots_.erase(key);
+        if (state) pluginStateCache_[key] = *state;
+        return;
+    }
 
     plugins::LaunchInfo info{pluginHosts_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048,
                              state ? state->bytes : std::string(), LiveBlockFrames()};
@@ -855,6 +866,7 @@ bool DawApp::Init(std::string& error) {
     if (!options_.noAudio) {
         StartAudio();
     }
+    LoadPluginStatus(); // before the first sync launches any plugin: blocked ones stay off
     SyncWithDocument();
     settingsFile_ = model::DefaultUserSettingsFile();
     {
@@ -1708,7 +1720,7 @@ int DawApp::Run() {
         const bool animating = engine_.IsPlaying() || meterLeft_ > 0.0f || meterRight_ > 0.0f || inputsShown ||
                                tracksShown || masterPeakL_.Value() > 0.0f || masterPeakR_.Value() > 0.0f ||
                                InputMetersActive() || effectMetersLive_ || (previewSampler_ && previewSampler_->Busy()) ||
-                               exportWin_.running;
+                               exportWin_.running || pluginCheckPending_;
         if (damage_.Empty()) {
             SDL_Event event;
             const bool got = animating
@@ -1732,6 +1744,19 @@ int DawApp::Run() {
         PollExport();
         PollPluginChanges();
         SyncSnapshots();
+        if (pluginCheckPending_ && !picker_.IsOpen() && SDL_GetTicks() >= pluginCheckAfterMs_) {
+            bool scanned = true;
+#if RGSDAW_HAVE_PLUGINS
+            {
+                std::lock_guard lock(scanMutex_);
+                scanned = scanDone_;
+            }
+#endif
+            if (scanned) {
+                pluginCheckPending_ = false;
+                CheckOpenedProjectPlugins();
+            }
+        }
         UpdateWindowTitle();
         engine_.CollectGarbage();
         if (engine_.IsPlaying()) ReportStreamMisses();
