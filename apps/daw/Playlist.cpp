@@ -1328,11 +1328,28 @@ void DawApp::DrawSectionStrip(ui::Painter& p, const ui::Rect& strip, const ui::R
         const std::string label = sec.name + (sec.kind != songfile::SectionKind::Other && model::ToKebab(sec.name).rfind(std::string(songfile::ToString(sec.kind)), 0) != 0
                                                   ? "  " + KindLabel(sec.kind)
                                                   : std::string());
-        smallBold_->Draw(list_, {r.x + std::round(7 * s), CentredY(r, *smallBold_)}, FitText(*smallBold_, label, r.w - 12 * s), theme::Sk().textOnColor);
+        // Plugin snapshots: a small badge at the right end, with the count.
+        float labelRoom = r.w - 12 * s;
+        std::size_t snapCount = 0;
+        for (const model::SectionSnapshot& snap : sec.snapshots) snapCount += doc.SnapshotPlugin(snap) != nullptr ? 1u : 0u;
+        if (snapCount > 0) {
+            const std::string badge = "S" + std::to_string(snapCount);
+            const float bw = small_->Measure(badge) + std::round(8 * s);
+            const ui::Rect br{r.Right() - bw - std::round(3 * s), r.y + std::round(2 * s), bw, r.h - std::round(4 * s)};
+            if (br.x > r.x + 24 * s) {
+                p.FillRound(br, 3 * s, theme::WithAlpha(theme::Sk().panelBody, 200));
+                small_->Draw(list_, {std::round(br.x + 4 * s), CentredY(br, *small_)}, badge, c);
+                labelRoom = br.x - r.x - 10 * s;
+            }
+        }
+        smallBold_->Draw(list_, {r.x + std::round(7 * s), CentredY(r, *smallBold_)}, FitText(*smallBold_, label, labelRoom), theme::Sk().textOnColor);
         if (cs == ui::ControlState::Hover) {
             std::string tip = sec.name + "  (" + KindLabel(sec.kind) + ")";
             for (const std::string& t : sec.tags) tip += "  #" + t;
-            DrawTooltip(p, r, tip + "  -  drag to move, double-click to rename, right-click for more");
+            for (const model::SectionSnapshot& snap : sec.snapshots) {
+                if (const model::PluginRef* pl = doc.SnapshotPlugin(snap)) tip += "\nSnapshot: " + pl->name;
+            }
+            DrawTooltip(p, r, tip + "\nDrag to move, double-click to rename, right-click for more");
         }
         // Edges: drag to resize.
         for (int end = 0; end < 2; ++end) {
@@ -1398,6 +1415,9 @@ void DawApp::SectionMenu(std::uint32_t id) {
     if (sec == nullptr) return;
     std::vector<PickerItem> items;
     items.push_back({"Rename", "double-click", [this, id] { RenameSection(id); }});
+    items.push_back({"Plugin snapshots...", sec->snapshots.empty() ? "settings this section switches to"
+                                                                  : std::to_string(sec->snapshots.size()) + " plugin(s)",
+                     [this, id] { SnapshotMenu(id); }});
     items.push_back({"Loop this section", "song mode", [this, id] {
                          const model::Project& d = undo_.Document();
                          const model::SongSection* cur = d.FindSection(id);

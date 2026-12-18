@@ -742,6 +742,13 @@ std::string WriteProjectJson(const Project& p) {
             Json j{{"id", sec.id}, {"name", sec.name}, {"kind", std::string(songfile::ToString(sec.kind))}, {"startBeat", sec.startBeat},
                    {"endBeat", sec.endBeat}};
             if (!sec.tags.empty()) j["tags"] = sec.tags;
+            // Snapshots of slots that still hold a plugin (a gone slot's do nothing).
+            Json snaps = Json::array();
+            for (const SectionSnapshot& snap : sec.snapshots) {
+                if (p.SnapshotPlugin(snap) == nullptr) continue;
+                snaps.push_back(Json{{snap.instrument ? "instrument" : "insert", snap.id}});
+            }
+            if (!snaps.empty()) j["snapshots"] = std::move(snaps);
             sections.push_back(std::move(j));
         }
         root["sections"] = std::move(sections);
@@ -769,7 +776,7 @@ void ReadSections(Reader& r, const Json& root, Project& p) {
             r.Error(path, "must be an object");
             continue;
         }
-        r.RejectUnknown(j, path, {"id", "name", "kind", "tags", "startBeat", "endBeat"});
+        r.RejectUnknown(j, path, {"id", "name", "kind", "tags", "startBeat", "endBeat", "snapshots"});
         SongSection sec;
         std::int64_t v = 0;
         if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) sec.id = static_cast<std::uint32_t>(v);
@@ -797,6 +804,30 @@ void ReadSections(Reader& r, const Json& root, Project& p) {
         Double(r, r.Get(j, path, "startBeat", true), path + "/startBeat", 0.0, 1e7, sec.startBeat);
         Double(r, r.Get(j, path, "endBeat", true), path + "/endBeat", 0.0, 1e7, sec.endBeat);
         if (!(sec.endBeat > sec.startBeat)) r.Error(path + "/endBeat", "must be after startBeat");
+        // Plugin snapshots (format 11): [{"instrument": <track id>} | {"insert": <slot id>}].
+        if (const Json* snaps = r.Get(j, path, "snapshots", false)) {
+            if (!snaps->is_array()) {
+                r.Error(path + "/snapshots", "must be an array");
+            } else {
+                for (std::size_t k = 0; k < snaps->size(); ++k) {
+                    const std::string sp = path + "/snapshots/" + std::to_string(k);
+                    const Json& sj = (*snaps)[k];
+                    if (!sj.is_object() || sj.size() != 1 || (!sj.contains("instrument") && !sj.contains("insert"))) {
+                        r.Error(sp, "must be {\"instrument\": <channel id>} or {\"insert\": <slot id>}");
+                        continue;
+                    }
+                    SectionSnapshot snap;
+                    snap.instrument = sj.contains("instrument");
+                    const char* key = snap.instrument ? "instrument" : "insert";
+                    if (!r.Integer(r.Get(sj, sp, key, true), sp + "/" + key, 1, 0xFFFFFFFF, v)) continue;
+                    snap.id = static_cast<std::uint32_t>(v);
+                    if (p.SnapshotPlugin(snap) == nullptr) r.Error(sp, "no plugin in that slot");
+                    else if (std::find(sec.snapshots.begin(), sec.snapshots.end(), snap) != sec.snapshots.end()) r.Error(sp, "listed twice");
+                    else sec.snapshots.push_back(snap);
+                }
+                std::sort(sec.snapshots.begin(), sec.snapshots.end());
+            }
+        }
         p.sections.push_back(std::move(sec));
     }
     std::stable_sort(p.sections.begin(), p.sections.end(), [](const SongSection& a, const SongSection& b) { return a.startBeat < b.startBeat; });

@@ -16,6 +16,7 @@
 #include "Skin.h"
 #include "SongSchedule.h"
 #include "OpenRequests.h"
+#include "Snapshots.h"
 #include "SkinImages.h"
 #include "SkinEditorModel.h"
 
@@ -279,6 +280,10 @@ private:
     bool effectMetersLive_ = false;
     double effectsRate_ = 0.0; // the rate effects_ were prepared at
     bool exporting_ = false;    // stem export has the plugins: the live graph leaves them out
+    SnapshotSwitcher snapshots_;
+    std::optional<std::uint32_t> snapshotSection_; // the section the plugins follow now
+    bool snapshotSectionKnown_ = false;            // false: switch at the next sync
+    std::uint64_t snapshotVersion_ = ~0ull;        // the document version last switched for
     // Reads the open effect's meters; damages if they moved. True while they show something.
     bool UpdateEffectMeters();
     void InsertMenu(model::InsertOwner owner, std::uint32_t slotId);
@@ -487,6 +492,21 @@ private:
     // Mixer routing: a picker of where a channel (trackId) or bus (busId) can go.
     void ChooseRoute(std::uint32_t trackId, std::uint32_t busId);
     void BusMenu(std::uint32_t busId);
+    // Per-section plugin snapshots (SectionSnapshots.cpp): the plugins follow
+    // the section under the playhead in song mode.
+    void SyncSnapshots();
+    // Switches every plugin with a snapshot to `sectionId`'s settings (or its base).
+    void SwitchSnapshots(std::optional<std::uint32_t> sectionId);
+    // For saving: section snapshot files, and the base settings of plugins playing one now.
+    std::map<std::string, model::PluginState> SnapshotFiles();
+    // The section (with the latest start) under `beat`, if any.
+    std::optional<std::uint32_t> SectionAt(double beat) const;
+    // Stem export: fills sources.beforeSection / afterExport so each section
+    // renders with its plugin snapshots (gathered now, on the UI thread).
+    void PrepareExportSnapshots(const model::Project& project, StemExportSources& sources);
+    // The plugins in this channel's instrument and insert slots, for the section menu.
+    void SnapshotMenu(std::uint32_t sectionId);
+    friend class AppSnapshotIo;
     // A channel strip's menu (right-click): its instrument's outputs and where each goes.
     void ChannelMenu(std::uint32_t trackId);
     // The channel's instrument plugin's outputs, main first (empty if none is running).

@@ -26,6 +26,7 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestRecordingModel.cpp
     unit/model/TestComping.cpp
     unit/model/TestOutputRoutes.cpp
+    unit/model/TestSectionSnapshots.cpp
     unit/model/TestProjectFile.cpp
     unit/model/TestUserSettings.cpp
     unit/model/TestScales.cpp
@@ -44,6 +45,7 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestSkinEditorModel.cpp
     unit/daw/TestSongSchedule.cpp
     unit/daw/TestTakes.cpp
+    unit/daw/TestSnapshots.cpp
     unit/daw/TestStemExport.cpp
     unit/daw/TestOpenRequests.cpp
     unit/daw/TestPlaylistGeometry.cpp

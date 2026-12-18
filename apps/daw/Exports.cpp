@@ -167,6 +167,8 @@ void DawApp::StartExport() {
 #endif
     }
 
+    PrepareExportSnapshots(project, sources); // each section renders with its plugin snapshots
+
     exportWin_.running = true;
     exportWin_.open = true;
     exportWin_.result.reset();
@@ -357,7 +359,13 @@ void DawApp::DrawExportWindow(ui::Painter& p) {
         }
         text("Master's limiter is off for the export (the engine limits whatever plays); its other inserts stay on.", theme::Sk().textFaint);
 #if RGSDAW_HAVE_PLUGINS
-        if (!pluginSlots_.empty()) text("Plugins render with their current settings, in time with everything else.", theme::Sk().textFaint);
+        if (!pluginSlots_.empty()) {
+            bool anySnapshots = false;
+            for (const model::SongSection& sec : undo_.Document().sections) anySnapshots = anySnapshots || !sec.snapshots.empty();
+            text(anySnapshots ? "Plugins render in time with everything else; sections with snapshots use their own settings."
+                              : "Plugins render with their current settings, in time with everything else.",
+                 theme::Sk().textFaint);
+        }
 #endif
     }
 

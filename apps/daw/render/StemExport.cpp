@@ -77,6 +77,13 @@ StemExportPlan PlanStemExport(const model::Project& project) {
 StemExportResult ExportStems(const model::Project& project, const StemExportSettings& settings, const StemExportSources& sources,
                              const StemExportProgress& progress) {
     StemExportResult result;
+    // However this ends, the plugins get their settings back.
+    struct AfterExport {
+        const std::function<void()>& call;
+        ~AfterExport() {
+            if (call) call();
+        }
+    } after{sources.afterExport};
     const StemExportPlan plan = PlanStemExport(project);
     if (!plan.problem.empty()) {
         result.error = plan.problem;
@@ -121,6 +128,7 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
     for (std::size_t si = 0; si < project.sections.size(); ++si) {
         const model::SongSection& sec = project.sections[si];
         const std::string& sectionId = plan.sectionIds[si];
+        if (sources.beforeSection) sources.beforeSection(sec); // its plugin snapshots
         const std::uint64_t startF = BeatToFrame(project, sec.startBeat, fs);
         const std::uint64_t endF = BeatToFrame(project, sec.endBeat, fs);
         const auto bodyFrames = static_cast<std::size_t>(endF - startF);

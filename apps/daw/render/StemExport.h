@@ -56,6 +56,12 @@ struct StemExportSources {
     // Called before every block the export renders (on its thread): waits
     // for sandboxed plugins to finish the last one. Optional.
     std::function<void()> beforeBlock;
+    // Called before each section renders (on the export's thread): gives
+    // plugins that section's settings (per-section snapshots). Optional.
+    std::function<void(const model::SongSection&)> beforeSection;
+    // Called once at the end, however the export ends (done, failed,
+    // cancelled): puts the plugins' settings back. Optional.
+    std::function<void()> afterExport;
 };
 
 struct StemExportResult {

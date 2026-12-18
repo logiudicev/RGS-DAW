@@ -174,4 +174,40 @@ std::unique_ptr<Edit> MakeSetSongId(const Project& project, std::string songId) 
     return MakeSnapshotEdit(project, std::move(after), "Set song id");
 }
 
+const PluginRef* Project::SnapshotPlugin(const SectionSnapshot& snapshot) const noexcept {
+    if (snapshot.instrument) {
+        const Track* t = FindTrack(snapshot.id);
+        return t != nullptr && t->instrument ? &*t->instrument : nullptr;
+    }
+    for (const auto& [owner, chain] : AllInsertChains()) {
+        for (const InsertSlot& slot : *chain) {
+            if (slot.id == snapshot.id) return slot.plugin ? &*slot.plugin : nullptr;
+        }
+    }
+    return nullptr;
+}
+
+std::unique_ptr<Edit> MakeSetSectionSnapshot(const Project& project, std::uint32_t sectionId, SectionSnapshot snapshot, bool on) {
+    const PluginRef* plugin = project.SnapshotPlugin(snapshot);
+    if (on && plugin == nullptr) return nullptr;
+    Project after = project;
+    SongSection* section = nullptr;
+    for (SongSection& s : after.sections) {
+        if (s.id == sectionId) section = &s;
+    }
+    if (section == nullptr) return nullptr;
+    auto& list = section->snapshots;
+    const auto it = std::find(list.begin(), list.end(), snapshot);
+    if (on == (it != list.end())) return nullptr;
+    if (on) {
+        list.push_back(snapshot);
+        std::sort(list.begin(), list.end());
+    } else {
+        list.erase(it);
+    }
+    const std::string what = plugin != nullptr ? plugin->name : std::string("plugin");
+    return MakeSnapshotEdit(project, std::move(after),
+                            on ? "Snapshot " + what + " for " + section->name : "Remove " + section->name + "'s " + what + " snapshot");
+}
+
 } // namespace rgsdaw::model

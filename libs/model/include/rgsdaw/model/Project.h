@@ -212,6 +212,17 @@ inline constexpr float kMinLaneHeight = 24.0f, kMaxLaneHeight = 160.0f;
 // A section of the song, marked on the Playlist: what stem export cuts into
 // a manifest section (rendered with its tail), with its kind and tags for the
 // engine's rules. Sections may overlap (an alternate take of a chorus).
+// A plugin slot whose settings a section switches to while it plays (and
+// renders with in stem export): a channel's instrument or an insert slot.
+// The settings themselves are a file beside project.json
+// (plugin-states/section-<section id>-instrument-<id>.state, or -insert-).
+struct SectionSnapshot {
+    bool instrument = false; // the instrument of track `id`; else insert slot `id`
+    std::uint32_t id = 0;
+    bool operator==(const SectionSnapshot&) const = default;
+    auto operator<=>(const SectionSnapshot&) const = default;
+};
+
 struct SongSection {
     std::uint32_t id = 0;
     std::string name;      // "Verse A"; its export id is the kebab-case form ("verse-a")
@@ -219,6 +230,7 @@ struct SongSection {
     std::vector<std::string> tags; // kebab-case ("high-intensity")
     double startBeat = 0.0;
     double endBeat = 16.0;  // > startBeat
+    std::vector<SectionSnapshot> snapshots = {}; // sorted, each once
     bool operator==(const SongSection&) const = default;
 };
 
@@ -262,6 +274,9 @@ struct Project {
     std::string OwnerName(InsertOwner owner) const;
     // Every chain in the project, with its owner.
     std::vector<std::pair<InsertOwner, const std::vector<InsertSlot>*>> AllInsertChains() const;
+    // The plugin a section snapshot is for (null if that slot is gone or
+    // holds no plugin: the snapshot then does nothing and isn't saved).
+    const PluginRef* SnapshotPlugin(const SectionSnapshot& snapshot) const noexcept;
 
     // The header for lane `index` (defaults when it has none).
     PlaylistLane Lane(std::uint32_t index) const;

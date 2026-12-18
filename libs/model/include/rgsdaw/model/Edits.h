@@ -71,6 +71,10 @@ std::unique_ptr<Edit> MakeAddSection(const Project& project, SongSection section
 // Replaces the section with the same id (name, kind, tags or range); a drag passes one mergeKey.
 std::unique_ptr<Edit> MakeSetSection(const Project& project, const SongSection& section, std::string mergeKey = {});
 std::unique_ptr<Edit> MakeRemoveSection(const Project& project, std::uint32_t sectionId);
+// Whether section `sectionId` has its own settings for a plugin slot (the
+// settings bytes are the app's to keep, beside the project). Adding needs
+// the slot to hold a plugin.
+std::unique_ptr<Edit> MakeSetSectionSnapshot(const Project& project, std::uint32_t sectionId, SectionSnapshot snapshot, bool on);
 // A bus becomes a stem bus (taking the stem from any other bus), or an ordinary one.
 std::unique_ptr<Edit> MakeSetBusStem(const Project& project, std::uint32_t busId, std::optional<songfile::StemBus> stem);
 // Adds the fixed stem buses (Drums, Guitars, Bass, Leads, Vocals) the song lacks.

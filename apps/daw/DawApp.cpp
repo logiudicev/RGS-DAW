@@ -668,7 +668,7 @@ void DawApp::LaunchPlugin(std::uint64_t key, const model::PluginRef& ref) {
 
     plugins::LaunchInfo info{pluginHosts_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048,
                              state ? state->bytes : std::string(), LiveBlockFrames()};
-    info.extraOutputs = (key & 1u) != 0; // an instrument slot (InstrumentKey): room for a drum kit's outputs
+    info.extraOutputs = !IsInsertKey(key); // an instrument slot: room for a drum kit's outputs (effects stay small)
     std::string error;
     auto remote = plugins::RemotePlugin::Launch(info, [this] { WakeUi(); }, error);
     if (!remote) {
@@ -702,6 +702,8 @@ bool DawApp::SavePluginStates(std::string& error) {
         std::optional<model::PluginState> state = CaptureState(slot);
         if (state && !state->bytes.empty()) files[PluginStateFile(key)] = std::move(*state);
     }
+    // Section snapshots, and the base settings of plugins playing one now.
+    for (auto& [name, state] : SnapshotFiles()) files[name] = std::move(state);
     if (!model::WritePluginStates(projectDir_, files, error)) return false;
     pluginStatesDirty_ = false;
     return true;
@@ -711,6 +713,8 @@ void DawApp::ResetPlugins() {
     pluginSlots_.clear();
     pluginStateCache_.clear();
     pluginStatesDirty_ = false;
+    snapshots_.Reset();
+    snapshotSectionKnown_ = false;
 }
 
 // Starts or stops plugin hosts so they match the document: every channel's
@@ -765,7 +769,11 @@ bool DawApp::CanChoosePlugin() const { return false; }
 void DawApp::SyncPlugins() {}
 void DawApp::PollPluginChanges() {}
 bool DawApp::SavePluginStates(std::string&) { return true; }
-void DawApp::ResetPlugins() { pluginStatesDirty_ = false; }
+void DawApp::ResetPlugins() {
+    pluginStatesDirty_ = false;
+    snapshots_.Reset();
+    snapshotSectionKnown_ = false;
+}
 std::string DawApp::PluginStateFile(std::uint64_t) { return {}; }
 
 #endif
@@ -1723,6 +1731,7 @@ int DawApp::Run() {
         effectMetersLive_ = UpdateEffectMeters();
         PollExport();
         PollPluginChanges();
+        SyncSnapshots();
         UpdateWindowTitle();
         engine_.CollectGarbage();
         if (engine_.IsPlaying()) ReportStreamMisses();

@@ -23,8 +23,8 @@ namespace rgsdaw::model {
 // 4: mixer buses and sends. 5: channel instruments. 6: insert chains on channels, buses and Master
 // (format 5's single "plugin" becomes slot 1). 9: audio clips name the take
 // they play (comping). 10: instrument output routes (multi-output plugins).
-// Older files still load.
-inline constexpr int kProjectSchemaVersion = 10;
+// 11: per-section plugin snapshots. Older files still load.
+inline constexpr int kProjectSchemaVersion = 11;
 inline constexpr std::string_view kProjectFileName = "project.json";
 inline constexpr std::string_view kTakesFolderName = "takes";
 
