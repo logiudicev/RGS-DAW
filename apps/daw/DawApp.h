@@ -28,6 +28,7 @@
 #include "rgsdaw/dsp/Sampler.h"
 #include "rgsdaw/dsp/Spectrum.h"
 #include "StemExport.h"
+#include "Print.h"
 #include "rgsdaw/model/ControlBindings.h"
 #include "rgsdaw/model/NoteSelection.h"
 #include "rgsdaw/model/PluginStates.h"
@@ -486,6 +487,25 @@ private:
     void ChooseMusicFolder(bool thenExport);
     void StartExport();
     void PollExport();
+    // Offline renders (export, print) share these: what to render with, and
+    // the live plugins handed over to the render's thread.
+    StemExportSources RenderSources(const model::Project& project, bool& usesPlugins);
+    void HandPluginsToRender(StemExportSources& sources, bool usesPlugins);
+    // Guitar helpers (Reamp.cpp): print a channel through its effects on a
+    // worker thread (the status bar shows progress), and add a double.
+    struct PrintJob {
+        bool running = false;
+        std::thread worker;
+        std::atomic<double> progress{0.0};
+        std::atomic<bool> done{false};
+        std::mutex mutex;
+        std::optional<PrintResult> finished; // set by the worker (under mutex)
+        std::uint32_t trackId = 0;
+        std::uint64_t documentVersion = 0; // the print is of the song as it was then
+    } printJob_;
+    void StartPrint(std::uint32_t trackId);
+    void PollPrint();
+    void AddDouble(std::uint32_t trackId);
     void DrawExportWindow(ui::Painter& p);
     void SectionMenu(std::uint32_t id);
     std::optional<PanelId> focusPanel_;              // the panel clicked last: its keys apply

@@ -23,7 +23,7 @@ target_link_libraries(rgsdaw_daw_song PUBLIC rgsdaw::model rgsdaw::audio)
 rgsdaw_set_warnings(rgsdaw_daw_song)
 
 # The mixer as an audio graph, and stem export: no UI, so the tests use it.
-add_library(rgsdaw_daw_render STATIC render/MixGraph.cpp render/StemExport.cpp)
+add_library(rgsdaw_daw_render STATIC render/MixGraph.cpp render/StemExport.cpp render/Print.cpp)
 add_library(rgsdaw::daw_render ALIAS rgsdaw_daw_render)
 target_include_directories(rgsdaw_daw_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/render")
 target_link_libraries(rgsdaw_daw_render PUBLIC rgsdaw::model rgsdaw::audio rgsdaw::dsp rgsdaw::daw_song rgsdaw::songfile)
@@ -38,6 +38,7 @@ add_executable(rgs-daw
     Playlist.cpp
     SectionSnapshots.cpp
     PluginList.cpp
+    Reamp.cpp
     PianoRoll.cpp
     Mixer.cpp
     Inserts.cpp

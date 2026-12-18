@@ -58,17 +58,10 @@ void DawApp::ChooseMusicFolder(bool thenExport) {
     });
 }
 
-void DawApp::StartExport() {
-    if (exportWin_.running) return;
-    const model::Project project = undo_.Document(); // the export works on a copy: editing during it is fine
-    if (!PlanStemExport(project).problem.empty()) return;
-    if (settings_.musicFolder.empty()) {
-        ChooseMusicFolder(true);
-        return;
-    }
-    if (engine_.IsPlaying()) TogglePlay();
-
-    // What the worker needs from the session, gathered here on the UI thread.
+// What an offline render (stem export, printing a channel) needs from the
+// session, gathered on the UI thread: fresh built-in effects and samplers for
+// each render, the live plugins, and takes loaded whole.
+StemExportSources DawApp::RenderSources(const model::Project& project, bool& usesPlugins) {
     const double rate = device_ ? device_->SampleRate() : 48000.0;
     struct SamplerSource {
         std::shared_ptr<audio::Clip> clip;
@@ -89,13 +82,7 @@ void DawApp::StartExport() {
         else pluginInstruments[key] = slot.remote;
     }
 #endif
-    const bool usesPlugins = !pluginInserts.empty() || !pluginInstruments.empty();
-
-    StemExportSettings settings;
-    settings.songFolder = ExportSongFolder();
-    settings.projectFolder = projectDir_;
-    settings.sampleRate = rate;
-    settings.preRollSeconds = usesPlugins ? 1.0 : 0.0; // let live plugins settle into silence first
+    usesPlugins = !pluginInserts.empty() || !pluginInstruments.empty();
 
     StemExportSources sources;
     sources.processors = [rate, samples, pluginInserts, pluginInstruments]() {
@@ -129,7 +116,7 @@ void DawApp::StartExport() {
         };
         return m;
     };
-    // Takes load whole for the export (the disk streamer serves playback only).
+    // Takes load whole for the render (the disk streamer serves playback only).
     auto takes = std::make_shared<std::map<std::string, std::shared_ptr<const audio::Clip>>>();
     const fs::path folder = projectDir_;
     sources.take = [takes, folder](const std::string& file) -> std::shared_ptr<const audio::Clip> {
@@ -140,9 +127,13 @@ void DawApp::StartExport() {
         (*takes)[file] = clip;
         return clip;
     };
+    return sources;
+}
 
-    // The live graph lets go of the plugins; wait until the audio thread has
-    // switched to it before the export touches them.
+// The live graph lets go of the plugins so a render on another thread can
+// call them in its own block size; PollExport/PollPrint give them back.
+void DawApp::HandPluginsToRender(StemExportSources& sources, bool usesPlugins) {
+    // Wait until the audio thread has switched graphs before the render touches them.
     exporting_ = true;
     PushGraph();
     if (usesPlugins) {
@@ -152,10 +143,9 @@ void DawApp::StartExport() {
             engine_.CollectGarbage();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
-        // The export calls them in its own block size (their latency).
 #if RGSDAW_HAVE_PLUGINS
-        // The export calls them in its own block size, faster than real
-        // time, waiting for each block.
+        // The render calls them in its own block size (their latency), faster
+        // than real time, waiting for each block.
         auto remotes = std::make_shared<std::vector<std::shared_ptr<plugins::RemotePlugin>>>();
         for (auto& [key, slot] : pluginSlots_) {
             slot.remote->SetBlockFrames(app::kStemExportBlockFrames);
@@ -166,6 +156,29 @@ void DawApp::StartExport() {
         };
 #endif
     }
+}
+
+void DawApp::StartExport() {
+    if (exportWin_.running) return;
+    const model::Project project = undo_.Document(); // the export works on a copy: editing during it is fine
+    if (!PlanStemExport(project).problem.empty()) return;
+    if (settings_.musicFolder.empty()) {
+        ChooseMusicFolder(true);
+        return;
+    }
+    if (engine_.IsPlaying()) TogglePlay();
+
+    bool usesPlugins = false;
+    StemExportSources sources = RenderSources(project, usesPlugins);
+    const double rate = device_ ? device_->SampleRate() : 48000.0;
+
+    StemExportSettings settings;
+    settings.songFolder = ExportSongFolder();
+    settings.projectFolder = projectDir_;
+    settings.sampleRate = rate;
+    settings.preRollSeconds = usesPlugins ? 1.0 : 0.0; // let live plugins settle into silence first
+
+    HandPluginsToRender(sources, usesPlugins);
 
     PrepareExportSnapshots(project, sources); // each section renders with its plugin snapshots
 

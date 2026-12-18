@@ -129,6 +129,18 @@ void DawApp::ChannelMenu(std::uint32_t trackId) {
                              nullptr});
         }
     }
+    // Guitar helpers: print the DI through its amp, or set up a double.
+    const bool hasAudio = std::any_of(doc.clips.begin(), doc.clips.end(), [&](const model::Clip& c) {
+        return c.kind == model::ClipKind::Audio && c.trackId == trackId && !c.muted;
+    });
+    items.push_back({"Print through effects (reamp)",
+                     hasAudio ? (t->inserts.empty() ? "no effects: prints it as it is" : "a new channel plays the print; the DI is muted")
+                              : "record or place audio on it first",
+                     hasAudio ? std::function<void()>([this, trackId] { StartPrint(trackId); }) : nullptr});
+    if (t->source == model::TrackSource::Input) {
+        items.push_back({"Add a double (record another pass)", "same input and effects, panned opposite, armed",
+                         [this, trackId] { AddDouble(trackId); }});
+    }
     picker_.Open(t->name, std::move(items));
     SDL_StartTextInput(window_);
     DamageAll();

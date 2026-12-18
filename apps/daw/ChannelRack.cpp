@@ -167,6 +167,10 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
             Interact(nid, nb, [this, id, control](const ui::PointerEvent& e) {
                 if (e.kind == ui::PointerEventKind::Click) controller_.Select(id);
                 if (e.kind == ui::PointerEventKind::DoubleClick) RunControl(control, id);
+                if (e.kind == ui::PointerEventKind::RightClick) {
+                    controller_.Select(id);
+                    ChannelMenu(id); // routing, outputs, print, double: the same menu as the Mixer strip
+                }
             });
             const ui::ControlState cs = pointer_.StateOf(nid);
             p.FillRound(nb, 5 * s, cs == ui::ControlState::Pressed ? theme::Sk().facePressed

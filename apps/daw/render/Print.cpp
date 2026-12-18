@@ -1,0 +1,148 @@
+#include "Print.h"
+
+#include "SongSchedule.h"
+
+#include "rgsdaw/audio/Engine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace rgsdaw::app {
+
+namespace {
+constexpr std::uint32_t kBlock = kStemExportBlockFrames;
+constexpr double kSettleSeconds = 0.2;   // the tail must stay below the silence level this long
+constexpr double kEndFadeSeconds = 0.005;
+} // namespace
+
+PrintResult PrintTrack(const model::Project& project, std::uint32_t trackId, const PrintSettings& settings,
+                       const StemExportSources& sources, const std::function<bool(double)>& progress) {
+    PrintResult result;
+    const model::Track* track = project.FindTrack(trackId);
+    if (track == nullptr) {
+        result.error = "That channel is gone";
+        return result;
+    }
+    // The span of the channel's audio clips.
+    double first = std::numeric_limits<double>::max(), last = 0.0;
+    for (const model::Clip& c : project.clips) {
+        if (c.kind != model::ClipKind::Audio || c.trackId != trackId || c.muted) continue;
+        first = std::min(first, c.startBeat);
+        last = std::max(last, c.startBeat + c.lengthBeats);
+    }
+    if (last <= 0.0 || first >= last) {
+        result.error = track->name + " has no audio clips to print";
+        return result;
+    }
+    const double fs = settings.sampleRate;
+    const float silence = static_cast<float>(std::pow(10.0, settings.silenceDb / 20.0));
+    const std::uint64_t startF = BeatToFrame(project, first, fs);
+    const std::uint64_t endF = BeatToFrame(project, last, fs);
+    const auto bodyFrames = static_cast<std::size_t>(endF - startF);
+    const auto maxTail = static_cast<std::size_t>(settings.maxTailSeconds * fs);
+    const auto settle = static_cast<std::size_t>(kSettleSeconds * fs);
+
+    MixProcessors procs = sources.processors ? sources.processors() : MixProcessors{};
+    auto graph = BuildMixGraph(project, fs, 2048, procs);
+    std::erase_if(graph->tracks, [&](const audio::TrackNode& n) { return n.id != trackId; });
+    if (graph->tracks.empty()) {
+        result.error = track->name + " can't be rendered";
+        return result;
+    }
+    // Just the chain: no fader, pan, sends, buses or Master.
+    audio::TrackNode& node = graph->tracks.front();
+    node.gain = 1.0f;
+    node.pan = 0.0f;
+    node.muted = false; // a muted DI still prints (printing it is the point)
+    node.sends.clear();
+    node.outputIndex = -1;
+    node.monitor = false;
+    node.armed = false;
+    node.mainSilent = false;
+    for (audio::ExtraOutputNode& x : node.extraOutputs) x.silent = true;
+    graph->buses.clear();
+    graph->masterInserts.clear();
+    graph->masterGain = 1.0f;
+    if (sources.take) {
+        const std::vector<std::string> takes = project.TakesOf(trackId);
+        for (std::size_t i = 0; i < takes.size(); ++i) {
+            auto clip = sources.take(takes[i]);
+            if (i == 0) node.take = std::move(clip);
+            else node.moreTakes.push_back(std::move(clip));
+        }
+    }
+    const SongSchedule whole = BuildSchedule(project, fs, PlayMode::Song, 0);
+    if (auto it = whole.tracks.find(trackId); it != whole.tracks.end() && it->second) {
+        node.schedule = std::make_shared<audio::TrackSchedule>(CutSchedule(*it->second, startF, endF));
+    } else {
+        node.schedule = std::make_shared<audio::TrackSchedule>();
+    }
+    graph->sequenced = true;
+    graph->startFrame = startF;
+    graph->endFrame = endF;
+    graph->loop = false;
+    graph->blockFrames = kBlock;
+    graph->Prepare();
+    std::size_t skip = graph->latencyFrames;
+
+    audio::Engine engine;
+    engine.SetGraph(std::move(graph));
+    std::vector<float> l(kBlock), r(kBlock);
+    const auto preRoll = static_cast<std::size_t>(settings.preRollSeconds * fs);
+    for (std::size_t pre = 0; pre < preRoll; pre += kBlock) {
+        if (sources.beforeBlock) sources.beforeBlock();
+        engine.Process(l.data(), r.data(), kBlock);
+    }
+    engine.Play(startF);
+    std::size_t lastLoud = 0;
+    result.left.reserve(bodyFrames + settle);
+    result.right.reserve(bodyFrames + settle);
+    for (;;) {
+        const std::size_t at = result.left.size();
+        if (at >= bodyFrames) {
+            if (at - bodyFrames >= maxTail) break;
+            if (at >= std::max(lastLoud, bodyFrames) + settle) break;
+        }
+        if (sources.beforeBlock) sources.beforeBlock();
+        engine.Process(l.data(), r.data(), kBlock);
+        const auto from = static_cast<std::uint32_t>(std::min<std::size_t>(skip, kBlock));
+        skip -= from;
+        for (std::uint32_t i = from; i < kBlock; ++i) {
+            if (std::fabs(l[i]) > silence || std::fabs(r[i]) > silence) lastLoud = at + (i - from) + 1;
+        }
+        result.left.insert(result.left.end(), l.begin() + from, l.end());
+        result.right.insert(result.right.end(), r.begin() + from, r.end());
+        if (progress && !progress(std::min(1.0, static_cast<double>(result.left.size()) / static_cast<double>(bodyFrames + settle)))) {
+            result.cancelled = true;
+            result.error = "Cancelled";
+            result.left.clear();
+            result.right.clear();
+            return result;
+        }
+    }
+    engine.Stop();
+    engine.CollectGarbage();
+    // The body, then the tail up to where it died away; a short fade at the end.
+    const std::size_t length = std::max(bodyFrames, std::min(result.left.size(), lastLoud));
+    result.left.resize(length, 0.0f);
+    result.right.resize(length, 0.0f);
+    const auto fade = std::min(length, static_cast<std::size_t>(kEndFadeSeconds * fs));
+    for (std::size_t i = 0; i < fade; ++i) {
+        const float g = static_cast<float>(i) / static_cast<float>(fade);
+        result.left[length - 1 - i] *= g;
+        result.right[length - 1 - i] *= g;
+    }
+    if (lastLoud == 0) {
+        result.error = track->name + " is silent through its effects";
+        return result;
+    }
+    result.ok = true;
+    result.startBeat = first;
+    result.partBeats = last - first;
+    // The clip plays the tail too (an amp's room, a delay), as the live chain would.
+    result.lengthBeats = std::max(result.partBeats, FrameToBeat(project, startF + length, fs) - first);
+    return result;
+}
+
+} // namespace rgsdaw::app

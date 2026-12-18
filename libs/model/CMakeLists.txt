@@ -15,7 +15,8 @@ add_library(rgsdaw_model STATIC
     src/SongKeys.cpp
     src/NoteSelection.cpp
     src/PluginStates.cpp
-    src/PluginStatus.cpp)
+    src/PluginStatus.cpp
+    src/Reamp.cpp)
 add_library(rgsdaw::model ALIAS rgsdaw_model)
 
 target_include_directories(rgsdaw_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

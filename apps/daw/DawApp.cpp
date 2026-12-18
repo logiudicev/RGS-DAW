@@ -1720,7 +1720,7 @@ int DawApp::Run() {
         const bool animating = engine_.IsPlaying() || meterLeft_ > 0.0f || meterRight_ > 0.0f || inputsShown ||
                                tracksShown || masterPeakL_.Value() > 0.0f || masterPeakR_.Value() > 0.0f ||
                                InputMetersActive() || effectMetersLive_ || (previewSampler_ && previewSampler_->Busy()) ||
-                               exportWin_.running || pluginCheckPending_;
+                               exportWin_.running || printJob_.running || pluginCheckPending_;
         if (damage_.Empty()) {
             SDL_Event event;
             const bool got = animating
@@ -1742,6 +1742,7 @@ int DawApp::Run() {
         SyncWithDocument();
         effectMetersLive_ = UpdateEffectMeters();
         PollExport();
+        PollPrint();
         PollPluginChanges();
         SyncSnapshots();
         if (pluginCheckPending_ && !picker_.IsOpen() && SDL_GetTicks() >= pluginCheckAfterMs_) {

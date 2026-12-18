@@ -131,6 +131,29 @@ struct RecordedTake {
     std::vector<Clip> clips;
 };
 std::unique_ptr<Edit> MakeRecordTakes(const Project& project, const std::vector<RecordedTake>& takes);
+
+// Guitar helpers (reamp and double-tracking).
+//
+// A channel printed through its effects, as one step: a new channel right
+// after it plays the printed file (`file`, project-relative) in `clip` (an
+// audio clip; its channel and take are filled in). The new channel has the
+// source's fader, pan, sends, output and colour but no effects or instrument
+// (they're in the file). The source is muted, and its DI and effects stay, so
+// you can change the amp and print again.
+struct PrintedTrack {
+    std::uint32_t sourceId = 0;
+    std::string file;
+    Clip clip;
+};
+std::unique_ptr<Edit> MakePrintTrack(const Project& project, const PrintedTrack& print);
+// A double to record another pass of the same part: a copy of the channel's
+// input, effects, sends and output, with no take, armed, named "<name> double".
+// The pair is spread across the stereo field: the source goes `spread` left
+// and the double `spread` right (0..1), or the double mirrors the source's pan
+// if it's already off centre. `newInsertIds` gets (source slot id, copy's
+// slot id) for each copied effect, so the app can copy plugin settings over.
+std::unique_ptr<Edit> MakeAddDouble(const Project& project, std::uint32_t sourceId, float spread,
+                                    std::vector<std::pair<std::uint32_t, std::uint32_t>>* newInsertIds = nullptr);
 std::unique_ptr<Edit> MakeMoveClip(const Project& project, std::uint32_t clipId, std::uint32_t lane, double startBeat);
 std::unique_ptr<Edit> MakeResizeClip(const Project& project, std::uint32_t clipId, double lengthBeats);
 std::unique_ptr<Edit> MakeRemoveClip(const Project& project, std::uint32_t clipId);
