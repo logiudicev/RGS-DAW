@@ -24,8 +24,9 @@ namespace rgsdaw::model {
 // (format 5's single "plugin" becomes slot 1). 9: audio clips name the take
 // they play (comping). 10: instrument output routes (multi-output plugins).
 // 11: per-section plugin snapshots.
-// 12: frozen channels. Older files still load.
-inline constexpr int kProjectSchemaVersion = 12;
+// 12: frozen channels.
+// 13: automation clips. Older files still load.
+inline constexpr int kProjectSchemaVersion = 13;
 inline constexpr std::string_view kProjectFileName = "project.json";
 inline constexpr std::string_view kTakesFolderName = "takes";
 

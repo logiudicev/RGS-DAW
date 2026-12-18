@@ -441,7 +441,12 @@ std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip) {
         return nullptr;
     }
     std::string what;
-    if (clip.kind == ClipKind::Pattern) {
+    if (clip.kind == ClipKind::Automation) {
+        if (!clip.automation || !ValidAutomationPoints(clip.automation->points) || !AutomationTargetExists(project, *clip.automation)) {
+            return nullptr;
+        }
+        what = "automation";
+    } else if (clip.kind == ClipKind::Pattern) {
         const Pattern* p = project.FindPattern(clip.patternId);
         if (p == nullptr) return nullptr;
         what = p->name;
@@ -619,6 +624,7 @@ std::unique_ptr<Edit> MakePasteClips(const Project& project, const std::vector<C
     for (Clip c : clips) {
         if (c.kind == ClipKind::Pattern && project.FindPattern(c.patternId) == nullptr) continue; // pattern was deleted
         if (c.kind == ClipKind::Audio && (project.FindTrack(c.trackId) == nullptr || project.TakeOf(c) == nullptr)) continue;
+        if (c.kind == ClipKind::Automation && (!c.automation || !AutomationTargetExists(project, *c.automation))) continue;
         if (c.lane >= kMaxPlaylistLanes) continue;
         c.id = after.nextClipId++;
         c.startBeat = atBeat + (c.startBeat - first);

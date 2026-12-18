@@ -76,4 +76,17 @@ void RenderGraph::CompensateLatency() {
     for (const auto& insert : masterInserts) latencyFrames += Sane(insert->LatencyAt(block), sampleRate);
 }
 
+float RenderGraph::AutomationLane::ValueAt(std::uint64_t frame) const noexcept {
+    if (points.empty()) return 0.0f;
+    if (frame <= points.front().first) return points.front().second;
+    if (frame >= points.back().first) return points.back().second;
+    const auto next = std::upper_bound(points.begin(), points.end(), frame,
+                                       [](std::uint64_t f, const std::pair<std::uint64_t, float>& p) { return f < p.first; });
+    const auto& hi = *next;
+    const auto& lo = *(next - 1);
+    if (hi.first == lo.first) return hi.second;
+    const double t = static_cast<double>(frame - lo.first) / static_cast<double>(hi.first - lo.first);
+    return static_cast<float>(static_cast<double>(lo.second) + t * static_cast<double>(hi.second - lo.second));
+}
+
 } // namespace rgsdaw::audio

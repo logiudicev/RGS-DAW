@@ -64,6 +64,7 @@ class Effect : public audio::InsertProcessor, public ParamSet {
 public:
     ~Effect() override = default;
 
+    void SetAutomatedParam(std::uint32_t index, float value) noexcept override { SetParam(index, value); }
     void SetBypass(bool bypass) noexcept { bypass_.store(bypass, std::memory_order_relaxed); }
     bool Bypassed() const noexcept { return bypass_.load(std::memory_order_relaxed); }
     // Meter values the editor shows (a compressor's gain reduction in dB, ...):

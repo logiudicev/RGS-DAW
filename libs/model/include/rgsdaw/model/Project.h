@@ -180,7 +180,33 @@ struct Pattern {
     bool StepOn(std::uint32_t trackId, std::uint32_t step) const noexcept;
 };
 
-enum class ClipKind : std::uint8_t { Pattern, Audio };
+enum class ClipKind : std::uint8_t { Pattern, Audio, Automation };
+
+// What an automation clip moves.
+enum class AutomationTarget : std::uint8_t { ChannelVolume, ChannelPan, BusVolume, BusPan, MasterVolume, EffectParam };
+
+// A point on an automation clip's curve: how far into the clip (beats) and
+// the value there, 0..1 (a fader's or knob's position: volume on the fader
+// law, pan left to right, an effect parameter across its range). The curve
+// runs straight from point to point.
+struct AutomationPoint {
+    double beat = 0.0;
+    float value = 0.5f;
+    bool operator==(const AutomationPoint&) const = default;
+};
+
+// The song file's words: "channel-volume", "channel-pan", "bus-volume",
+// "bus-pan", "master-volume", "effect-param".
+std::string_view AutomationTargetKey(AutomationTarget target);
+std::optional<AutomationTarget> AutomationTargetFromKey(std::string_view key);
+
+struct Automation {
+    AutomationTarget target = AutomationTarget::ChannelVolume;
+    std::uint32_t id = 0;   // the channel, bus or insert slot it moves (none for Master)
+    std::string param = {}; // EffectParam: the effect's parameter id
+    std::vector<AutomationPoint> points = {}; // sorted by beat
+    bool operator==(const Automation&) const = default;
+};
 
 // A block on the playlist: a pattern, or a channel's recorded take.
 struct Clip {
@@ -194,6 +220,7 @@ struct Clip {
     std::optional<std::string> take = std::nullopt; // Audio clips: the take file it plays; unset = the channel's newest take
     double offsetBeats = 0.0;    // where in the pattern or take the clip begins (after slicing)
     bool muted = false;
+    std::optional<Automation> automation = std::nullopt; // Automation clips: what it moves and its curve
     bool operator==(const Clip&) const = default;
 };
 

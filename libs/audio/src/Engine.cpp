@@ -822,6 +822,10 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
             } else if (playing && sequenced && !loop && position < g.endFrame) {
                 chunk = static_cast<std::uint32_t>(std::min<std::uint64_t>(chunk, g.endFrame - position));
             }
+            // Automation moves at least every 128 frames (~3 ms), so effect
+            // parameters and steep curves follow the clip closely.
+            if (playing && !g.automation.empty()) chunk = std::min<std::uint32_t>(chunk, 128);
+            ApplyAutomation(*current_, position);
             RenderChunk(inputs, inputCount, done, left + done, right + done, chunk, position, playing, recording);
             if (playing && sequenced && g.metronome) ScheduleClicks(g, position, done, chunk);
             done += chunk;
@@ -987,6 +991,31 @@ bool Engine::RenderLiveVoices(std::uint32_t trackId, double sampleRate, std::uin
         }
     }
     return any;
+}
+
+void Engine::ApplyAutomation(RenderGraph& g, std::uint64_t position) noexcept {
+    using Kind = RenderGraph::AutomationLane::Kind;
+    for (const RenderGraph::AutomationLane& lane : g.automation) {
+        const float v = lane.ValueAt(position);
+        switch (lane.kind) {
+        case Kind::TrackGain:
+            if (lane.index < g.tracks.size()) g.tracks[lane.index].gain = v;
+            break;
+        case Kind::TrackPan:
+            if (lane.index < g.tracks.size()) g.tracks[lane.index].pan = v;
+            break;
+        case Kind::BusGain:
+            if (lane.index < g.buses.size()) g.buses[lane.index].gain = v;
+            break;
+        case Kind::BusPan:
+            if (lane.index < g.buses.size()) g.buses[lane.index].pan = v;
+            break;
+        case Kind::MasterGain: g.masterGain = v; break;
+        case Kind::InsertParam:
+            if (lane.insert) lane.insert->SetAutomatedParam(lane.param, v);
+            break;
+        }
+    }
 }
 
 bool Engine::Busy(bool playing) const noexcept {

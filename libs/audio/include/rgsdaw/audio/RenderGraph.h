@@ -31,6 +31,9 @@ public:
     // delay's tail). A channel keeps running its chain on silence that long
     // after its source stops, so tails ring out instead of being cut.
     virtual std::uint32_t TailFrames() const noexcept { return 0; }
+    // Automation sets a parameter (by its index) from the audio thread; an
+    // effect that has parameters does it lock-free. Others ignore it.
+    virtual void SetAutomatedParam(std::uint32_t /*index*/, float /*value*/) noexcept {}
     // How late its output is relative to its input, when the graph runs in
     // blocks of `blockFrames` (a lookahead limiter's lookahead; a sandboxed
     // plugin's one block plus what the plugin reports). The graph delays
@@ -313,6 +316,20 @@ struct RenderGraph {
     bool loop = false;
     std::uint64_t loopStart = 0;
     std::uint64_t loopEnd = 0;
+    // Automation: what each lane moves, and its points (song frames, the
+    // target's own values: linear gain, pan -1..1, a parameter's value). The
+    // engine sets the value at the playhead every block: straight between
+    // points, the first value before them and the last after them.
+    struct AutomationLane {
+        enum class Kind : std::uint8_t { TrackGain, TrackPan, BusGain, BusPan, MasterGain, InsertParam };
+        Kind kind = Kind::TrackGain;
+        std::uint32_t index = 0;                  // the track's or bus's place in tracks/buses
+        std::shared_ptr<InsertProcessor> insert;  // InsertParam
+        std::uint32_t param = 0;                  // InsertParam: the parameter's index
+        std::vector<std::pair<std::uint64_t, float>> points; // sorted by frame
+        float ValueAt(std::uint64_t frame) const noexcept;
+    };
+    std::vector<AutomationLane> automation;
     // The metronome: a click on every beat while a sequenced song plays (an
     // accented one on each bar's first beat), lined up with what's heard (after
     // the mix's latency). Live playback only: renders leave it off. The clicks

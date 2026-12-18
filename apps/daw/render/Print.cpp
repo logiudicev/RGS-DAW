@@ -96,7 +96,8 @@ PrintResult PrintTrack(const model::Project& project, std::uint32_t trackId, con
             return p;
         };
     }
-    auto graph = BuildMixGraph(project, fs, 2048, procs);
+    InsertsBySlot slots;
+    auto graph = BuildMixGraph(project, fs, 2048, procs, &slots);
     std::erase_if(graph->tracks, [&](const audio::TrackNode& n) { return n.id != trackId; });
     if (graph->tracks.empty()) {
         result.error = track->name + " can't be rendered";
@@ -116,6 +117,13 @@ PrintResult PrintTrack(const model::Project& project, std::uint32_t trackId, con
     graph->buses.clear();
     graph->masterInserts.clear();
     graph->masterGain = 1.0f;
+    // The channel's effect automation plays into the print; its fader doesn't
+    // (pre-fader), and its pan only when the pan is baked in.
+    AddAutomationLanes(*graph, project, slots);
+    std::erase_if(graph->automation, [&](const audio::RenderGraph::AutomationLane& l) {
+        using K = audio::RenderGraph::AutomationLane::Kind;
+        return l.kind != K::InsertParam && !(l.kind == K::TrackPan && settings.bakePan);
+    });
     if (sources.take) {
         const std::vector<std::string> takes = project.TakesOf(trackId);
         for (std::size_t i = 0; i < takes.size(); ++i) {

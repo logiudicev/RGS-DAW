@@ -484,7 +484,8 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
                 r.Error(path, "must be an object");
                 continue;
             }
-            r.RejectUnknown(j, path, {"id", "lane", "startBeat", "lengthBeats", "kind", "pattern", "track", "take", "offsetBeats", "muted"});
+            r.RejectUnknown(j, path, {"id", "lane", "startBeat", "lengthBeats", "kind", "pattern", "track", "take", "offsetBeats", "muted",
+                                      "automation"});
             Clip c;
             std::int64_t v = 0;
             if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) c.id = static_cast<std::uint32_t>(v);
@@ -514,8 +515,52 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
                         if (IsValidProjectRelativePath(take)) c.take = take;
                         else r.Error(path + "/take", "must be a path inside the project folder: \"" + take + "\"");
                     }
+                } else if (kind == "automation") {
+                    c.kind = ClipKind::Automation;
+                    if (const Json* a = r.Get(j, path, "automation", true)) {
+                        const std::string ap = path + "/automation";
+                        if (!a->is_object()) {
+                            r.Error(ap, "must be an object");
+                        } else {
+                            r.RejectUnknown(*a, ap, {"target", "id", "param", "points"});
+                            Automation au;
+                            std::string target;
+                            if (r.String(r.Get(*a, ap, "target", true), ap + "/target", target)) {
+                                if (const auto t = AutomationTargetFromKey(target)) au.target = *t;
+                                else r.Error(ap + "/target", "must be channel-volume, channel-pan, bus-volume, bus-pan, master-volume or effect-param");
+                            }
+                            if (au.target != AutomationTarget::MasterVolume &&
+                                r.Integer(r.Get(*a, ap, "id", true), ap + "/id", 1, 0xFFFFFFFF, v)) {
+                                au.id = static_cast<std::uint32_t>(v);
+                            }
+                            if (au.target == AutomationTarget::EffectParam) r.String(r.Get(*a, ap, "param", true), ap + "/param", au.param);
+                            if (const Json* pts = r.Get(*a, ap, "points", true)) {
+                                if (!pts->is_array() || pts->empty()) {
+                                    r.Error(ap + "/points", "must be a list of [beat, value] with at least one point");
+                                } else {
+                                    for (std::size_t k = 0; k < pts->size(); ++k) {
+                                        const Json& pt = (*pts)[k];
+                                        const std::string pp = ap + "/points/" + std::to_string(k);
+                                        if (!pt.is_array() || pt.size() != 2 || !pt[0].is_number() || !pt[1].is_number()) {
+                                            r.Error(pp, "must be [beat, value]");
+                                            continue;
+                                        }
+                                        const double beat = pt[0].get<double>();
+                                        const double value = pt[1].get<double>();
+                                        if (!std::isfinite(beat) || beat < 0.0 || !std::isfinite(value) || value < 0.0 || value > 1.0) {
+                                            r.Error(pp, "beat must be 0 or more and value between 0 and 1");
+                                            continue;
+                                        }
+                                        if (!au.points.empty() && beat < au.points.back().beat) r.Error(pp, "points must be in order");
+                                        au.points.push_back({beat, static_cast<float>(value)});
+                                    }
+                                }
+                            }
+                            c.automation = std::move(au);
+                        }
+                    }
                 } else {
-                    r.Error(path + "/kind", "must be \"pattern\" or \"audio\"");
+                    r.Error(path + "/kind", "must be \"pattern\", \"audio\" or \"automation\"");
                 }
             }
             p.clips.push_back(c);
@@ -720,6 +765,15 @@ std::string WriteProjectJson(const Project& p) {
         if (c.kind == ClipKind::Pattern) {
             j["kind"] = "pattern";
             j["pattern"] = c.patternId;
+        } else if (c.kind == ClipKind::Automation && c.automation) {
+            j["kind"] = "automation";
+            Json a{{"target", std::string(AutomationTargetKey(c.automation->target))}};
+            if (c.automation->target != AutomationTarget::MasterVolume) a["id"] = c.automation->id;
+            if (c.automation->target == AutomationTarget::EffectParam) a["param"] = c.automation->param;
+            Json pts = Json::array();
+            for (const AutomationPoint& pt : c.automation->points) pts.push_back(Json::array({pt.beat, pt.value}));
+            a["points"] = std::move(pts);
+            j["automation"] = std::move(a);
         } else {
             j["kind"] = "audio";
             j["track"] = c.trackId;

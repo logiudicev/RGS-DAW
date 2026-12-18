@@ -9,6 +9,7 @@
 #include "rgsdaw/audio/WavFile.h"
 #include "rgsdaw/dsp/Effect.h"
 #include "rgsdaw/model/Edits.h"
+#include "rgsdaw/model/FaderLaw.h"
 #include "rgsdaw/model/Sections.h"
 #include "rgsdaw/songfile/SongFolder.h"
 #include "rgsdaw/songfile/MusicLibrary.h"
@@ -588,3 +589,49 @@ TEST_CASE("the mix graph routes as the Mixer does, with Master's fader applied")
 
 } // TEST_SUITE
 
+
+TEST_CASE("stems follow the song's automation clips") {
+    model::Project p;
+    p.name = "Moved";
+    p.tempo = 120.0;
+    model::Track pad;
+    pad.id = 1;
+    pad.name = "Pad";
+    pad.toneHz = 500.0f;
+    p.tracks = {pad};
+    p.nextTrackId = 2;
+    model::Pattern pat{1, "Pad", 0, 64, std::nullopt, {}};
+    pat.Ensure(1).notes.push_back({72, 0.0, 64.0, 0.8f}); // the whole 16 beats
+    p.patterns = {pat};
+    p.nextPatternId = 2;
+    model::Clip cl;
+    cl.id = 1;
+    cl.startBeat = 0.0;
+    cl.lengthBeats = 16.0;
+    cl.patternId = 1;
+    model::Clip down;
+    down.id = 2;
+    down.lane = 1;
+    down.kind = model::ClipKind::Automation;
+    down.startBeat = 8.0;
+    down.lengthBeats = 8.0;
+    down.automation = model::Automation{model::AutomationTarget::ChannelVolume, 1, {}, {{0.0, model::DbToFaderPosition(-12.0f)}}};
+    p.clips = {cl, down};
+    p.nextClipId = 3;
+    p = Apply(p, model::MakeAddStemBuses(p));
+    p.tracks[0].outputBus = p.StemBusFor(songfile::StemBus::Leads)->id;
+    p = Apply(p, model::MakeAddSection(p, {0, "A", songfile::SectionKind::Verse, {}, 0.0, 8.0}));
+    p = Apply(p, model::MakeAddSection(p, {0, "B", songfile::SectionKind::Chorus, {}, 8.0, 16.0}));
+    TempDir dir;
+    StemExportSettings settings;
+    settings.songFolder = dir.path / "moved";
+    const StemExportResult r = ExportStems(p, settings, Sources());
+    REQUIRE_MESSAGE(r.ok, r.error);
+    const auto a = Read(settings.songFolder / "stems/a/leads.wav");
+    const auto b = Read(settings.songFolder / "stems/b/leads.wav");
+    const double hz = 440.0 * std::pow(2.0, (72 - 69) / 12.0);
+    const double inA = ToneLevel(a->left, 2 * 24000, 6 * 24000, hz);
+    const double inB = ToneLevel(b->left, 2 * 24000, 6 * 24000, hz);
+    REQUIRE(inA > 0.01);
+    CHECK(20.0 * std::log10(inB / inA) == doctest::Approx(-12.0).epsilon(0.02));
+}

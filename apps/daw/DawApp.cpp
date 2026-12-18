@@ -1061,7 +1061,8 @@ void DawApp::PushGraph() {
 #endif
         return nullptr;
     };
-    auto graph = BuildMixGraph(doc, device_ ? device_->SampleRate() : 48000.0, 2048, processors);
+    InsertsBySlot slots;
+    auto graph = BuildMixGraph(doc, device_ ? device_->SampleRate() : 48000.0, 2048, processors, &slots);
     // What's live only: inputs, monitoring, recording, streamed takes, previews.
     for (audio::TrackNode& node : graph->tracks) {
         const model::Track* track = doc.FindTrack(node.id);
@@ -1088,6 +1089,7 @@ void DawApp::PushGraph() {
     for (audio::TrackNode& node : graph->tracks) {
         if (auto it = schedule.tracks.find(node.id); it != schedule.tracks.end()) node.schedule = it->second;
     }
+    if (songMode_) AddAutomationLanes(*graph, doc, slots);
     graph->sequenced = true;
     graph->startFrame = schedule.startFrame;
     graph->endFrame = schedule.endFrame;

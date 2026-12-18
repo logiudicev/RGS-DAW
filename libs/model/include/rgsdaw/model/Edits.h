@@ -126,6 +126,16 @@ std::unique_ptr<Edit> MakeFitNotesToScale(const Project& project, std::uint32_t 
 std::unique_ptr<Edit> MakeQuantizeNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
                                         const std::vector<std::size_t>& indices, double gridSteps, bool ends,
                                         double strength = 1.0);
+// Automation clips. The value of the curve `beat` beats into the clip
+// (straight between points, the end values held beyond them).
+float AutomationValueAt(const Automation& automation, double beat);
+// Whether what it moves is still there (a removed channel's clip does nothing).
+bool AutomationTargetExists(const Project& project, const Automation& automation);
+// At least one point, in order, beats 0 or more, values 0..1.
+bool ValidAutomationPoints(const std::vector<AutomationPoint>& points);
+// New points for an automation clip (dragging a point: one mergeKey per drag).
+std::unique_ptr<Edit> MakeSetAutomationPoints(const Project& project, std::uint32_t clipId, std::vector<AutomationPoint> points,
+                                              std::string mergeKey = {});
 std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip);
 // A finished recording, one entry per recorded channel, as one step: the
 // channel's existing audio clips keep playing the take they played (they

@@ -32,6 +32,7 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestSectionSnapshots.cpp
     unit/model/TestPluginStatus.cpp
     unit/model/TestQuantize.cpp
+    unit/model/TestAutomation.cpp
     unit/model/TestProjectFile.cpp
     unit/model/TestUserSettings.cpp
     unit/model/TestScales.cpp
@@ -53,6 +54,7 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestSnapshots.cpp
     unit/daw/TestPrint.cpp
     unit/daw/TestFreeze.cpp
+    unit/daw/TestAutomationRender.cpp
     unit/daw/TestNoteCapture.cpp
     unit/daw/TestStemExport.cpp
     unit/daw/TestOpenRequests.cpp

@@ -212,6 +212,7 @@ private:
     std::atomic<bool> idling_{false};
     std::atomic<bool> idleAllowed_{true};
     bool Busy(bool playing) const noexcept;
+    void ApplyAutomation(RenderGraph& g, std::uint64_t position) noexcept;
     // Metronome (audio thread): clicks due in this device block, and the one sounding.
     struct ClickEvent {
         std::uint32_t offset = 0;

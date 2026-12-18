@@ -155,7 +155,8 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
                 if (owner.kind == model::InsertOwner::Kind::Master && !slot.IsPlugin() && slot.effect == "limiter") return nullptr;
                 return innerInsert ? innerInsert(owner, slot) : nullptr;
             };
-            auto graph = BuildMixGraph(project, fs, 2048, procs);
+            InsertsBySlot slots;
+            auto graph = BuildMixGraph(project, fs, 2048, procs, &slots);
             // Only this stem's channels; their notes and audio cut to the section.
             // A multi-output instrument counts if its main output or any routed
             // output goes to this stem; what goes to another stem is silenced.
@@ -196,6 +197,7 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
                     node.schedule = std::make_shared<audio::TrackSchedule>();
                 }
             }
+            AddAutomationLanes(*graph, project, slots); // the stem moves as the song does
             graph->sequenced = true;
             graph->startFrame = startF;
             graph->endFrame = endF;
