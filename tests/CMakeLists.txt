@@ -29,6 +29,7 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestOutputRoutes.cpp
     unit/model/TestSectionSnapshots.cpp
     unit/model/TestPluginStatus.cpp
+    unit/model/TestQuantize.cpp
     unit/model/TestProjectFile.cpp
     unit/model/TestUserSettings.cpp
     unit/model/TestScales.cpp

@@ -8,6 +8,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -653,6 +654,7 @@ std::vector<Window> MappedTopLevels(Display* d, const std::string& title) {
     for (unsigned int i = 0; i < n; ++i) {
         XWindowAttributes a{};
         char* name = nullptr;
+        XSync(d, False); // earlier requests' errors (a gone window) are handled before this one
         if (XGetWindowAttributes(d, children[i], &a) != 0 && a.map_state == IsViewable && XFetchName(d, children[i], &name) != 0 &&
             name != nullptr) {
             if (title == name) out.push_back(children[i]);
@@ -713,12 +715,26 @@ void SaveViewPicture(Display* d, Window w, int width, int height, const std::str
     XDestroyImage(img);
 }
 
+// Windows come and go while the tree is walked (a host closing one, the
+// test's own close): asking about one that just went is an X error, which
+// by default ends the process. Those errors mean "gone" here.
+int IgnoreGoneWindows(Display*, XErrorEvent* e) {
+    if (e->error_code == BadWindow || e->error_code == BadDrawable || e->error_code == BadMatch) return 0;
+    std::fprintf(stderr, "X error %d (request %d)\n", e->error_code, e->request_code);
+    return 0;
+}
+
 void CheckX11WindowOpensAndCloses(const char* id, const std::string& file, const std::string& title) {
     Display* d = XOpenDisplay(nullptr);
     if (d == nullptr) {
         MESSAGE("no X display: the editor window isn't checked");
         return;
     }
+    const auto previous = XSetErrorHandler(IgnoreGoneWindows);
+    struct Restore {
+        XErrorHandler h;
+        ~Restore() { XSetErrorHandler(h); }
+    } restore{previous};
     std::atomic<int> changes{0};
     auto plugin = LaunchRunning(id, changes, file);
     int before = changes.load();

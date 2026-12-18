@@ -131,6 +131,9 @@ private:
     void PianoPaste() override;
     void PianoDuplicate() override;
     void PianoDelete() override;
+    void PianoQuantize() override { QuantizeNotes(false); }
+    void PianoQuantizeEnds() override { QuantizeNotes(true); }
+    void QuantizeNotes(bool ends);
     bool PianoHasSelection() const override;
     void SelectAllNotes() override;
     void ClearNoteSelection() override;

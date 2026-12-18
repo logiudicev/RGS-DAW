@@ -75,6 +75,8 @@ public:
     virtual void PianoPaste() {}
     virtual void PianoDuplicate() {}
     virtual void PianoDelete() {}
+    virtual void PianoQuantize() {}     // starts onto the grid (selection, else all)
+    virtual void PianoQuantizeEnds() {} // starts and ends
     virtual bool PianoHasSelection() const { return false; }
     // Skins (the choice is saved in user settings).
     virtual void NextSkin() {}

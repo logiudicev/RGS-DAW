@@ -155,6 +155,21 @@ void DawApp::PianoDuplicate() {
     SyncWithDocument();
 }
 
+void DawApp::QuantizeNotes(bool ends) {
+    if (pianoNoteCount_ == 0) return;
+    const std::uint32_t bpb = undo_.Document().timeSignature.beatsPerBar;
+    double grid = SnapBeats(pianoSnapTime_, bpb) * model::kStepsPerBeat;
+    if (grid <= 0.0) grid = 1.0; // snapping off: a step
+    const std::size_t n = noteSel_.Empty() ? pianoNoteCount_ : noteSel_.Indices().size();
+    if (auto e = model::MakeQuantizeNotes(undo_.Document(), pianoPattern_, pianoTrack_, noteSel_.TargetsOrAll(pianoNoteCount_), grid, ends)) {
+        undo_.Do(std::move(e));
+        pluginNote_ = "Quantized " + std::to_string(n) + (n == 1 ? " note" : " notes") + (ends ? " (starts and ends)" : "");
+    } else {
+        pluginNote_ = "Already on the grid";
+    }
+    DamageAll();
+}
+
 void DawApp::PianoDelete() {
     undo_.Do(model::MakeRemoveNotes(undo_.Document(), pianoPattern_, pianoTrack_, noteSel_.Indices()));
     noteSel_.Clear();
@@ -266,6 +281,16 @@ void DawApp::DrawPianoRoll(ui::Painter& p, const ui::Rect& body) {
                undo_.Do(model::MakeFitNotesToScale(undo_.Document(), patternId, *sel, noteSel_.TargetsOrAll(pianoNoteCount_)));
            },
            fitTip.c_str());
+
+    const std::string quantTip = (noteSel_.Empty() ? std::string("Quantize all of this channel's note starts") :
+                                                      "Quantize the " + std::to_string(noteSel_.Indices().size()) + " selected note starts") +
+                                 " to the grid (Q; Shift+Q: ends too)";
+    toggle(kWPianoQuantize, "QUANT", false,
+           [this, sel] {
+               if (!sel) return;
+               QuantizeNotes((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
+           },
+           quantTip.c_str());
 
     // Keys, grid and velocity lane.
     const float keysW = std::round(theme::Sk().pianoKeyWidth * s);

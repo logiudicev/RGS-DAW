@@ -120,6 +120,12 @@ std::unique_ptr<Edit> MakeDuplicateNotes(const Project& project, std::uint32_t p
 // Moves the given notes (indices into one channel) onto the pattern's scale.
 std::unique_ptr<Edit> MakeFitNotesToScale(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
                                           const std::vector<std::size_t>& indices);
+// Quantize: moves the given notes' starts toward the nearest grid line
+// (gridSteps), by `strength` (1: onto it); with `ends`, their ends too (a
+// note never shrinks below one grid step). Lengths are kept otherwise.
+std::unique_ptr<Edit> MakeQuantizeNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                        const std::vector<std::size_t>& indices, double gridSteps, bool ends,
+                                        double strength = 1.0);
 std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip);
 // A finished recording, one entry per recorded channel, as one step: the
 // channel's existing audio clips keep playing the take they played (they

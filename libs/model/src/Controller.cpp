@@ -415,6 +415,8 @@ void Controller::RegisterAll() {
             {"notes.paste", "Piano Roll: paste notes", {Letter('v'), kModCtrl}, false, &AppServices::PianoPaste},
             {"notes.duplicate", "Piano Roll: duplicate notes after themselves", {Letter('b'), kModCtrl}, true, &AppServices::PianoDuplicate},
             {"notes.delete", "Piano Roll: delete notes", {kKeyDelete, kModNone}, true, &AppServices::PianoDelete},
+            {"notes.quantize", "Piano Roll: quantize note starts to the grid", {Letter('q'), kModNone}, false, &AppServices::PianoQuantize},
+            {"notes.quantize_ends", "Piano Roll: quantize note starts and ends", {Letter('q'), kModShift}, false, &AppServices::PianoQuantizeEnds},
         };
         for (const P& e : edits) {
             auto fn = e.fn;

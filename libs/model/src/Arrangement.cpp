@@ -406,6 +406,35 @@ std::unique_ptr<Edit> MakeFitNotesToScale(const Project& project, std::uint32_t 
     return Snapshot(project, std::move(after), "Fit notes to " + KeyLabel(key));
 }
 
+std::unique_ptr<Edit> MakeQuantizeNotes(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
+                                        const std::vector<std::size_t>& indices, double gridSteps, bool ends, double strength) {
+    if (!std::isfinite(gridSteps) || gridSteps <= 0.0 || !std::isfinite(strength)) return nullptr;
+    strength = std::clamp(strength, 0.0, 1.0);
+    Project after = project;
+    PatternChannel* c = ChannelOf(after, patternId, trackId);
+    if (c == nullptr) return nullptr;
+    auto toward = [&](double v) { return v + strength * (std::round(v / gridSteps) * gridSteps - v); };
+    bool changed = false;
+    for (std::size_t i : indices) {
+        if (i >= c->notes.size()) continue;
+        Note& n = c->notes[i];
+        const double end = n.start + n.length;
+        const double start = std::max(0.0, toward(n.start));
+        double length = n.length;
+        if (ends) {
+            // A note that would collapse keeps at least a grid step (at full
+            // strength), or what it had if that's shorter (partial strength).
+            const double minLength = strength >= 1.0 ? gridSteps : std::min(n.length, gridSteps);
+            length = std::max(toward(end) - start, minLength);
+        }
+        if (start != n.start || length != n.length) changed = true;
+        n.start = start;
+        n.length = length;
+    }
+    if (!changed) return nullptr;
+    return Snapshot(project, std::move(after), ends ? "Quantize notes (starts and ends)" : "Quantize notes");
+}
+
 std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip) {
     if (clip.lane >= kMaxPlaylistLanes || !std::isfinite(clip.startBeat) || clip.startBeat < 0.0 ||
         !std::isfinite(clip.lengthBeats) || clip.lengthBeats <= 0.0) {
