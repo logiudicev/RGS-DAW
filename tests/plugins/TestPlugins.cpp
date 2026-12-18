@@ -247,12 +247,22 @@ bool SynthNoteGet(const clap_plugin_t* p, std::uint32_t index, bool isInput, cla
 const clap_plugin_note_ports_t kSynthNotePorts = {SynthNoteCount, SynthNoteGet};
 
 #if RGSDAW_TEST_HAS_EDITOR
-// Editor (Windows and macOS builds): an embedded child view.
+// Editor: an embedded child view (Win32, Cocoa or X11).
 #if defined(_WIN32)
 constexpr const char* kSynthWindowApi = CLAP_WINDOW_API_WIN32;
-#else
+#elif defined(__APPLE__)
 constexpr const char* kSynthWindowApi = CLAP_WINDOW_API_COCOA;
+#else
+constexpr const char* kSynthWindowApi = CLAP_WINDOW_API_X11;
 #endif
+// The parent as the view API takes it: a pointer, or the X11 window id in one.
+void* ParentOf(const clap_window_t* window) {
+#if defined(_WIN32) || defined(__APPLE__)
+    return window->ptr;
+#else
+    return reinterpret_cast<void*>(static_cast<std::uintptr_t>(window->x11));
+#endif
+}
 void*& ViewOf(const clap_plugin_t* p) { return Synth(p)->view; }
 bool SynthApiSupported(const clap_plugin_t*, const char* api, bool floating) {
     return !floating && std::strcmp(api, kSynthWindowApi) == 0;
@@ -282,7 +292,7 @@ const clap_plugin_gui_t kSynthGui = {
     [](const clap_plugin_t* p, const clap_window_t* window) {
         const std::string text = std::string(Synth(p)->midiOnly ? "RGS Test MIDI Synth" : "RGS Test Synth") + "\n" +
                                  rgsdaw_test::kPlatformLabel + " plugin window (CLAP)";
-        ViewOf(p) = rgsdaw_test::CreateTestView(window->ptr, text.c_str());
+        ViewOf(p) = rgsdaw_test::CreateTestView(ParentOf(window), text.c_str());
         return ViewOf(p) != nullptr;
     },
     [](const clap_plugin_t*, const clap_window_t*) { return false; },

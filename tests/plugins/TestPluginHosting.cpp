@@ -23,6 +23,10 @@
 #else
 #include <csignal>
 #endif
+#if defined(__linux__) && RGSDAW_TEST_HAVE_X11
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#endif
 #if defined(__APPLE__)
 #include <CoreGraphics/CoreGraphics.h>
 #endif
@@ -633,6 +637,141 @@ TEST_CASE("macOS: a CLAP plugin's editor opens as a Cocoa window of the host, an
 
 TEST_CASE("macOS: a VST3 plugin's editor opens as a Cocoa window of the host, and goes with it") {
     CheckMacWindowOpens(kVst3SynthId, kVst3Bundle, "RGS-Test-Synth-VST3");
+}
+#endif
+
+#if defined(__linux__) && RGSDAW_TEST_HAVE_X11
+// Linux: the host's editor is an X11 top-level window (SDL), with the
+// plugin's own X11 child window in it. Found on the display by title, as a
+// user would see it; closed with the window manager's close message.
+namespace {
+std::vector<Window> MappedTopLevels(Display* d, const std::string& title) {
+    std::vector<Window> out;
+    Window root = 0, parent = 0, *children = nullptr;
+    unsigned int n = 0;
+    if (XQueryTree(d, DefaultRootWindow(d), &root, &parent, &children, &n) == 0) return out;
+    for (unsigned int i = 0; i < n; ++i) {
+        XWindowAttributes a{};
+        char* name = nullptr;
+        if (XGetWindowAttributes(d, children[i], &a) != 0 && a.map_state == IsViewable && XFetchName(d, children[i], &name) != 0 &&
+            name != nullptr) {
+            if (title == name) out.push_back(children[i]);
+            XFree(name);
+        }
+    }
+    if (children != nullptr) XFree(children);
+    return out;
+}
+
+// The plugin's view: a mapped child window of the host's window.
+Window PluginChild(Display* d, Window top, int& width, int& height) {
+    Window root = 0, parent = 0, *children = nullptr;
+    unsigned int n = 0;
+    Window found = 0;
+    if (XQueryTree(d, top, &root, &parent, &children, &n) == 0) return 0;
+    for (unsigned int i = 0; i < n && found == 0; ++i) {
+        XWindowAttributes a{};
+        if (XGetWindowAttributes(d, children[i], &a) != 0 && a.map_state == IsViewable) {
+            found = children[i];
+            width = a.width;
+            height = a.height;
+        }
+    }
+    if (children != nullptr) XFree(children);
+    return found;
+}
+
+void SendWindowClose(Display* d, Window w) {
+    XEvent e{};
+    e.xclient.type = ClientMessage;
+    e.xclient.window = w;
+    e.xclient.message_type = XInternAtom(d, "WM_PROTOCOLS", False);
+    e.xclient.format = 32;
+    e.xclient.data.l[0] = static_cast<long>(XInternAtom(d, "WM_DELETE_WINDOW", False));
+    e.xclient.data.l[1] = CurrentTime;
+    XSendEvent(d, w, False, NoEventMask, &e);
+    XFlush(d);
+}
+
+// With RGSDAW_SCREENSHOT_DIR set, saves the plugin's view as a .ppm.
+void SaveViewPicture(Display* d, Window w, int width, int height, const std::string& title) {
+    const char* dir = std::getenv("RGSDAW_SCREENSHOT_DIR");
+    if (dir == nullptr || *dir == '\0') return;
+    XImage* img = XGetImage(d, w, 0, 0, static_cast<unsigned>(width), static_cast<unsigned>(height), AllPlanes, ZPixmap);
+    if (img == nullptr) return;
+    std::string name = title;
+    std::replace(name.begin(), name.end(), ' ', '-');
+    std::ofstream out(fs::path(dir) / (name + "-linux.ppm"), std::ios::binary);
+    out << "P6\n" << width << " " << height << "\n255\n";
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const unsigned long px = XGetPixel(img, x, y);
+            const char rgb[3] = {static_cast<char>((px >> 16) & 0xFF), static_cast<char>((px >> 8) & 0xFF), static_cast<char>(px & 0xFF)};
+            out.write(rgb, 3);
+        }
+    }
+    XDestroyImage(img);
+}
+
+void CheckX11WindowOpensAndCloses(const char* id, const std::string& file, const std::string& title) {
+    Display* d = XOpenDisplay(nullptr);
+    if (d == nullptr) {
+        MESSAGE("no X display: the editor window isn't checked");
+        return;
+    }
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(id, changes, file);
+    int before = changes.load();
+    plugin->ShowEditor();
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(plugin->Message() == "window shown");
+    std::vector<Window> shown;
+    REQUIRE(WaitFor([&] { return (shown = MappedTopLevels(d, title)).size() == 1; }, 10s));
+    int w = 0, h = 0;
+    Window view = 0;
+    REQUIRE(WaitFor([&] { return (view = PluginChild(d, shown[0], w, h)) != 0; }, 10s));
+    CHECK(w == 360); // the plugin's own size
+    CHECK(h == 160);
+    XWindowAttributes top{};
+    XGetWindowAttributes(d, shown[0], &top);
+    CHECK(top.width == 360); // the host sized its window to the plugin
+    CHECK(top.height == 160);
+    // It painted: the corner is the view's teal.
+    std::this_thread::sleep_for(300ms);
+    bool teal = false;
+    WaitFor([&] {
+        XImage* img = XGetImage(d, view, 4, 4, 1, 1, AllPlanes, ZPixmap);
+        if (img == nullptr) return false;
+        teal = (XGetPixel(img, 0, 0) & 0xFFFFFF) == 0x187874;
+        XDestroyImage(img);
+        return teal;
+    }, 5s);
+    CHECK(teal);
+    SaveViewPicture(d, view, w, h, title);
+
+    before = changes.load();
+    SendWindowClose(d, shown[0]); // the title bar's close button
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(plugin->Message() == "window closed");
+    CHECK(WaitFor([&] { return MappedTopLevels(d, title).empty(); }, 10s));
+    CHECK(plugin->GetState() == RemotePlugin::State::Running); // audio carries on
+
+    before = changes.load();
+    plugin->ShowEditor();
+    REQUIRE(WaitFor([&] { return changes.load() > before; }, 10s));
+    CHECK(WaitFor([&] { return MappedTopLevels(d, title).size() == 1; }, 10s));
+    plugin.reset(); // shutting the host down takes its window with it
+    CHECK(WaitFor([&] { return MappedTopLevels(d, title).empty(); }, 10s));
+    XCloseDisplay(d);
+}
+} // namespace
+
+TEST_CASE("Linux: a CLAP plugin's editor opens as an X11 window, closes, and opens again") {
+    CheckX11WindowOpensAndCloses(kSynthId, kPluginFile, "RGS Test Synth");
+}
+
+TEST_CASE("Linux: a VST3 plugin's editor opens as an X11 window, closes, and opens again") {
+    CheckX11WindowOpensAndCloses(kVst3SynthId, kVst3Bundle, "RGS Test Synth VST3");
 }
 #endif
 

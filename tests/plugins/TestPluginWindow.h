@@ -1,14 +1,10 @@
 #pragma once
 // The test synths' editor: a painted child view showing the plugin's name, so
 // a host's editor path can be seen and tested. Win32 child window on Windows
-// (native and the Wine bridge), NSView on macOS (TestPluginWindow_mac.mm).
-// The Linux test plugins have no editor yet.
+// (native and the Wine bridge), NSView on macOS (TestPluginWindow_mac.mm),
+// X11 child window on Linux (TestPluginWindow_x11.cpp).
 
-#if defined(_WIN32) || defined(__APPLE__)
 #define RGSDAW_TEST_HAS_EDITOR 1
-#else
-#define RGSDAW_TEST_HAS_EDITOR 0
-#endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -29,13 +25,15 @@ inline constexpr int kViewHeight = 160;
 inline constexpr const char* kPlatformLabel = "Windows";
 #elif defined(__APPLE__)
 inline constexpr const char* kPlatformLabel = "macOS";
+#else
+inline constexpr const char* kPlatformLabel = "Linux";
 #endif
 
 // The editor view API (inline below on Windows):
 //   void* CreateTestView(void* parent, const char* text)  a child of parent
-//         (an HWND or an NSView*) showing text; nullptr on failure
+//         (an HWND, an NSView*, or an X11 window id) showing text; nullptr on failure
 //   void DestroyTestView(void* view);  void ShowTestView(void* view, bool show)
-#if defined(__APPLE__)
+#if !defined(_WIN32)
 void* CreateTestView(void* parent, const char* text);
 void DestroyTestView(void* view);
 void ShowTestView(void* view, bool show);

@@ -125,7 +125,7 @@ private:
 };
 
 #if RGSDAW_TEST_HAS_EDITOR
-// The editor (Windows and macOS builds): an embedded child view.
+// The editor: an embedded child view (Win32, Cocoa or X11).
 class TestSynthView : public CPluginView {
 public:
     TestSynthView() {
@@ -135,8 +135,10 @@ public:
     tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override {
 #if SMTG_OS_WINDOWS
         const char* ours = kPlatformTypeHWND;
-#else
+#elif SMTG_OS_MACOS
         const char* ours = kPlatformTypeNSView;
+#else
+        const char* ours = kPlatformTypeX11EmbedWindowID; // parent is the X11 window id
 #endif
         return std::strcmp(type, ours) == 0 ? kResultTrue : kResultFalse;
     }

@@ -163,9 +163,20 @@ if(TARGET rgsdaw::plugins)
         target_link_libraries(${name} PRIVATE "-framework Cocoa")
     endfunction()
 
+    # Linux: the test synths' X11 editor view (its own thread and X connection).
+    function(rgsdaw_test_plugin_x11_view name)
+        if(UNIX AND NOT APPLE)
+            find_package(X11 REQUIRED)
+            find_package(Threads REQUIRED)
+            target_sources(${name} PRIVATE plugins/TestPluginWindow_x11.cpp)
+            target_link_libraries(${name} PRIVATE X11::X11 Threads::Threads)
+        endif()
+    endfunction()
+
     function(rgsdaw_test_plugin name)
         add_library(${name} MODULE plugins/TestPlugins.cpp)
         target_link_libraries(${name} PRIVATE rgsdaw::clap)
+        rgsdaw_test_plugin_x11_view(${name})
         if(WIN32)
             target_link_libraries(${name} PRIVATE user32 gdi32)
         endif()
@@ -190,6 +201,7 @@ if(TARGET rgsdaw::plugins)
     # (Windows: Contents/x86_64-win/<name>.vst3; macOS: Contents/MacOS/<name>).
     add_library(rgsdaw-test-vst3 MODULE plugins/TestVst3Plugin.cpp ${RGSDAW_VST3_PLUGIN_ENTRY})
     target_link_libraries(rgsdaw-test-vst3 PRIVATE rgsdaw::vst3_plugin_sdk)
+    rgsdaw_test_plugin_x11_view(rgsdaw-test-vst3)
     if(WIN32)
         set(_vst3_dir "${RGSDAW_TEST_PLUGIN_DIR}/good/rgsdaw-test-vst3.vst3/Contents/x86_64-win")
         set_target_properties(rgsdaw-test-vst3 PROPERTIES PREFIX "" SUFFIX ".vst3"
@@ -227,7 +239,9 @@ if(TARGET rgsdaw::plugins)
             RGSDAW_WIN_TEST_PLUGIN_DIR="${CMAKE_BINARY_DIR}/test-plugins/windows"
             RGSDAW_WINE_TEST_PREFIX="${CMAKE_BINARY_DIR}/wine-test-prefix")
         add_dependencies(plugin_tests rgsdaw_wine_bridge rgsdaw_windows_test_plugins)
-        # Plugin windows are checked on the X display when Xlib is available.
+    endif()
+    # Linux: plugin windows (native and bridged) are checked on the X display.
+    if(UNIX AND NOT APPLE)
         find_package(X11)
         if(X11_FOUND)
             target_link_libraries(plugin_tests PRIVATE X11::X11)
