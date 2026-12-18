@@ -621,6 +621,47 @@ void DawApp::DrawPanelChrome(ui::Painter& p, const PanelRect& panel) {
     // Close button (toggles the panel, same as its key).
     const float cb = panel.header.h - std::round(8 * s);
     const ui::Rect close{panel.header.Right() - cb - std::round(6 * s), panel.header.y + std::round(4 * s), cb, cb};
+
+    // The Channel Rack's swing knob (FL Studio's): every second step later.
+    if (panel.id == PanelId::ChannelRack) {
+        const float kr = std::round(std::min(9.0f * s, panel.header.h * 0.36f));
+        const ui::Point kc{close.x - std::round(14 * s) - kr, panel.header.y + panel.header.h * 0.5f};
+        const int pct = static_cast<int>(std::lround(doc.swing * 100.0f));
+        const std::string text = "Swing " + std::to_string(pct) + "%";
+        const float tw = small_->Measure(text);
+        small_->Draw(list_, {kc.x - kr - std::round(8 * s) - tw, CentredY(panel.header, *small_)}, text,
+                     doc.swing > 0.0f ? theme::Sk().text : theme::Sk().textDim);
+        DrawLabelledKnob(p, ui::MakeWidgetId(kWRackSwing), kc, kr, doc.swing, false, theme::Sk().accent,
+                         text + "  -  every second step later (Shift: fine), double-click: straight", [this](const ui::PointerEvent& e) {
+                             switch (e.kind) {
+                             case ui::PointerEventKind::DragStart:
+                                 undo_.BreakMerge();
+                                 dragStartValue_ = undo_.Document().swing;
+                                 break;
+                             case ui::PointerEventKind::Drag: {
+                                 const float v = ui::KnobDragValue(dragStartValue_, e.dy, std::round(160 * scale_), (e.mods & model::kModShift) != 0);
+                                 if (auto edit = model::MakeSetSwing(undo_.Document(), v)) {
+                                     undo_.Do(std::move(edit), true);
+                                     SyncWithDocument();
+                                 }
+                                 break;
+                             }
+                             case ui::PointerEventKind::DoubleClick:
+                                 if (auto edit = model::MakeSetSwing(undo_.Document(), 0.0f)) {
+                                     undo_.Do(std::move(edit));
+                                     SyncWithDocument();
+                                 }
+                                 break;
+                             case ui::PointerEventKind::Wheel:
+                                 if (auto edit = model::MakeSetSwing(undo_.Document(), undo_.Document().swing + (e.wheel > 0 ? 0.05f : -0.05f))) {
+                                     undo_.Do(std::move(edit), true);
+                                     SyncWithDocument();
+                                 }
+                                 break;
+                             default: break;
+                             }
+                         });
+    }
     const ui::WidgetId id = ui::MakeWidgetId(kWPanelClose, static_cast<std::uint32_t>(panel.id));
     Interact(id, close, [this, view](const ui::PointerEvent& e) {
         if (e.kind == ui::PointerEventKind::Click) ToggleView(view);

@@ -336,6 +336,26 @@ std::unique_ptr<Edit> MakeSetMasterGain(const Project& project, float gainDb) {
     return Snapshot(project, std::move(after), t, "master-gain");
 }
 
+std::unique_ptr<Edit> MakeSetSwing(const Project& project, float swing) {
+    if (!std::isfinite(swing)) return nullptr;
+    Project after = project;
+    after.swing = std::round(std::clamp(swing, 0.0f, 1.0f) * 100.0f) / 100.0f;
+    if (after.swing == project.swing) return nullptr;
+    return Snapshot(project, std::move(after), "Set swing to " + std::to_string(static_cast<int>(std::lround(after.swing * 100.0f))) + "%",
+                    "swing");
+}
+
+std::unique_ptr<Edit> MakeSetSwingMix(const Project& project, std::uint32_t trackId, float mix) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || !std::isfinite(mix)) return nullptr;
+    Project after = project;
+    Track* at = after.FindTrack(trackId);
+    at->swingMix = std::clamp(mix, 0.0f, 1.0f);
+    if (at->swingMix == t->swingMix) return nullptr;
+    return Snapshot(project, std::move(after),
+                    "Set " + t->name + " swing mix to " + std::to_string(static_cast<int>(std::lround(at->swingMix * 100.0f))) + "%");
+}
+
 namespace {
 bool ValidNote(const Note& n) {
     return n.key >= 0 && n.key <= 127 && std::isfinite(n.start) && n.start >= 0.0 && std::isfinite(n.length) &&

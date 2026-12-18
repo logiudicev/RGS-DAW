@@ -217,3 +217,30 @@ TEST_CASE("plugin parameters: an effect plugin's and an instrument's, by their i
     CHECK(loaded.project->clips == p.clips);
     CHECK(loaded.project->clips[0].automation->param == "3");
 }
+
+TEST_CASE("swing: the Channel Rack's knob and a channel's mix; edits, undo and the file") {
+    Project p = Song();
+    const Project before = p;
+    auto set = MakeSetSwing(p, 0.354f);
+    REQUIRE(set != nullptr);
+    set->Apply(p);
+    CHECK(p.swing == doctest::Approx(0.35f)); // whole percents
+    CHECK(set->Name() == "Set swing to 35%");
+    CHECK(MakeSetSwing(p, 0.35f) == nullptr); // no change
+    CHECK(MakeSetSwing(p, 7.0f) != nullptr);  // clamped to 100%
+    auto mix = MakeSetSwingMix(p, 1, 0.25f);
+    REQUIRE(mix != nullptr);
+    mix->Apply(p);
+    CHECK(p.tracks[0].swingMix == 0.25f);
+    CHECK(MakeSetSwingMix(p, 99, 0.5f) == nullptr);
+    const auto loaded = ParseProjectJson(WriteProjectJson(p));
+    REQUIRE(loaded.Ok());
+    CHECK(loaded.project->swing == p.swing);
+    CHECK(loaded.project->tracks[0].swingMix == 0.25f);
+    mix->Revert(p);
+    set->Revert(p);
+    CHECK(p == before);
+    // Straight songs don't write either field.
+    const std::string plain = WriteProjectJson(before);
+    CHECK(plain.find("swing") == std::string::npos);
+}

@@ -96,6 +96,10 @@ std::unique_ptr<Edit> MakeToggleStep(const Project& project, std::uint32_t patte
 std::unique_ptr<Edit> MakeSetStep(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
                                   std::uint32_t step, bool on, std::string paintKey = {});
 std::unique_ptr<Edit> MakeSetMasterGain(const Project& project, float gainDb);
+// Swing (0..1): the Channel Rack's knob (merges while dragging), and a
+// channel's swing mix.
+std::unique_ptr<Edit> MakeSetSwing(const Project& project, float swing);
+std::unique_ptr<Edit> MakeSetSwingMix(const Project& project, std::uint32_t trackId, float mix);
 std::unique_ptr<Edit> MakeAddNote(const Project& project, std::uint32_t patternId, std::uint32_t trackId, Note note);
 std::unique_ptr<Edit> MakeRemoveNote(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
                                      std::size_t index);

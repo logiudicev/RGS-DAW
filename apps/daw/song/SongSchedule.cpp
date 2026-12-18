@@ -36,9 +36,14 @@ void AddPatternEvents(const model::Project& project, const model::Pattern& patte
             n.velocity = velocity;
             out.notes.push_back(n);
         };
+        // Swing (FL Studio's): every second step a third of a step late at
+        // 100%, times the channel's swing mix; it still ends where the step does.
+        const double swingBeats = static_cast<double>(std::clamp(project.swing * track.swingMix, 0.0f, 1.0f)) * stepBeats / 3.0;
         for (std::size_t i = 0; i < pc->steps.size() && i < pattern.lengthSteps; ++i) {
             // Steps play the channel's tone on the built-in voice, and C5 (MIDI 60) on an instrument, as in FL Studio.
-            if (pc->steps[i]) add(static_cast<double>(i) * stepBeats, stepBeats, track.toneHz, kStepKey, 0.8f);
+            if (!pc->steps[i]) continue;
+            const double late = (i % 2 == 1) ? swingBeats : 0.0;
+            add(static_cast<double>(i) * stepBeats + late, stepBeats - late, track.toneHz, kStepKey, 0.8f);
         }
         for (const model::Note& note : pc->notes) {
             if (note.start >= static_cast<double>(pattern.lengthSteps)) continue;

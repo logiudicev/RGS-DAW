@@ -229,4 +229,44 @@ TEST_CASE("notes carry key and velocity for instruments; an instrument makes eve
     CHECK(BuildSchedule(p, kRate, PlayMode::Pattern, 1).tracks.at(2)->notes.empty());
 }
 
+TEST_CASE("swing: every second step later by up to a third of a step, times the channel's mix; notes stay put") {
+    model::Project p = Song(120.0);
+    model::PatternChannel& c = p.patterns.front().Ensure(1);
+    c.steps.assign(16, false);
+    c.steps[0] = c.steps[1] = c.steps[2] = c.steps[3] = true; // two straight 16ths, two offbeats
+    p.clips = {PatternClip(1, 0, 0.0, 4.0)};
+    p.nextClipId = 2;
+    const double step = 0.25; // beats
+    auto starts = [&](const model::Project& song) {
+        const SongSchedule s = BuildSchedule(song, kRate, PlayMode::Song, 0);
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
+        for (const audio::ScheduledNote& n : s.tracks.at(1)->notes) out.emplace_back(n.start, n.end);
+        return out;
+    };
+    // Straight.
+    auto straight = starts(p);
+    REQUIRE(straight.size() == 5); // four steps and the note
+    CHECK(straight[1].first == Frames(step, 120.0));
+    // 100% swing: steps 1 and 3 a third of a step late, ending where the step does.
+    p.swing = 1.0f;
+    auto swung = starts(p);
+    REQUIRE(swung.size() == 5);
+    CHECK(swung[0].first == Frames(0.0, 120.0));
+    CHECK(swung[1].first == Frames(step + step / 3.0, 120.0));
+    CHECK(swung[1].second == Frames(2 * step, 120.0));
+    CHECK(swung[2].first == Frames(2 * step, 120.0));
+    CHECK(swung[3].first == Frames(3 * step + step / 3.0, 120.0));
+    // The note (step 4, a piano roll note) isn't swung.
+    CHECK(swung[4].first == Frames(4 * step, 120.0));
+    // 50% swing, mix 50%: a quarter of the full delay.
+    p.swing = 0.5f;
+    p.tracks[0].swingMix = 0.5f;
+    auto quarter = starts(p);
+    CHECK(quarter[1].first == Frames(step + step / 12.0, 120.0));
+    // Mix 0: straight whatever the swing.
+    p.swing = 1.0f;
+    p.tracks[0].swingMix = 0.0f;
+    CHECK(starts(p) == straight);
+}
+
 } // TEST_SUITE

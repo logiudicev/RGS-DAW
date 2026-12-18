@@ -123,6 +123,7 @@ struct Track {
     std::string name;
     TrackSource source = TrackSource::TestTone;
     float toneHz = 220.0f;
+    float swingMix = 1.0f; // how much of the Channel Rack's swing this channel's steps take (FL's Swing mix)
     bool stereo = false;            // Input: stereo uses inputs 1+2
     std::uint32_t inputChannel = 0; // Input, mono: 0 = input 1, 1 = input 2
     float gainDb = 0.0f;
@@ -286,6 +287,9 @@ struct Project {
     std::uint32_t nextTrackId = 1;
     double tempo = 120.0;
     float masterGainDb = 0.0f;
+    // The Channel Rack's swing (FL Studio's): 0 straight, 1 = every second
+    // step (the offbeat 16ths) at the triplet position, a third of a step late.
+    float swing = 0.0f;
     TimeSignature timeSignature;
     MusicalKey key;
     std::vector<Pattern> patterns{Pattern{1, "Pattern 1", 0, 16, std::nullopt, {}}};

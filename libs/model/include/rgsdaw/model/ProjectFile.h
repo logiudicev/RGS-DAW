@@ -26,7 +26,7 @@ namespace rgsdaw::model {
 // 11: per-section plugin snapshots.
 // 12: frozen channels.
 // 13: automation clips. Older files still load.
-inline constexpr int kProjectSchemaVersion = 13;
+inline constexpr int kProjectSchemaVersion = 14; // 14: swing
 inline constexpr std::string_view kProjectFileName = "project.json";
 inline constexpr std::string_view kTakesFolderName = "takes";
 

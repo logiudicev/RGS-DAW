@@ -129,6 +129,17 @@ void DawApp::ChannelMenu(std::uint32_t trackId) {
                              nullptr});
         }
     }
+    // Swing mix (FL Studio's): how much of the Channel Rack's swing its steps take.
+    for (const int pct : {0, 25, 50, 75, 100}) {
+        const float v = static_cast<float>(pct) / 100.0f;
+        items.push_back({"Swing mix " + std::to_string(pct) + "%", t->swingMix == v ? "current" : (pct == 100 ? "follows the Channel Rack's swing" : ""),
+                         [this, trackId, v] {
+                             if (auto edit = model::MakeSetSwingMix(undo_.Document(), trackId, v)) {
+                                 undo_.Do(std::move(edit));
+                                 SyncWithDocument();
+                             }
+                         }});
+    }
     // Automation of its plugin instrument's parameters.
     if (t->instrument && !t->frozen) {
         items.push_back({"Automate an instrument parameter...", "or move a knob in its window, then Ctrl+K \"last tweaked\"",

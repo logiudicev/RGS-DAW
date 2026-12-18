@@ -172,7 +172,7 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     }
     r.RejectUnknown(j, path, {"id", "name", "source", "toneHz", "stereo", "inputChannel", "gainDb", "pan", "muted",
                               "armed", "monitoring", "take", "plugin", "inserts", "instrument", "sampler", "color", "output", "sends",
-                              "outputRoutes", "frozen"});
+                              "outputRoutes", "frozen", "swingMix"});
     std::int64_t id = 0;
     if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, id)) t.id = static_cast<std::uint32_t>(id);
     if (r.String(r.Get(j, path, "name", true), path + "/name", t.name) && t.name.empty()) r.Error(path + "/name", "must not be empty");
@@ -184,6 +184,7 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     }
     r.Number(r.Get(j, path, "toneHz", false), path + "/toneHz", 20.0, 20000.0, t.toneHz);
     r.Bool(r.Get(j, path, "stereo", false), path + "/stereo", t.stereo);
+    r.Number(r.Get(j, path, "swingMix", false), path + "/swingMix", 0.0, 1.0, t.swingMix);
     std::int64_t channel = 0;
     if (r.Integer(r.Get(j, path, "inputChannel", false), path + "/inputChannel", 0, 1, channel)) {
         t.inputChannel = static_cast<std::uint32_t>(channel);
@@ -368,6 +369,7 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
     Double(r, r.Get(root, "", "tempo", false), "/tempo", kMinTempo, kMaxTempo, p.tempo);
     r.Number(r.Get(root, "", "masterGainDb", false), "/masterGainDb", static_cast<double>(kMinGainDb),
              static_cast<double>(kMaxGainDb), p.masterGainDb);
+    r.Number(r.Get(root, "", "swing", false), "/swing", 0.0, 1.0, p.swing);
     if (const Json* ts = r.Get(root, "", "timeSignature", false)) {
         if (!ts->is_object()) {
             r.Error("/timeSignature", "must be an object");
@@ -692,6 +694,7 @@ std::string WriteProjectJson(const Project& p) {
             j["stereo"] = t.stereo;
             if (!t.stereo) j["inputChannel"] = t.inputChannel;
         }
+        if (t.swingMix != 1.0f) j["swingMix"] = t.swingMix;
         j["gainDb"] = t.gainDb;
         j["pan"] = t.pan;
         j["muted"] = t.muted;
@@ -735,6 +738,7 @@ std::string WriteProjectJson(const Project& p) {
     root["tracks"] = std::move(tracks);
     root["tempo"] = p.tempo;
     root["masterGainDb"] = p.masterGainDb;
+    if (p.swing != 0.0f) root["swing"] = p.swing;
     root["timeSignature"] = Json{{"beatsPerBar", p.timeSignature.beatsPerBar}, {"beatUnit", p.timeSignature.beatUnit}};
     root["key"] = KeyJson(p.key);
     root["nextPatternId"] = p.nextPatternId;
@@ -929,7 +933,7 @@ ProjectLoadResult ParseProjectJson(std::string_view text) {
                                       "); update the program");
         return result;
     }
-    r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks", "tempo", "masterGainDb", "timeSignature", "key",
+    r.RejectUnknown(root, "", {"schemaVersion", "name", "nextTrackId", "tracks", "tempo", "masterGainDb", "swing", "timeSignature", "key",
                                "nextPatternId", "patterns", "nextClipId", "clips", "lanes", "markers", "nextBusId", "buses",
                                "masterInserts", "nextInsertId", "songId", "nextSectionId", "sections"});
 
