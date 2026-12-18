@@ -84,13 +84,29 @@ public:
     }
 
     // Stateless rendering of a track's clips into a block (public so tests
-    // can compare the in-memory and streamed paths directly).
-    // The same for a take streamed from disk; tmpL/tmpR hold one block.
+    // can compare the in-memory and streamed paths directly). `takes` holds
+    // the track's takes by ScheduledAudio::source; a region whose take is
+    // missing (index past the end, or null) is silent. True if any region
+    // touched the block.
+    static bool RenderScheduledAudio(const TrackSchedule& s, const Clip* const* takes, std::size_t takeCount,
+                                     double sampleRate, std::uint64_t position, std::uint32_t frames, float* outL,
+                                     float* outR) noexcept RGSDAW_NONBLOCKING;
+    // The same for takes streamed from disk; tmpL/tmpR hold one block.
+    static bool RenderScheduledStream(const TrackSchedule& s, const TakeStream* const* takes, std::size_t takeCount,
+                                      double sampleRate, std::uint64_t position, std::uint32_t frames, float* outL,
+                                      float* outR, float* tmpL, float* tmpR) noexcept RGSDAW_NONBLOCKING;
+    // A track with one take (regions with source 0).
+    static bool RenderScheduledAudio(const TrackSchedule& s, const Clip& take, double sampleRate, std::uint64_t position,
+                                     std::uint32_t frames, float* outL, float* outR) noexcept RGSDAW_NONBLOCKING {
+        const Clip* one = &take;
+        return RenderScheduledAudio(s, &one, 1, sampleRate, position, frames, outL, outR);
+    }
     static bool RenderScheduledStream(const TrackSchedule& s, const TakeStream& take, double sampleRate,
                                       std::uint64_t position, std::uint32_t frames, float* outL, float* outR, float* tmpL,
-                                      float* tmpR) noexcept RGSDAW_NONBLOCKING;
-    static bool RenderScheduledAudio(const TrackSchedule& s, const Clip& take, double sampleRate, std::uint64_t position,
-                                     std::uint32_t frames, float* outL, float* outR) noexcept RGSDAW_NONBLOCKING;
+                                      float* tmpR) noexcept RGSDAW_NONBLOCKING {
+        const TakeStream* one = &take;
+        return RenderScheduledStream(s, &one, 1, sampleRate, position, frames, outL, outR, tmpL, tmpR);
+    }
 
 private:
     void SwapInNewGraph() noexcept RGSDAW_NONBLOCKING;

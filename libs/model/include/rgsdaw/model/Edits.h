@@ -117,6 +117,16 @@ std::unique_ptr<Edit> MakeDuplicateNotes(const Project& project, std::uint32_t p
 std::unique_ptr<Edit> MakeFitNotesToScale(const Project& project, std::uint32_t patternId, std::uint32_t trackId,
                                           const std::vector<std::size_t>& indices);
 std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip);
+// A finished recording, one entry per recorded channel, as one step: the
+// channel's existing audio clips keep playing the take they played (they
+// name it), the new file becomes the channel's newest take, and `clips`
+// (audio clips of that channel, e.g. one per loop pass) are placed playing it.
+struct RecordedTake {
+    std::uint32_t trackId = 0;
+    std::string file; // project-relative
+    std::vector<Clip> clips;
+};
+std::unique_ptr<Edit> MakeRecordTakes(const Project& project, const std::vector<RecordedTake>& takes);
 std::unique_ptr<Edit> MakeMoveClip(const Project& project, std::uint32_t clipId, std::uint32_t lane, double startBeat);
 std::unique_ptr<Edit> MakeResizeClip(const Project& project, std::uint32_t clipId, double lengthBeats);
 std::unique_ptr<Edit> MakeRemoveClip(const Project& project, std::uint32_t clipId);
@@ -132,6 +142,12 @@ std::unique_ptr<Edit> MakePasteClips(const Project& project, const std::vector<C
 std::unique_ptr<Edit> MakeDuplicateClips(const Project& project, const std::vector<std::uint32_t>& ids, double gridBeats = 0.0);
 // Splits a clip in two at `atBeat` (inside it); the second continues where the first stopped.
 std::unique_ptr<Edit> MakeSliceClip(const Project& project, std::uint32_t clipId, double atBeat);
+// Comping: between `fromBeat` and `toBeat`, the channel plays audio clip
+// `clipId`'s take and no other. Every audio clip of the same channel that
+// overlaps the range is cut at its edges (what lies outside is untouched);
+// inside, this clip's piece is unmuted and the others' are muted. One step;
+// no audio is lost (cuts and mutes only).
+std::unique_ptr<Edit> MakeCompRange(const Project& project, std::uint32_t clipId, double fromBeat, double toBeat);
 std::unique_ptr<Edit> MakeSetClipsMuted(const Project& project, const std::vector<std::uint32_t>& ids, bool muted);
 std::unique_ptr<Edit> MakeSetLane(const Project& project, std::uint32_t index, PlaylistLane lane, std::string mergeKey = {});
 std::unique_ptr<Edit> MakeSetMarkers(const Project& project, SongMarkers markers, std::string mergeKey = {});

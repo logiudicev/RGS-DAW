@@ -150,6 +150,53 @@ TEST_CASE("a streamed clip renders exactly as the same take in memory, edge fade
     CHECK(stream->Misses() == 0);
 }
 
+TEST_CASE("comping: each region plays its own take, a missing take is silent, memory and stream agree") {
+    // Take 0: every frame its own value (stereo). Take 1: a constant 0.5, mono.
+    const fs::path first = WriteTake("comp-a", 100000);
+    const fs::path second = fs::temp_directory_path() / "rgsdaw-stream-comp-b.wav";
+    {
+        WavWriter w;
+        std::string error;
+        REQUIRE(w.Open(second, 48000, 1, error));
+        const std::vector<float> half(100000, 0.5f);
+        REQUIRE(w.Append(half.data(), nullptr, half.size()));
+        REQUIRE(w.Close());
+    }
+    WavInfo info;
+    std::string error;
+    auto clipA = ReadWav(first, info, error);
+    auto clipB = ReadWav(second, info, error);
+    REQUIRE(clipA != nullptr);
+    REQUIRE(clipB != nullptr);
+    auto streamA = OpenTake(first);
+    auto streamB = OpenTake(second);
+    REQUIRE(streamA->Load(0, streamA->Frames()));
+    REQUIRE(streamB->Load(0, streamB->Frames()));
+
+    // A phrase from take 0, then one from take 1, then one from a take that isn't there.
+    TrackSchedule sched;
+    sched.audio = {{0, 4096, 1000, 0}, {4096, 8192, 2000, 1}, {8192, 12288, 0, 7}};
+    const Clip* clips[] = {clipA.get(), clipB.get()};
+    const TakeStream* streams[] = {streamA.get(), streamB.get()};
+    std::vector<float> mL(12288), mR(12288), sL(12288), sR(12288), tL(12288), tR(12288);
+    CHECK(Engine::RenderScheduledAudio(sched, clips, 2, 48000.0, 0, 12288, mL.data(), mR.data()));
+    CHECK(Engine::RenderScheduledStream(sched, streams, 2, 48000.0, 0, 12288, sL.data(), sR.data(), tL.data(), tR.data()));
+    CHECK(mL == sL);
+    CHECK(mR == sR);
+    // Mid-region (past the 2 ms edge fades): the right take's samples.
+    CHECK(mL[2000] == L(1000 + 2000));
+    CHECK(mR[2000] == R(1000 + 2000));
+    CHECK(mL[6000] == 0.5f);
+    CHECK(mR[6000] == 0.5f); // mono take into both channels
+    CHECK(std::all_of(mL.begin() + 8192, mL.end(), [](float v) { return v == 0.0f; }));
+
+    // A null entry (a take that couldn't be opened) is silent too, not a crash.
+    const Clip* withGap[] = {clipA.get(), nullptr};
+    CHECK(Engine::RenderScheduledAudio(sched, withGap, 2, 48000.0, 0, 12288, mL.data(), mR.data()));
+    CHECK(mL[6000] == 0.0f);
+    CHECK(mL[2000] == L(3000));
+}
+
 TEST_CASE("chunks freed while another thread keeps reading never give wrong samples") {
     auto s = OpenTake(WriteTake("evict", TakeStream::kChunkFrames * 4));
     std::atomic<bool> stop{false};

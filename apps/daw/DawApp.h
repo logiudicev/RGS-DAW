@@ -451,6 +451,9 @@ private:
     double plPaintNextBeat_ = 0.0;
     std::uint32_t plPaintLane_ = 0;
     std::vector<std::uint32_t> plSwept_;             // clips a Delete/Mute sweep already touched
+    // Comp tool drag: the take clip and the phrase picked so far (beats), while dragging.
+    std::uint32_t plCompClip_ = 0;
+    double plCompFrom_ = 0.0, plCompTo_ = 0.0;
     float plLaneDragStart_ = 0.0f;
     double plRulerDragStart_ = 0.0;
     // The section strip: a section being marked (drag), or one being moved.

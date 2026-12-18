@@ -55,7 +55,7 @@ audio::TrackSchedule CutSchedule(const audio::TrackSchedule& schedule, std::uint
     for (const audio::ScheduledAudio& a : schedule.audio) {
         const std::uint64_t s = std::max(a.start, start), e = std::min(a.end, end);
         if (s >= e) continue;
-        out.audio.push_back({s, e, a.sourceOffset + (s - a.start)});
+        out.audio.push_back({s, e, a.sourceOffset + (s - a.start), a.source});
     }
     return out;
 }
@@ -142,7 +142,15 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
                 if (t == nullptr) continue;
                 node.monitor = false;
                 node.armed = false;
-                if (t->take && sources.take) node.take = sources.take(*t);
+                // Every take the channel's clips play, in the order the schedule indexes them.
+                if (sources.take) {
+                    const std::vector<std::string> takes = project.TakesOf(t->id);
+                    for (std::size_t i = 0; i < takes.size(); ++i) {
+                        auto clip = sources.take(takes[i]);
+                        if (i == 0) node.take = std::move(clip);
+                        else node.moreTakes.push_back(std::move(clip));
+                    }
+                }
                 if (auto it = whole.tracks.find(node.id); it != whole.tracks.end() && it->second) {
                     node.schedule = std::make_shared<audio::TrackSchedule>(CutSchedule(*it->second, startF, endF, static_cast<std::uint64_t>(kMinHeldSeconds * fs)));
                 } else {

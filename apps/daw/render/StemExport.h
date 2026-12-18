@@ -51,8 +51,8 @@ struct StemExportSources {
     // clean (fresh effects and samplers). Plugins may be the live ones; the
     // pre-roll settles them.
     std::function<MixProcessors()> processors;
-    // A channel's whole take in memory, or null.
-    std::function<std::shared_ptr<const audio::Clip>(const model::Track&)> take;
+    // A take (project-relative file) whole in memory, or null.
+    std::function<std::shared_ptr<const audio::Clip>(const std::string& file)> take;
     // Called before every block the export renders (on its thread): waits
     // for sandboxed plugins to finish the last one. Optional.
     std::function<void()> beforeBlock;

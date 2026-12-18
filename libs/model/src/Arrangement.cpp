@@ -3,6 +3,7 @@
 
 #include "rgsdaw/model/Edits.h"
 #include "rgsdaw/model/Project.h"
+#include "rgsdaw/model/ProjectFile.h"
 
 #include <algorithm>
 #include <functional>
@@ -94,6 +95,29 @@ double Project::SongEndBeat() const noexcept {
     double end = 0.0;
     for (const Clip& c : clips) end = std::max(end, c.startBeat + c.lengthBeats);
     return end;
+}
+
+const std::string* Project::TakeOf(const Clip& clip) const noexcept {
+    if (clip.kind != ClipKind::Audio) return nullptr;
+    if (clip.take) return &*clip.take;
+    const Track* t = FindTrack(clip.trackId);
+    return t != nullptr && t->take ? &*t->take : nullptr;
+}
+
+std::vector<std::string> Project::TakesOf(std::uint32_t trackId) const {
+    std::vector<std::string> others;
+    const Track* t = FindTrack(trackId);
+    for (const Clip& c : clips) {
+        if (c.kind != ClipKind::Audio || c.trackId != trackId) continue;
+        const std::string* take = TakeOf(c);
+        if (take == nullptr || (t != nullptr && t->take == *take)) continue;
+        if (std::find(others.begin(), others.end(), *take) == others.end()) others.push_back(*take);
+    }
+    std::sort(others.begin(), others.end());
+    std::vector<std::string> out;
+    if (t != nullptr && t->take) out.push_back(*t->take);
+    out.insert(out.end(), others.begin(), others.end());
+    return out;
 }
 
 bool Project::ClipAudible(const Clip& clip) const noexcept {
@@ -393,7 +417,7 @@ std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip) {
         what = p->name;
     } else {
         const Track* t = project.FindTrack(clip.trackId);
-        if (t == nullptr || !t->take) return nullptr;
+        if (t == nullptr || project.TakeOf(clip) == nullptr) return nullptr;
         what = t->name + " take";
     }
     Project after = project;
@@ -401,6 +425,81 @@ std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip) {
     after.clips.push_back(clip);
     const BarsBeatsTicks at = ToBarsBeatsTicks(clip.startBeat, project.timeSignature);
     return Snapshot(project, std::move(after), "Place " + what + " at bar " + std::to_string(at.bar));
+}
+
+std::unique_ptr<Edit> MakeRecordTakes(const Project& project, const std::vector<RecordedTake>& takes) {
+    Project after = project;
+    std::size_t recorded = 0;
+    std::string name;
+    for (const RecordedTake& rt : takes) {
+        Track* t = after.FindTrack(rt.trackId);
+        if (t == nullptr || rt.file.empty() || !IsValidProjectRelativePath(rt.file)) continue;
+        // Clips that followed the channel's newest take keep that take.
+        if (t->take) {
+            for (Clip& c : after.clips) {
+                if (c.kind == ClipKind::Audio && c.trackId == rt.trackId && !c.take) c.take = t->take;
+            }
+        }
+        t->take = rt.file;
+        for (Clip c : rt.clips) {
+            if (c.lane >= kMaxPlaylistLanes || !std::isfinite(c.startBeat) || c.startBeat < 0.0 || !std::isfinite(c.lengthBeats) ||
+                c.lengthBeats <= 0.0) {
+                continue;
+            }
+            c.kind = ClipKind::Audio;
+            c.trackId = rt.trackId;
+            c.take = rt.file;
+            c.id = after.nextClipId++;
+            after.clips.push_back(c);
+        }
+        name = t->name;
+        ++recorded;
+    }
+    if (recorded == 0) return nullptr;
+    return Snapshot(project, std::move(after), recorded == 1 ? "Record " + name : "Record " + std::to_string(recorded) + " channels");
+}
+
+std::unique_ptr<Edit> MakeCompRange(const Project& project, std::uint32_t clipId, double fromBeat, double toBeat) {
+    const Clip* chosen = project.FindClip(clipId);
+    if (chosen == nullptr || chosen->kind != ClipKind::Audio || !std::isfinite(fromBeat) || !std::isfinite(toBeat)) return nullptr;
+    const double a = std::max(fromBeat, chosen->startBeat);
+    const double b = std::min(toBeat, chosen->startBeat + chosen->lengthBeats);
+    constexpr double kTiny = 1e-6;
+    if (b - a <= kTiny) return nullptr; // the range must cover part of the chosen clip
+    const std::uint32_t channel = chosen->trackId;
+    Project after = project;
+    std::vector<Clip> kept;
+    kept.reserve(after.clips.size() + 4);
+    for (const Clip& c : after.clips) {
+        const double end = c.startBeat + c.lengthBeats;
+        if (c.kind != ClipKind::Audio || c.trackId != channel || end <= a + kTiny || c.startBeat >= b - kTiny) {
+            kept.push_back(c);
+            continue;
+        }
+        // Cut at the range's edges: the piece before, the piece inside, the piece after.
+        const auto piece = [&](double from, double to) {
+            Clip p = c;
+            p.startBeat = from;
+            p.lengthBeats = to - from;
+            p.offsetBeats = c.offsetBeats + (from - c.startBeat);
+            return p;
+        };
+        bool usedId = false;
+        const auto add = [&](Clip p) {
+            if (usedId) p.id = after.nextClipId++;
+            usedId = true;
+            kept.push_back(p);
+        };
+        if (c.startBeat < a - kTiny) add(piece(c.startBeat, a));
+        Clip inside = piece(std::max(c.startBeat, a), std::min(end, b));
+        inside.muted = c.id != clipId;
+        add(inside);
+        if (end > b + kTiny) add(piece(b, end));
+    }
+    after.clips = std::move(kept);
+    if (after == project) return nullptr;
+    const Track* t = project.FindTrack(channel);
+    return Snapshot(project, std::move(after), "Comp " + (t != nullptr ? t->name : std::string("take")));
 }
 
 std::unique_ptr<Edit> MakeMoveClip(const Project& project, std::uint32_t clipId, std::uint32_t lane, double startBeat) {
@@ -489,10 +588,7 @@ std::unique_ptr<Edit> MakePasteClips(const Project& project, const std::vector<C
     std::size_t added = 0;
     for (Clip c : clips) {
         if (c.kind == ClipKind::Pattern && project.FindPattern(c.patternId) == nullptr) continue; // pattern was deleted
-        if (c.kind == ClipKind::Audio) {
-            const Track* t = project.FindTrack(c.trackId);
-            if (t == nullptr || !t->take) continue;
-        }
+        if (c.kind == ClipKind::Audio && (project.FindTrack(c.trackId) == nullptr || project.TakeOf(c) == nullptr)) continue;
         if (c.lane >= kMaxPlaylistLanes) continue;
         c.id = after.nextClipId++;
         c.startBeat = atBeat + (c.startBeat - first);

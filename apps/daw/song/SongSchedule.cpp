@@ -94,11 +94,18 @@ SongSchedule BuildSchedule(const model::Project& project, double sampleRate, Pla
                 }
             } else {
                 const model::Track* t = project.FindTrack(clip.trackId);
-                if (t == nullptr || !t->take) continue;
+                const std::string* take = project.TakeOf(clip);
+                if (t == nullptr || take == nullptr) continue;
+                // Which of the channel's takes (comping): its index in TakesOf,
+                // the same order the graph lists the channel's takes in.
+                const std::vector<std::string> takes = project.TakesOf(t->id);
+                const auto found = std::find(takes.begin(), takes.end(), *take);
+                if (found == takes.end()) continue;
                 audio::ScheduledAudio a;
                 a.start = BeatToFrame(project, from, sampleRate);
                 a.end = BeatToFrame(project, to, sampleRate);
                 a.sourceOffset = BeatToFrame(project, clip.offsetBeats, sampleRate);
+                a.source = static_cast<std::uint32_t>(found - takes.begin());
                 out.tracks[t->id]->audio.push_back(a);
             }
         }

@@ -107,7 +107,7 @@ struct Track {
     bool muted = false;
     bool armed = false;             // records when the transport records
     bool monitoring = false;        // hear the live input
-    std::optional<std::string> take; // recorded WAV file, played when not armed
+    std::optional<std::string> take; // the newest recorded WAV file: played when not armed, and by audio clips that name no take
     std::vector<InsertSlot> inserts;     // the Mixer insert chain: effects on the channel's sound
     std::optional<PluginRef> instrument; // makes the channel's sound from its steps and notes
     std::optional<SamplerSettings> sampler; // or this does (never both)
@@ -166,6 +166,7 @@ struct Clip {
     ClipKind kind = ClipKind::Pattern;
     std::uint32_t patternId = 0; // Pattern clips
     std::uint32_t trackId = 0;   // Audio clips: the channel whose take this is
+    std::optional<std::string> take = std::nullopt; // Audio clips: the take file it plays; unset = the channel's newest take
     double offsetBeats = 0.0;    // where in the pattern or take the clip begins (after slicing)
     bool muted = false;
     bool operator==(const Clip&) const = default;
@@ -271,6 +272,12 @@ struct Project {
     const Pattern* FindPattern(std::uint32_t id) const noexcept;
     Clip* FindClip(std::uint32_t id) noexcept;
     const Clip* FindClip(std::uint32_t id) const noexcept;
+    // The take file an audio clip plays: its own, else its channel's newest
+    // take; nullptr for pattern clips and clips with nothing to play.
+    const std::string* TakeOf(const Clip& clip) const noexcept;
+    // Every take a channel's audio can come from: its newest take first, then
+    // the other takes its clips play, in name order (each once).
+    std::vector<std::string> TakesOf(std::uint32_t trackId) const;
     // The key a pattern uses: its own, or the project's.
     MusicalKey KeyFor(std::uint32_t patternId) const noexcept;
     // Where a clip starts and ends, in seconds and in frames, at this tempo.

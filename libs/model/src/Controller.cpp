@@ -355,11 +355,12 @@ void Controller::RegisterAll() {
                    [this] { services_.ZoomReset(); }});
     // Playlist tools and editing: FL Studio's keys, while the Playlist has focus.
     {
-        const char* names[] = {"Draw", "Paint", "Delete", "Mute", "Slice", "Select", "Zoom"};
-        const char keys[] = {'p', 'b', 'd', 't', 'c', 'e', 'z'};
+        // Comp (K) is ours, not FL's: drag across a take's phrase to comp it.
+        const char* names[] = {"Draw", "Paint", "Delete", "Mute", "Slice", "Select", "Zoom", "Comp"};
+        const char keys[] = {'p', 'b', 'd', 't', 'c', 'e', 'z', 'k'};
         const char* ids[] = {"playlist.tool_draw", "playlist.tool_paint", "playlist.tool_delete", "playlist.tool_mute",
-                             "playlist.tool_slice", "playlist.tool_select", "playlist.tool_zoom"};
-        for (int i = 0; i < 7; ++i) {
+                             "playlist.tool_slice", "playlist.tool_select", "playlist.tool_zoom", "playlist.tool_comp"};
+        for (int i = 0; i < 8; ++i) {
             Command c{ids[i], std::string("Playlist: ") + names[i] + " tool", {{Letter(keys[i]), kModNone}}, false, nullptr,
                       [this, i] { services_.SetPlaylistTool(i); }};
             c.scope = CommandScope::Playlist;

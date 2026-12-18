@@ -437,7 +437,7 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
                 r.Error(path, "must be an object");
                 continue;
             }
-            r.RejectUnknown(j, path, {"id", "lane", "startBeat", "lengthBeats", "kind", "pattern", "track", "offsetBeats", "muted"});
+            r.RejectUnknown(j, path, {"id", "lane", "startBeat", "lengthBeats", "kind", "pattern", "track", "take", "offsetBeats", "muted"});
             Clip c;
             std::int64_t v = 0;
             if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, v)) c.id = static_cast<std::uint32_t>(v);
@@ -461,6 +461,11 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
                     if (r.Integer(r.Get(j, path, "track", true), path + "/track", 1, 0xFFFFFFFF, v)) {
                         c.trackId = static_cast<std::uint32_t>(v);
                         if (p.FindTrack(c.trackId) == nullptr) r.Error(path + "/track", "no track with id " + std::to_string(v));
+                    }
+                    std::string take;
+                    if (r.String(r.Get(j, path, "take", false), path + "/take", take)) {
+                        if (IsValidProjectRelativePath(take)) c.take = take;
+                        else r.Error(path + "/take", "must be a path inside the project folder: \"" + take + "\"");
                     }
                 } else {
                     r.Error(path + "/kind", "must be \"pattern\" or \"audio\"");
@@ -657,6 +662,7 @@ std::string WriteProjectJson(const Project& p) {
         } else {
             j["kind"] = "audio";
             j["track"] = c.trackId;
+            if (c.take) j["take"] = *c.take;
         }
         if (c.offsetBeats != 0.0) j["offsetBeats"] = c.offsetBeats;
         if (c.muted) j["muted"] = true;

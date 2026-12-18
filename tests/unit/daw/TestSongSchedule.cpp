@@ -6,6 +6,9 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <optional>
+#include <string>
+#include <vector>
 
 using namespace rgsdaw;
 using namespace rgsdaw::app;
@@ -135,6 +138,33 @@ TEST_CASE("audio clips become take regions, with the slice offset into the take"
     CHECK(audio[0].start == Frames(4.0, 120.0));
     CHECK(audio[0].end == Frames(6.0, 120.0));
     CHECK(audio[0].sourceOffset == Frames(1.0, 120.0));
+    CHECK(audio[0].source == 0); // the channel's newest take
+}
+
+TEST_CASE("comping: each audio region says which of the channel's takes it plays") {
+    model::Project p = Song(120.0);
+    const auto clip = [](std::uint32_t id, double start, std::optional<std::string> take) {
+        model::Clip c;
+        c.id = id;
+        c.kind = model::ClipKind::Audio;
+        c.trackId = 2;
+        c.startBeat = start;
+        c.lengthBeats = 1.0;
+        c.take = std::move(take);
+        return c;
+    };
+    // The channel's newest take is take-001; older takes b and a.
+    p.clips = {clip(1, 0.0, "takes/take-b.wav"), clip(2, 1.0, std::nullopt), clip(3, 2.0, "takes/take-a.wav"),
+               clip(4, 3.0, "takes/take-001.wav")};
+    p.nextClipId = 5;
+    REQUIRE(p.TakesOf(2) == std::vector<std::string>{"takes/take-001.wav", "takes/take-a.wav", "takes/take-b.wav"});
+    const SongSchedule s = BuildSchedule(p, kRate, PlayMode::Song, 1);
+    const auto& audio = s.tracks.at(2)->audio;
+    REQUIRE(audio.size() == 4);
+    CHECK(audio[0].source == 2); // take-b
+    CHECK(audio[1].source == 0); // follows the newest
+    CHECK(audio[2].source == 1); // take-a
+    CHECK(audio[3].source == 0); // names the newest
 }
 
 TEST_CASE("song markers set start, end and loop; pattern mode loops the pattern") {

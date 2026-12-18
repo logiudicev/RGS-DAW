@@ -44,6 +44,7 @@ const char* ToolName(PlaylistTool tool) noexcept {
     case PlaylistTool::Slice: return "Slice";
     case PlaylistTool::Select: return "Select";
     case PlaylistTool::Zoom: return "Zoom";
+    case PlaylistTool::Comp: return "Comp";
     }
     return "";
 }
@@ -57,6 +58,7 @@ char ToolKey(PlaylistTool tool) noexcept {
     case PlaylistTool::Slice: return 'C';
     case PlaylistTool::Select: return 'E';
     case PlaylistTool::Zoom: return 'Z';
+    case PlaylistTool::Comp: return 'K';
     }
     return '?';
 }

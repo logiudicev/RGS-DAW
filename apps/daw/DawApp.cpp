@@ -1,5 +1,6 @@
 #include "DawApp.h"
 #include "render/MixGraph.h"
+#include "song/Takes.h"
 #include "DrawUtil.h"
 #include "WidgetIds.h"
 
@@ -374,13 +375,30 @@ void DawApp::StopRecording() {
     engine_.Stop();
     const auto finished = recorder_.Stop();
     std::uint64_t dropped = 0;
+    // One undoable step for the whole recording: each channel's older clips
+    // keep their takes, the new takes go on the Playlist (a clip per loop
+    // pass, stacked downwards, the newest pass playing).
+    std::vector<model::RecordedTake> recorded;
+    model::Project placing = undo_.Document(); // lanes taken by earlier channels' new clips count as busy
+    const double rate = device_ ? device_->SampleRate() : 48000.0;
     for (const audio::FinishedTake& take : finished) {
         dropped += take.droppedFrames;
         const std::string relative = std::string(model::kTakesFolderName) + "/" + take.file.filename().string();
         takeStreams_.erase(relative); // a new file: open it again
-        undo_.Do(model::MakeSetTake(undo_.Document(), take.trackId, relative));
-        PlaceTakeClip(take.trackId, relative);
+        model::RecordedTake rt;
+        rt.trackId = take.trackId;
+        rt.file = relative;
+        if (const auto stream = TakeStreamFor(relative); stream && stream->Frames() > 0) {
+            rt.clips = TakePassClips(recordStartBeat_, FrameToBeat(placing, stream->Frames(), rate), placing.markers);
+            PlaceOnFreeLanes(placing, rt.clips);
+            for (model::Clip c : rt.clips) {
+                c.trackId = take.trackId;
+                placing.clips.push_back(c);
+            }
+        }
+        recorded.push_back(std::move(rt));
     }
+    if (auto edit = model::MakeRecordTakes(undo_.Document(), recorded)) undo_.Do(std::move(edit));
     engine_.Seek(BeatFrame(recordStartBeat_));
     pluginNote_ = dropped > 0 ? "Recording lost " + std::to_string(dropped) + " samples (disk too slow)"
                               : (finished.empty() ? "" : "Recorded " + std::to_string(finished.size()) + " take(s)");
@@ -418,6 +436,7 @@ void DawApp::PlaceTakeClip(std::uint32_t trackId, const std::string& take) {
     model::Clip c;
     c.kind = model::ClipKind::Audio;
     c.trackId = trackId;
+    c.take = take;
     c.lane = lane;
     c.startBeat = recordStartBeat_;
     c.lengthBeats = beats;
@@ -993,7 +1012,15 @@ void DawApp::PushGraph() {
         if (track == nullptr) continue;
         node.monitor = track->monitoring;
         node.armed = track->armed;
-        if (track->take && !track->armed) node.takeStream = TakeStreamFor(*track->take);
+        if (!track->armed) {
+            // Every take its clips play (comping), in the order the schedule indexes them.
+            const std::vector<std::string> takes = doc.TakesOf(track->id);
+            for (std::size_t i = 0; i < takes.size(); ++i) {
+                auto stream = TakeStreamFor(takes[i]);
+                if (i == 0) node.takeStream = std::move(stream);
+                else node.moreStreams.push_back(std::move(stream));
+            }
+        }
         if (recorder_.IsRecording()) node.record = recorder_.StreamFor(track->id);
     }
     if (previewSampler_) graph->auditions.push_back(previewSampler_);
@@ -1018,16 +1045,26 @@ void DawApp::PushGraph() {
         std::vector<audio::StreamPlan> plans;
         for (const audio::TrackNode& node : graph->tracks) {
             const model::Track* t = doc.FindTrack(node.id);
-            if (t == nullptr || !t->take) continue;
-            audio::StreamPlan plan;
-            plan.stream = node.takeStream ? node.takeStream : TakeStreamFor(*t->take);
-            if (!plan.stream) continue;
-            if (node.takeStream && node.schedule) {
-                plan.regions = node.schedule->audio;
-            } else if (node.takeStream) {
-                plan.followsTransport = true;
+            if (t == nullptr) continue;
+            const std::vector<std::string> takes = doc.TakesOf(t->id);
+            for (std::size_t i = 0; i < takes.size(); ++i) {
+                // An armed channel plays none of its takes: listed with nothing to load, for its waveforms.
+                std::shared_ptr<audio::TakeStream> playing;
+                if (i == 0) playing = node.takeStream;
+                else if (i - 1 < node.moreStreams.size()) playing = node.moreStreams[i - 1];
+                audio::StreamPlan plan;
+                plan.stream = playing ? playing : TakeStreamFor(takes[i]);
+                if (!plan.stream) continue;
+                if (playing && node.schedule) {
+                    // Only the regions that play this take.
+                    for (const audio::ScheduledAudio& a : node.schedule->audio) {
+                        if (a.source == i) plan.regions.push_back(a);
+                    }
+                } else if (playing && i == 0) {
+                    plan.followsTransport = true;
+                }
+                plans.push_back(std::move(plan));
             }
-            plans.push_back(std::move(plan));
         }
         streamer_->SetPlan(std::move(plans), graph->loop, graph->loopStart, graph->loopEnd);
     }

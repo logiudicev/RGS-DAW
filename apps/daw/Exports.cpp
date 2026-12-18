@@ -132,13 +132,12 @@ void DawApp::StartExport() {
     // Takes load whole for the export (the disk streamer serves playback only).
     auto takes = std::make_shared<std::map<std::string, std::shared_ptr<const audio::Clip>>>();
     const fs::path folder = projectDir_;
-    sources.take = [takes, folder](const model::Track& t) -> std::shared_ptr<const audio::Clip> {
-        if (!t.take) return nullptr;
-        if (auto it = takes->find(*t.take); it != takes->end()) return it->second;
+    sources.take = [takes, folder](const std::string& file) -> std::shared_ptr<const audio::Clip> {
+        if (auto it = takes->find(file); it != takes->end()) return it->second;
         audio::WavInfo info;
         std::string error;
-        std::shared_ptr<const audio::Clip> clip = audio::ReadWav(folder / *t.take, info, error);
-        (*takes)[*t.take] = clip;
+        std::shared_ptr<const audio::Clip> clip = audio::ReadWav(folder / file, info, error);
+        (*takes)[file] = clip;
         return clip;
     };
 

@@ -45,6 +45,7 @@ const char* ToolHint(PlaylistTool t) {
     case PlaylistTool::Slice: return "Click a clip to cut it at the snap line";
     case PlaylistTool::Select: return "Drag a box to select - drag a selected clip to move";
     case PlaylistTool::Zoom: return "Drag a range to zoom in - right-click to zoom out";
+    case PlaylistTool::Comp: return "Drag across a take's phrase to hear that phrase from it - the channel's other takes go quiet there";
     }
     return "";
 }
@@ -73,7 +74,7 @@ model::CommandScope DawApp::FocusScope() const {
 }
 
 void DawApp::SetPlaylistTool(int tool) {
-    plTool_ = kAllTools[static_cast<std::size_t>(std::clamp(tool, 0, 6))];
+    plTool_ = kAllTools[static_cast<std::size_t>(std::clamp(tool, 0, static_cast<int>(std::size(kAllTools)) - 1))];
     pluginNote_ = std::string("Playlist: ") + ToolName(plTool_) + " tool";
     DamageAll();
 }
@@ -154,6 +155,7 @@ void DawApp::PlaceClipAt(model::ClipKind kind, std::uint32_t patternId, std::uin
         const auto take = TakeStreamFor(*t->take);
         if (!take || take->Frames() == 0) return;
         clip.trackId = trackId;
+        clip.take = t->take; // keeps playing this take when the channel records again
         clip.lengthBeats = FrameToBeat(doc, take->Frames(), device_ ? device_->SampleRate() : 48000.0);
     }
     const std::uint32_t id = doc.nextClipId;
@@ -269,6 +271,15 @@ void DawApp::DrawToolIcon(ui::Painter& p, PlaylistTool tool, const ui::Rect& r, 
         p.Arc({cx - r.w * 0.08f, cy - r.h * 0.08f}, r.w * 0.26f, w, 0.0f, 7.0f, c);
         p.Line({cx + r.w * 0.12f, cy + r.h * 0.12f}, {x1 - r.w * 0.14f, y1 - r.h * 0.14f}, w * 1.5f, c);
         break;
+    case PlaylistTool::Comp: { // stacked takes, the middle phrase picked
+        const float lh = r.h * 0.16f;
+        for (int i = 0; i < 3; ++i) {
+            const float y = y0 + r.h * (0.18f + 0.24f * static_cast<float>(i));
+            p.StrokeRound({x0 + r.w * 0.12f, y, r.w * 0.76f, lh}, s, w * 0.7f, c);
+        }
+        p.FillRound({cx - r.w * 0.16f, y0 + r.h * 0.42f, r.w * 0.32f, lh}, s, c);
+        break;
+    }
     }
 }
 
@@ -861,7 +872,15 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         } else {
             owner = doc.FindTrack(clip.trackId);
             if (owner) {
+                // "Vocal take 2": takes numbered in recording order (their file
+                // names carry the time), so comped pieces say where they're from.
                 name = owner->name + " take";
+                std::vector<std::string> takes = doc.TakesOf(owner->id);
+                if (const std::string* file = doc.TakeOf(clip); file != nullptr && takes.size() > 1) {
+                    std::sort(takes.begin(), takes.end());
+                    const auto at = std::find(takes.begin(), takes.end(), *file);
+                    if (at != takes.end()) name += " " + std::to_string(at - takes.begin() + 1);
+                }
                 color = theme::PaletteColor(owner->color);
             }
         }
@@ -898,6 +917,12 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                     SyncWithDocument();
                 } else if (plTool_ == PlaylistTool::Zoom && !ctrl) {
                     zoomBy(PlBeatAtX(e.position.x), 2.0f);
+                } else if (plTool_ == PlaylistTool::Comp && !ctrl) {
+                    // A click picks this take for the clip's whole span (a loop pass).
+                    if (c->kind == model::ClipKind::Audio) {
+                        undo_.Do(model::MakeCompRange(d, cid, c->startBeat, c->startBeat + c->lengthBeats));
+                        SyncWithDocument();
+                    }
                 } else if (ctrl) {
                     PlToggleSelected(cid);
                 } else {
@@ -929,6 +954,11 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                     sweepAt(e.start);
                     break;
                 }
+                if (plTool_ == PlaylistTool::Comp) {
+                    plCompClip_ = c->kind == model::ClipKind::Audio ? cid : 0;
+                    plCompFrom_ = plCompTo_ = SnapBeat(PlBeatAtX(e.start.x), snap, bp);
+                    break;
+                }
                 if (plTool_ == PlaylistTool::Slice || plTool_ == PlaylistTool::Zoom) break;
                 if (!PlSelected(cid)) PlSelectOnly(cid);
                 ++plGesture_;
@@ -940,6 +970,11 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
             case ui::PointerEventKind::Drag: {
                 if (sweeping) {
                     sweepAt(e.position);
+                    break;
+                }
+                if (plTool_ == PlaylistTool::Comp) {
+                    plCompTo_ = SnapBeat(PlBeatAtX(e.position.x), snap, bp);
+                    DamageAll();
                     break;
                 }
                 if (plTool_ == PlaylistTool::Slice || plTool_ == PlaylistTool::Zoom) break;
@@ -955,6 +990,17 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                 SyncWithDocument();
                 break;
             }
+            case ui::PointerEventKind::DragEnd:
+                if (plTool_ == PlaylistTool::Comp && plCompClip_ == cid) {
+                    const double from = std::min(plCompFrom_, plCompTo_), to = std::max(plCompFrom_, plCompTo_);
+                    if (auto edit = model::MakeCompRange(d, cid, from, to)) {
+                        undo_.Do(std::move(edit));
+                        SyncWithDocument();
+                    }
+                    plCompClip_ = 0;
+                    DamageAll();
+                }
+                break;
             default: break;
             }
         });
@@ -1014,10 +1060,10 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                     }
                 }
             }
-        } else if (owner != nullptr && owner->take && inner.h > 4 * s) {
-            // The take's waveform from the clip's offset, at this tempo.
-            const auto& peaks = WaveformFor(*owner->take);
-            const auto takeClip = TakeStreamFor(*owner->take);
+        } else if (const std::string* takeFile = doc.TakeOf(clip); owner != nullptr && takeFile != nullptr && inner.h > 4 * s) {
+            // The clip's take's waveform from the clip's offset, at this tempo.
+            const auto& peaks = WaveformFor(*takeFile);
+            const auto takeClip = TakeStreamFor(*takeFile);
             if (!peaks.empty() && takeClip) {
                 const double takeBeats = model::FramesToBeats(takeClip->Frames(), doc.tempo, rate);
                 const float mid = inner.y + inner.h * 0.5f;
@@ -1043,6 +1089,17 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
             }
         }
         if (selected) p.StrokeRound(r.Inset(-std::round(1 * s)), clipRadius + s, std::max(1.5f, std::round(1.5f * s)), theme::Sk().accent);
+        // Comp tool: the phrase being picked on this take.
+        if (plTool_ == PlaylistTool::Comp && plCompClip_ == cid) {
+            const float a = std::max(r.x, std::round(beatToX(std::min(plCompFrom_, plCompTo_))));
+            const float b = std::min(r.Right(), std::round(beatToX(std::max(plCompFrom_, plCompTo_))));
+            if (b > a) {
+                p.Fill({a, r.y, b - a, r.h}, theme::WithAlpha(theme::Sk().accent, 70));
+                const float edge = std::max(1.0f, std::round(1.5f * s));
+                p.Fill({a, r.y, edge, r.h}, theme::Sk().accent);
+                p.Fill({b - edge, r.y, edge, r.h}, theme::Sk().accent);
+            }
+        }
         // Slice tool: show where the cut would go.
         if (plTool_ == PlaylistTool::Slice && cs == ui::ControlState::Hover) {
             const double cut = SnapBeat(PlBeatAtX(pointer_.Position().x), plSnap_, bpb);

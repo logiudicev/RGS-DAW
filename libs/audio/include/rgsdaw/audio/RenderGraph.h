@@ -122,6 +122,7 @@ struct ScheduledAudio {
     std::uint64_t start = 0;
     std::uint64_t end = 0;
     std::uint64_t sourceOffset = 0; // frame of the take heard at `start`
+    std::uint32_t source = 0;       // which take: 0 = the track's take, n = its moreTakes[n - 1] (comping)
 };
 struct TrackSchedule {
     std::vector<ScheduledNote> notes;
@@ -183,6 +184,13 @@ struct TrackNode {
     bool armed = false;            // Input: record while the transport records
     std::shared_ptr<const Clip> take;          // played when not armed (in memory)
     std::shared_ptr<TakeStream> takeStream;    // or streamed from disk (TakeStream.h)
+    // The channel's other takes its scheduled regions play (ScheduledAudio::source
+    // 1, 2, ...): in memory, or streamed. An entry may be null (not loaded).
+    std::vector<std::shared_ptr<const Clip>> moreTakes;
+    std::vector<std::shared_ptr<TakeStream>> moreStreams;
+    // Prepare(): every take by source index, as plain pointers for the audio thread.
+    std::vector<const Clip*> takeTable;
+    std::vector<const TakeStream*> streamTable;
     std::shared_ptr<RecordStream> record;      // set while this track records
     float gain = 1.0f;             // linear fader gain
     float pan = 0.0f;              // -1 .. +1
@@ -288,6 +296,12 @@ struct RenderGraph {
         events.assign(kMaxBlockEvents, NoteEvent{});
         streamLeft.assign(maxBlockFrames, 0.0f);
         streamRight.assign(maxBlockFrames, 0.0f);
+        for (TrackNode& t : tracks) {
+            t.takeTable.assign(1, t.take.get());
+            for (const auto& c : t.moreTakes) t.takeTable.push_back(c.get());
+            t.streamTable.assign(1, t.takeStream.get());
+            for (const auto& s : t.moreStreams) t.streamTable.push_back(s.get());
+        }
         for (BusNode& b : buses) {
             b.left.assign(maxBlockFrames, 0.0f);
             b.right.assign(maxBlockFrames, 0.0f);

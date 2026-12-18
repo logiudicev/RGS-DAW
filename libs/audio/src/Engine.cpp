@@ -9,6 +9,24 @@
 namespace rgsdaw::audio {
 
 namespace {
+
+// A track's take table (by ScheduledAudio::source) holds something to play.
+template <typename T>
+bool HasAny(const std::vector<const T*>& table) noexcept {
+    for (const T* t : table) {
+        if (t != nullptr) return true;
+    }
+    return false;
+}
+
+// Every take it can play is mono (the pan law for a mono source applies).
+template <typename T>
+bool AllMono(const std::vector<const T*>& table) noexcept {
+    for (const T* t : table) {
+        if (t != nullptr && !t->IsMono()) return false;
+    }
+    return true;
+}
 constexpr double kTwoPi = 6.283185307179586;
 constexpr float kQuarterPi = 0.7853981633974483f;
 } // namespace
@@ -204,17 +222,20 @@ bool Engine::RenderScheduledNotes(const TrackSchedule& s, double sampleRate, std
     return any;
 }
 
-bool Engine::RenderScheduledAudio(const TrackSchedule& s, const Clip& take, double sampleRate, std::uint64_t position,
-                                  std::uint32_t frames, float* outL, float* outR) noexcept {
+bool Engine::RenderScheduledAudio(const TrackSchedule& s, const Clip* const* takes, std::size_t takeCount,
+                                  double sampleRate, std::uint64_t position, std::uint32_t frames, float* outL,
+                                  float* outR) noexcept {
     std::memset(outL, 0, frames * sizeof(float));
     std::memset(outR, 0, frames * sizeof(float));
     const std::uint64_t blockEnd = position + frames;
-    const bool mono = take.IsMono();
-    const std::size_t total = take.Frames();
     const double fade = std::max(1.0, 0.002 * sampleRate); // 2 ms at each edge: no clicks at cuts
     bool any = false;
     for (const ScheduledAudio& r : s.audio) {
         if (r.start >= blockEnd || r.end <= position) continue;
+        if (r.source >= takeCount || takes[r.source] == nullptr) continue; // that take isn't loaded
+        const Clip& take = *takes[r.source];
+        const bool mono = take.IsMono();
+        const std::size_t total = take.Frames();
         const std::uint64_t from = std::max(r.start, position);
         const std::uint64_t to = std::min(r.end, blockEnd);
         for (std::uint64_t at = from; at < to; ++at) {
@@ -230,9 +251,9 @@ bool Engine::RenderScheduledAudio(const TrackSchedule& s, const Clip& take, doub
     return any;
 }
 
-bool Engine::RenderScheduledStream(const TrackSchedule& s, const TakeStream& take, double sampleRate,
-                                   std::uint64_t position, std::uint32_t frames, float* outL, float* outR, float* tmpL,
-                                   float* tmpR) noexcept {
+bool Engine::RenderScheduledStream(const TrackSchedule& s, const TakeStream* const* takes, std::size_t takeCount,
+                                   double sampleRate, std::uint64_t position, std::uint32_t frames, float* outL,
+                                   float* outR, float* tmpL, float* tmpR) noexcept {
     std::memset(outL, 0, frames * sizeof(float));
     std::memset(outR, 0, frames * sizeof(float));
     const std::uint64_t blockEnd = position + frames;
@@ -242,8 +263,9 @@ bool Engine::RenderScheduledStream(const TrackSchedule& s, const TakeStream& tak
         if (r.start >= blockEnd || r.end <= position) continue;
         const std::uint64_t from = std::max(r.start, position);
         const std::uint64_t to = std::min(r.end, blockEnd);
+        if (r.source >= takeCount || takes[r.source] == nullptr) continue; // that take isn't open
         const auto n = static_cast<std::uint32_t>(to - from);
-        take.Read(r.sourceOffset + (from - r.start), n, tmpL, tmpR); // unloaded parts are silence
+        takes[r.source]->Read(r.sourceOffset + (from - r.start), n, tmpL, tmpR); // unloaded parts are silence
         for (std::uint32_t i = 0; i < n; ++i) {
             const std::uint64_t at = from + i;
             const double edge = std::min(static_cast<double>(at - r.start), static_cast<double>(r.end - 1 - at));
@@ -329,18 +351,20 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
                 if (inR != nullptr) std::memcpy(scratchR, inR, frames * sizeof(float));
                 else std::memset(scratchR, 0, frames * sizeof(float));
                 audible = true;
-            } else if (playing && !track.armed && track.takeStream && track.schedule) {
-                mono = track.takeStream->IsMono();
-                audible = RenderScheduledStream(*track.schedule, *track.takeStream, graph.sampleRate, position, frames, scratchL,
-                                                scratchR, graph.streamLeft.data(), graph.streamRight.data());
+            } else if (playing && !track.armed && track.schedule && HasAny(track.streamTable)) {
+                mono = AllMono(track.streamTable);
+                audible = RenderScheduledStream(*track.schedule, track.streamTable.data(), track.streamTable.size(),
+                                                graph.sampleRate, position, frames, scratchL, scratchR,
+                                                graph.streamLeft.data(), graph.streamRight.data());
             } else if (playing && !track.armed && track.takeStream) {
                 // The take from its start, in time with the transport, streamed.
                 mono = track.takeStream->IsMono();
                 track.takeStream->Read(position, frames, scratchL, scratchR);
                 audible = true;
-            } else if (playing && !track.armed && track.take && track.schedule) {
-                mono = track.take->IsMono();
-                audible = RenderScheduledAudio(*track.schedule, *track.take, graph.sampleRate, position, frames, scratchL, scratchR);
+            } else if (playing && !track.armed && track.schedule && HasAny(track.takeTable)) {
+                mono = AllMono(track.takeTable);
+                audible = RenderScheduledAudio(*track.schedule, track.takeTable.data(), track.takeTable.size(), graph.sampleRate,
+                                               position, frames, scratchL, scratchR);
             } else if (playing && !track.armed && track.take) {
                 // Playback of the recorded take, in time with the transport.
                 const Clip& clip = *track.take;

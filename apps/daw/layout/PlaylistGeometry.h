@@ -19,9 +19,10 @@ double SnapBeats(Snap snap, std::uint32_t beatsPerBar) noexcept;
 double SnapBeat(double beat, Snap snap, std::uint32_t beatsPerBar, bool floor = false) noexcept;
 
 // The Playlist tools, in toolbar order (and Controller's SetPlaylistTool order).
-enum class PlaylistTool : std::uint8_t { Draw, Paint, Delete, Mute, Slice, Select, Zoom };
+// Comp: drag across a take's phrase to hear that phrase from it (vocal comping).
+enum class PlaylistTool : std::uint8_t { Draw, Paint, Delete, Mute, Slice, Select, Zoom, Comp };
 inline constexpr PlaylistTool kAllTools[] = {PlaylistTool::Draw, PlaylistTool::Paint, PlaylistTool::Delete, PlaylistTool::Mute,
-                                             PlaylistTool::Slice, PlaylistTool::Select, PlaylistTool::Zoom};
+                                             PlaylistTool::Slice, PlaylistTool::Select, PlaylistTool::Zoom, PlaylistTool::Comp};
 const char* ToolName(PlaylistTool tool) noexcept;
 char ToolKey(PlaylistTool tool) noexcept; // 'P', 'B', ...
 
