@@ -201,5 +201,7 @@ jobs:
           - **Linux**: \`chmod +x RGS-DAW-$v-linux-x86_64.AppImage\`, then run it.
           - **macOS** (Apple Silicon and Intel): open the .dmg and drag RGS-DAW to Applications. The first time, right-click it and choose Open (or run \`xattr -dr com.apple.quarantine /Applications/RGS-DAW.app\`).
           - **Windows**: unzip and run \`rgs-daw.exe\`. If SmartScreen stops it, choose "More info", then "Run anyway".
+
+          The Linux package includes Wine, to run Windows plugins. Wine is under the LGPL 2.1 or later; its complete source for the build included is the \`-wine-…-source.tar\` file attached here.
           EOF
           gh release create "v$v" dist/* --repo "$GITHUB_REPOSITORY" --title "RGS-DAW $v" --notes-file notes.md
