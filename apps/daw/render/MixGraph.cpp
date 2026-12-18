@@ -126,14 +126,16 @@ struct LaneMapping {
 struct MadeLane {
     Lane lane;
     LaneMapping map;
-    float rest = 0.0f; // the target's own value (Mixer, knob): what plays before its first clip
+    // The target's own value (Mixer, knob): what plays before its first clip.
+    // None for a plugin's parameter: the plugin keeps its own value until then.
+    std::optional<float> rest;
 };
 
 std::optional<MadeLane> LaneFor(const audio::RenderGraph& g, const model::Project& project,
                                                      const model::Automation& a, const InsertsBySlot& slots) {
     Lane lane;
     LaneMapping map;
-    float rest = 0.0f;
+    std::optional<float> rest = 0.0f;
     auto trackIndex = [&](std::uint32_t id) -> std::optional<std::uint32_t> {
         for (std::size_t i = 0; i < g.tracks.size(); ++i) {
             if (g.tracks[i].id == id) return static_cast<std::uint32_t>(i);
@@ -179,7 +181,17 @@ std::optional<MadeLane> LaneFor(const audio::RenderGraph& g, const model::Projec
         const auto it = slots.find(a.id);
         if (it == slots.end() || !it->second) return std::nullopt;
         const auto* fx = dynamic_cast<const dsp::Effect*>(it->second.get());
-        if (fx == nullptr) return std::nullopt;
+        if (fx == nullptr) {
+            // A plugin: its parameter by id, values already 0..1.
+            const int index = it->second->AutomatedParamIndex(a.param);
+            if (index < 0) return std::nullopt;
+            lane.kind = Lane::Kind::InsertParam;
+            lane.insert = it->second;
+            lane.param = static_cast<std::uint32_t>(index);
+            map.kind = LaneMapping::Kind::Linear;
+            rest = std::nullopt;
+            break;
+        }
         const auto params = fx->Params();
         std::optional<std::size_t> found;
         for (std::size_t i = 0; i < params.size(); ++i) {
@@ -197,6 +209,18 @@ std::optional<MadeLane> LaneFor(const audio::RenderGraph& g, const model::Projec
         if (p.unit == dsp::ParamUnit::Choice || p.unit == dsp::ParamUnit::Toggle) map.kind = LaneMapping::Kind::Stepped;
         else if (p.logScale && p.min > 0.0f) map.kind = LaneMapping::Kind::Log;
         else map.kind = LaneMapping::Kind::Linear;
+        break;
+    }
+    case model::AutomationTarget::InstrumentParam: {
+        const auto at = trackIndex(a.id);
+        if (!at || !g.tracks[*at].instrument) return std::nullopt;
+        const int index = g.tracks[*at].instrument->AutomatedParamIndex(a.param);
+        if (index < 0) return std::nullopt;
+        lane.kind = Lane::Kind::InstrumentParam;
+        lane.instrument = g.tracks[*at].instrument;
+        lane.param = static_cast<std::uint32_t>(index);
+        map.kind = LaneMapping::Kind::Linear;
+        rest = std::nullopt;
         break;
     }
     }
@@ -256,11 +280,13 @@ void AddAutomationLanes(audio::RenderGraph& graph, const model::Project& project
         auto existing = std::find_if(graph.automation.begin(), graph.automation.end(), [&](const Lane& l) { return SameTarget(l, lane); });
         const std::uint64_t lo = points.front().first, hi = points.back().first;
         if (existing == graph.automation.end()) {
-            lane.points.emplace_back(lo, rest);
+            if (rest) lane.points.emplace_back(lo, *rest);
+            else lane.activeFrom = lo; // leave the plugin's own value alone until the clip starts
             lane.points.insert(lane.points.end(), points.begin(), points.end());
             graph.automation.push_back(std::move(lane));
             continue;
         }
+        existing->activeFrom = std::min(existing->activeFrom, lo);
         auto& lp = existing->points;
         const float before = existing->ValueAt(lo);
         const bool more = !lp.empty() && lp.back().first > hi;

@@ -191,3 +191,29 @@ TEST_CASE("automation point edits: move between neighbours, insert in order, nev
     const std::vector<AutomationPoint> one{{0.0, 0.3f}};
     CHECK(RemoveAutomationPoint(one, 0) == one);
 }
+
+TEST_CASE("plugin parameters: an effect plugin's and an instrument's, by their ids; saved and loaded") {
+    Project p = Song();
+    // A plugin on the channel's insert chain, and a plugin instrument.
+    InsertSlot plug;
+    plug.id = 6;
+    plug.plugin = PluginRef{"/x/a.clap", "com.x.verb", "Verb"};
+    p.tracks[0].inserts.push_back(plug);
+    p.nextInsertId = 7;
+    CHECK(AutomationTargetExists(p, Automation{AutomationTarget::EffectParam, 6, "1234", {}}));
+    CHECK_FALSE(AutomationTargetExists(p, Automation{AutomationTarget::EffectParam, 6, "", {}}));
+    // No instrument on the channel yet: nothing to automate.
+    CHECK_FALSE(AutomationTargetExists(p, Automation{AutomationTarget::InstrumentParam, 1, "3", {}}));
+    CHECK(MakeAddAutomationClip(p, AutomationTarget::InstrumentParam, 1, "3", 0.5f, 0.0, 4.0) == nullptr);
+    p.tracks[0].instrument = PluginRef{"/x/s.clap", "com.x.synth", "Synth"};
+    CHECK(AutomationTargetExists(p, Automation{AutomationTarget::InstrumentParam, 1, "3", {}}));
+    CHECK_FALSE(AutomationTargetExists(p, Automation{AutomationTarget::InstrumentParam, 9, "3", {}}));
+    MakeAddAutomationClip(p, AutomationTarget::InstrumentParam, 1, "3", 0.5f, 0.0, 4.0)->Apply(p);
+    MakeAddAutomationClip(p, AutomationTarget::EffectParam, 6, "1234", 0.2f, 4.0, 4.0)->Apply(p);
+    const std::string text = WriteProjectJson(p);
+    CHECK(text.find("instrument-param") != std::string::npos);
+    const auto loaded = ParseProjectJson(text);
+    REQUIRE(loaded.Ok());
+    CHECK(loaded.project->clips == p.clips);
+    CHECK(loaded.project->clips[0].automation->param == "3");
+}

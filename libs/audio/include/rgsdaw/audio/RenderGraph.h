@@ -15,6 +15,8 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <limits>
+#include <string_view>
 #include <vector>
 
 namespace rgsdaw::audio {
@@ -34,6 +36,9 @@ public:
     // Automation sets a parameter (by its index) from the audio thread; an
     // effect that has parameters does it lock-free. Others ignore it.
     virtual void SetAutomatedParam(std::uint32_t /*index*/, float /*value*/) noexcept {}
+    // UI thread: a plugin parameter's index by its id (0..1 values), or -1.
+    // Our built-in effects are found through dsp::Effect instead.
+    virtual int AutomatedParamIndex(std::string_view /*paramId*/) const { return -1; }
     // How late its output is relative to its input, when the graph runs in
     // blocks of `blockFrames` (a lookahead limiter's lookahead; a sandboxed
     // plugin's one block plus what the plugin reports). The graph delays
@@ -55,6 +60,15 @@ struct NoteEvent {
 };
 inline constexpr std::uint32_t kMaxBlockEvents = 512; // per block and instrument; more are dropped (offs never)
 
+// A plugin parameter change (automation) at a frame inside its block: the
+// parameter by its place in the plugin's list, the value normalized 0..1.
+struct ParamEvent {
+    std::uint32_t frame = 0;
+    std::uint32_t index = 0;
+    float value = 0.0f;
+};
+inline constexpr std::uint32_t kMaxBlockParamEvents = 64; // per block and plugin; the newest value per parameter wins
+
 // An instrument in a channel (a sandboxed plugin slot): makes the channel's
 // sound from note events. Render runs on the audio thread every block while
 // the instrument is loaded, so tails ring out after the transport stops.
@@ -73,6 +87,10 @@ public:
     // same frames, sample-aligned with the main output; channel 1 of a mono
     // output repeats channel 0. Null means silence.
     virtual std::uint32_t ExtraOutputCount() const noexcept { return 0; }
+    // Automation (audio thread): a parameter's value (by its index, 0..1) for
+    // the next Render. UI thread: a parameter's index by its id, or -1.
+    virtual void SetAutomatedParam(std::uint32_t /*index*/, float /*value*/) noexcept {}
+    virtual int AutomatedParamIndex(std::string_view /*paramId*/) const { return -1; }
     virtual const float* ExtraOutput(std::uint32_t output, std::uint32_t channel) const noexcept {
         (void)output;
         (void)channel;
@@ -321,12 +339,20 @@ struct RenderGraph {
     // engine sets the value at the playhead every block: straight between
     // points, the first value before them and the last after them.
     struct AutomationLane {
-        enum class Kind : std::uint8_t { TrackGain, TrackPan, BusGain, BusPan, MasterGain, InsertParam };
+        enum class Kind : std::uint8_t { TrackGain, TrackPan, BusGain, BusPan, MasterGain, InsertParam, InstrumentParam };
         Kind kind = Kind::TrackGain;
         std::uint32_t index = 0;                  // the track's or bus's place in tracks/buses
         std::shared_ptr<InsertProcessor> insert;  // InsertParam
-        std::uint32_t param = 0;                  // InsertParam: the parameter's index
+        std::shared_ptr<InstrumentProcessor> instrument; // InstrumentParam
+        std::uint32_t param = 0;                  // InsertParam, InstrumentParam: the parameter's index
         std::vector<std::pair<std::uint64_t, float>> points; // sorted by frame
+        // Before this frame the lane leaves its target alone (a plugin's
+        // parameter keeps the plugin's own value until the first clip).
+        std::uint64_t activeFrom = 0;
+        // Audio thread: the parameter value last set (parameters are only set
+        // when it changes, so a knob turned in a plugin's window stays put
+        // until the automation moves again). NaN: none yet.
+        float lastSent = std::numeric_limits<float>::quiet_NaN();
         float ValueAt(std::uint64_t frame) const noexcept;
     };
     std::vector<AutomationLane> automation;

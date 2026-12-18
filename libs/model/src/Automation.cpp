@@ -15,13 +15,14 @@ struct TargetName {
     AutomationTarget target;
     std::string_view key;
 };
-constexpr std::array<TargetName, 6> kTargets{{
+constexpr std::array<TargetName, 7> kTargets{{
     {AutomationTarget::ChannelVolume, "channel-volume"},
     {AutomationTarget::ChannelPan, "channel-pan"},
     {AutomationTarget::BusVolume, "bus-volume"},
     {AutomationTarget::BusPan, "bus-pan"},
     {AutomationTarget::MasterVolume, "master-volume"},
     {AutomationTarget::EffectParam, "effect-param"},
+    {AutomationTarget::InstrumentParam, "instrument-param"},
 }};
 } // namespace
 
@@ -63,10 +64,14 @@ bool AutomationTargetExists(const Project& project, const Automation& a) {
     case AutomationTarget::EffectParam:
         for (const auto& [owner, chain] : project.AllInsertChains()) {
             for (const InsertSlot& s : *chain) {
-                if (s.id == a.id) return !s.IsPlugin() && !a.param.empty();
+                if (s.id == a.id) return !a.param.empty(); // a built-in effect's or a plugin's parameter
             }
         }
         return false;
+    case AutomationTarget::InstrumentParam: {
+        const Track* t = project.FindTrack(a.id);
+        return t != nullptr && t->instrument.has_value() && !a.param.empty();
+    }
     }
     return false;
 }

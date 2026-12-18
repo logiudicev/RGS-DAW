@@ -9,7 +9,11 @@
 //                 editor          (show the plugin window)
 //                 state get       (ask for the plugin's saved settings)
 //                 state set <state>
-//   host -> DAW   ok <plugin name> <latency frames> <tail>
+//   host -> DAW   outputs <name> <channels> ...    (before "ok")
+//                 param <index> <id> <name> <default> <value> <steps>
+//                     (before "ok", one per automatable parameter; values
+//                     normalized 0..1; steps 0 = continuous)
+//                 ok <plugin name> <latency frames> <tail>
 //                     (tail: frames, 4294967294 unknown, 4294967295 endless)
 //                 latency <latency frames> <tail>   (either changed)
 //                 error <message>
@@ -17,6 +21,8 @@
 //                 state data <state> | state loaded | state error <message>
 //                 changed         (the plugin's settings changed, e.g. a
 //                                  knob turned in its window)
+//                 touched <index> <value>  (a parameter moved in its window:
+//                                  the "last tweaked" one)
 //
 // Scanner output (plughost --scan <file>, on stdout):
 //                 plugin <id> <name> <vendor> <version> <features, comma separated>

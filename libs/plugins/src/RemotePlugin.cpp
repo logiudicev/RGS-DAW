@@ -226,6 +226,25 @@ void RemotePlugin::Watch() {
         extraCount_.store(std::min(extra, extraRoom_), std::memory_order_release);
         answered = reader.ReadLine(line, kLoadTimeoutMs);
     }
+    // Then its automatable parameters: "param <index> <id> <name> <default> <value> <steps>".
+    {
+        std::vector<PluginParam> params;
+        while (answered && SplitFields(line)[0] == "param") {
+            const auto f = SplitFields(line);
+            if (f.size() >= 7) {
+                PluginParam p;
+                p.id = f[2];
+                p.name = f[3];
+                p.defaultValue = std::clamp(static_cast<float>(std::atof(f[4].c_str())), 0.0f, 1.0f);
+                p.value = std::clamp(static_cast<float>(std::atof(f[5].c_str())), 0.0f, 1.0f);
+                p.steps = static_cast<std::uint32_t>(std::max(0, std::atoi(f[6].c_str())));
+                params.push_back(std::move(p));
+            }
+            answered = reader.ReadLine(line, kLoadTimeoutMs);
+        }
+        std::lock_guard lock(messageMutex_);
+        params_ = std::move(params);
+    }
     if (answered) {
         const auto fields = SplitFields(line);
         if (fields[0] == "ok" && fields.size() >= 2) {
@@ -261,6 +280,19 @@ void RemotePlugin::Watch() {
             if (!destroying_.load() && onChange_) onChange_();
             continue;
         }
+        if (fields[0] == "touched" && fields.size() >= 3) {
+            {
+                std::lock_guard lock(messageMutex_);
+                const auto index = static_cast<std::uint32_t>(std::max(0, std::atoi(fields[1].c_str())));
+                const float value = std::clamp(static_cast<float>(std::atof(fields[2].c_str())), 0.0f, 1.0f);
+                if (index < params_.size()) {
+                    params_[index].value = value;
+                    touch_ = {index, value, touch_.seq + 1};
+                }
+            }
+            if (!destroying_.load() && onChange_) onChange_();
+            continue;
+        }
         if (fields[0] == "changed") {
             changed_.store(true, std::memory_order_release);
             if (!destroying_.load() && onChange_) onChange_();
@@ -286,6 +318,34 @@ void RemotePlugin::Watch() {
         if (was != State::Failed) SetState(State::Crashed, process_.HowItEnded());
     }
     watcherDone_.store(true);
+}
+
+std::vector<PluginParam> RemotePlugin::Params() const {
+    std::lock_guard lock(messageMutex_);
+    return params_;
+}
+
+RemotePlugin::Touch RemotePlugin::LastTouched() const {
+    std::lock_guard lock(messageMutex_);
+    return touch_;
+}
+
+int RemotePlugin::AutomatedParamIndex(std::string_view paramId) const {
+    std::lock_guard lock(messageMutex_);
+    for (std::size_t i = 0; i < params_.size(); ++i) {
+        if (params_[i].id == paramId) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void RemotePlugin::SetAutomatedParam(std::uint32_t index, float value) noexcept {
+    for (std::uint32_t i = 0; i < pendingParamCount_; ++i) {
+        if (pendingParams_[i].index == index) {
+            pendingParams_[i].value = value;
+            return;
+        }
+    }
+    if (pendingParamCount_ < pendingParams_.size()) pendingParams_[pendingParamCount_++] = {0, index, value};
 }
 
 void RemotePlugin::Process(float* left, float* right, std::uint32_t frames) noexcept {
@@ -377,6 +437,10 @@ void RemotePlugin::Exchange(const audio::NoteEvent* events, std::uint32_t count,
         carriedCount_ = 0;
         for (std::uint32_t i = 0; i < count && n2 < audio::kMaxBlockEvents; ++i) in.events[n2++] = events[i];
         in.eventCount = n2;
+        // Automation for this block (at its start), then cleared.
+        for (std::uint32_t i = 0; i < pendingParamCount_; ++i) in.params[i] = pendingParams_[i];
+        in.paramCount = pendingParamCount_;
+        pendingParamCount_ = 0;
     } else {
         // Not sent: keep the events for the next block that goes out. Ons
         // that no longer fit are dropped; offs are kept first.

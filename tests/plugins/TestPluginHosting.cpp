@@ -1164,3 +1164,128 @@ TEST_CASE("the DAW finds the Wine shipped next to it before the system's") {
     fs::remove_all(root);
 }
 #endif
+
+TEST_SUITE("plugins/Automation") {
+
+namespace {
+
+// An effect's gain after `blocks` blocks of 0.2 in (the last block's output / input).
+float GainAfterBlocks(RemotePlugin& plugin, int blocks) {
+    constexpr std::size_t kFrames = 256;
+    float gain = 0.0f;
+    for (int b = 0; b < blocks; ++b) {
+        std::vector<float> l(kFrames, 0.2f), r(kFrames, 0.2f);
+        plugin.Process(l.data(), r.data(), kFrames);
+        REQUIRE(WaitFor([&] { return plugin.AllSentBlocksDone(); }, 1s));
+        gain = l[10] / 0.2f;
+    }
+    return gain;
+}
+
+void CheckEffectAutomation(const char* id, const std::string& file) {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(id, changes, file);
+    // Its one parameter: "Gain", id 7, normalized (gain 0..2: 0.5 is 0.25).
+    const auto params = plugin->Params();
+    REQUIRE(params.size() == 1);
+    CHECK(params[0].id == "7");
+    CHECK(params[0].name == "Gain");
+    CHECK(params[0].defaultValue == doctest::Approx(0.25f));
+    CHECK(params[0].value == doctest::Approx(0.25f));
+    CHECK(params[0].steps == 0);
+    CHECK(plugin->AutomatedParamIndex("7") == 0);
+    CHECK(plugin->AutomatedParamIndex("0") == -1);
+    CHECK(GainAfterBlocks(*plugin, 3) == doctest::Approx(0.5f));
+    // Automation: 0.5 normalized is gain 1.0, from the block it's sent with
+    // (that block comes back one block later).
+    plugin->SetAutomatedParam(0, 0.4f);
+    plugin->SetAutomatedParam(0, 0.5f); // the newest value for a parameter wins
+    CHECK(GainAfterBlocks(*plugin, 2) == doctest::Approx(1.0f));
+    plugin->SetAutomatedParam(0, 0.1f); // gain 0.2
+    CHECK(GainAfterBlocks(*plugin, 2) == doctest::Approx(0.2f));
+    plugin->SetAutomatedParam(5, 0.9f); // no such parameter: ignored
+    CHECK(GainAfterBlocks(*plugin, 2) == doctest::Approx(0.2f));
+    // Automation isn't a touch: nothing was moved in the plugin's window.
+    std::this_thread::sleep_for(250ms);
+    CHECK(plugin->LastTouched().seq == 0);
+}
+
+void CheckTouched(const char* id, const std::string& file) {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(id, changes, file);
+    CHECK(plugin->LastTouched().seq == 0);
+    // The test plugin's "knob turn" (a block above 0.99): gain 0.25, reported as a parameter change.
+    std::vector<float> l(256, 1.0f), r(256, 1.0f);
+    plugin->Process(l.data(), r.data(), 256);
+    REQUIRE(WaitFor([&] { return plugin->AllSentBlocksDone(); }, 1s));
+    REQUIRE(WaitFor([&] { return plugin->LastTouched().seq > 0; }, 2s));
+    const RemotePlugin::Touch t = plugin->LastTouched();
+    CHECK(t.index == 0);
+    CHECK(t.value == doctest::Approx(0.125f)); // gain 0.25 on 0..2
+    CHECK(plugin->Params()[0].value == doctest::Approx(0.125f)); // the list follows
+}
+
+void CheckInstrumentAutomation(const char* id, const std::string& file) {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(id, changes, file);
+    const auto params = plugin->Params();
+    REQUIRE(params.size() == 1);
+    CHECK(params[0].id == "3");
+    CHECK(params[0].name == "Level");
+    // A held note at level 0.25 (velocity 1), then automated to 0.5: twice as loud.
+    constexpr std::uint32_t kFrames = 256;
+    std::vector<float> l(kFrames), r(kFrames);
+    rgsdaw::audio::NoteEvent on{0, rgsdaw::audio::NoteEventKind::On, 69, 1.0f};
+    float before = 0.0f, after = 0.0f;
+    for (int b = 0; b < 40; ++b) {
+        if (b == 20) plugin->SetAutomatedParam(0, 0.5f);
+        plugin->Render(b == 0 ? &on : nullptr, b == 0 ? 1u : 0u, l.data(), r.data(), kFrames);
+        REQUIRE(WaitFor([&] { return plugin->AllSentBlocksDone(); }, 1s));
+        const float peak = Peak(l, 0, kFrames);
+        if (b == 19) before = peak;
+        if (b == 39) after = peak;
+    }
+    CHECK(before == doctest::Approx(0.25f).epsilon(0.02));
+    CHECK(after == doctest::Approx(0.5f).epsilon(0.02));
+}
+
+} // namespace
+
+TEST_CASE("CLAP: an effect's parameters are listed and automation moves them from the next block") {
+    CheckEffectAutomation(kGainId, kPluginFile);
+}
+
+TEST_CASE("VST3: an effect's parameters are listed and automation moves them from the next block") {
+    CheckEffectAutomation(kVst3GainId, kVst3Bundle);
+}
+
+TEST_CASE("CLAP: a knob moved in the plugin is reported as the last tweaked parameter") {
+    CheckTouched(kGainId, kPluginFile);
+}
+
+TEST_CASE("VST3: a knob moved in the plugin is reported as the last tweaked parameter") {
+    CheckTouched(kVst3GainId, kVst3Bundle);
+}
+
+TEST_CASE("CLAP: an instrument's parameter automates while a note holds") {
+    CheckInstrumentAutomation(kSynthId, kPluginFile);
+}
+
+TEST_CASE("VST3: an instrument's parameter automates while a note holds") {
+    CheckInstrumentAutomation(kVst3SynthId, kVst3Bundle);
+}
+
+TEST_CASE("automation sent while the host is late waits for the next block that goes out") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchRunning(kGainId, changes);
+    constexpr std::size_t kFrames = 256;
+    std::vector<float> l(kFrames, 0.2f), r(kFrames, 0.2f);
+    // Two blocks without waiting: the second can't go (its slot is still busy).
+    plugin->Process(l.data(), r.data(), kFrames);
+    plugin->SetAutomatedParam(0, 0.5f);
+    plugin->Process(l.data(), r.data(), kFrames);
+    REQUIRE(WaitFor([&] { return plugin->AllSentBlocksDone(); }, 1s));
+    CHECK(GainAfterBlocks(*plugin, 3) == doctest::Approx(1.0f)); // still arrived
+}
+
+} // TEST_SUITE

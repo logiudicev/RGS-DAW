@@ -134,7 +134,8 @@ public:
         Vst::ParamID id;
         Vst::ParamValue value;
     };
-    explicit ComponentHandler(std::function<void()> onChange) : onChange_(std::move(onChange)) {}
+    explicit ComponentHandler(std::function<void()> onChange, std::function<void(Vst::ParamID, Vst::ParamValue)> onEdit = {})
+        : onChange_(std::move(onChange)), onEdit_(std::move(onEdit)) {}
 
     tresult PLUGIN_API queryInterface(const TUID wanted, void** obj) override {
         if (FUnknownPrivate::iidEqual(wanted, Vst::IComponentHandler::iid) || FUnknownPrivate::iidEqual(wanted, FUnknown::iid)) {
@@ -149,12 +150,9 @@ public:
 
     tresult PLUGIN_API beginEdit(Vst::ParamID) override { return kResultOk; }
     tresult PLUGIN_API performEdit(Vst::ParamID id, Vst::ParamValue value) override {
-        const std::uint32_t head = head_.load(std::memory_order_relaxed);
-        if (head - tail_.load(std::memory_order_acquire) < kSize) { // full: drop (the next edit carries on)
-            edits_[head % kSize] = {id, value};
-            head_.store(head + 1, std::memory_order_release);
-        }
+        Push({id, value});
         onChange_();
+        if (onEdit_) onEdit_(id, value);
         return kResultOk;
     }
     tresult PLUGIN_API endEdit(Vst::ParamID) override { return kResultOk; }
@@ -163,7 +161,16 @@ public:
         return kResultOk;
     }
 
-    // Audio thread.
+    // The producer's side (one thread), never blocking or allocating.
+    void Push(const Edit& e) noexcept {
+        const std::uint32_t head = head_.load(std::memory_order_relaxed);
+        if (head - tail_.load(std::memory_order_acquire) < kSize) { // full: drop (the next edit carries on)
+            edits_[head % kSize] = e;
+            head_.store(head + 1, std::memory_order_release);
+        }
+    }
+
+    // The consumer's side (the audio thread, or the main thread for automation).
     template <typename F>
     void Drain(F&& use) {
         const std::uint32_t head = head_.load(std::memory_order_acquire);
@@ -175,6 +182,7 @@ public:
 private:
     static constexpr std::uint32_t kSize = 1024;
     std::function<void()> onChange_;
+    std::function<void(Vst::ParamID, Vst::ParamValue)> onEdit_; // main thread: the user moved this one
     std::array<Edit, kSize> edits_{};
     std::atomic<std::uint32_t> head_{0};
     std::atomic<std::uint32_t> tail_{0};
@@ -275,7 +283,29 @@ public:
             return false;
         }
         active_ = true;
+        ReadParams();
         return true;
+    }
+
+    std::vector<ParamInfo> Params() const override {
+        std::vector<ParamInfo> out;
+        for (const Vst3Param& p : params_) {
+            ParamInfo info;
+            info.id = std::to_string(p.id);
+            info.name = p.name;
+            info.defaultValue = p.def;
+            info.value = controller_ ? controller_->getParamNormalized(p.id) : p.def;
+            info.steps = p.steps;
+            out.push_back(std::move(info));
+        }
+        return out;
+    }
+
+    // Main thread: automation the processor played, told to the controller
+    // so the plugin's window shows it.
+    void Idle() override {
+        if (!controller_) return;
+        automated_.Drain([this](const ComponentHandler::Edit& e) { controller_->setParamNormalized(e.id, e.value); });
     }
 
     std::string Name() const override { return name_; }
@@ -287,7 +317,8 @@ public:
     }
 
     void Process(float* const* in, float* const* out, float* const* extraOut, std::uint32_t extraCount, std::uint32_t frames,
-                 const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount) override {
+                 const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount, const rgsdaw::audio::ParamEvent* params,
+                 std::uint32_t paramCount) override {
         float* inPtrs[2] = {in != nullptr ? in[0] : nullptr, in != nullptr ? in[inputChannels_ > 1 ? 1 : 0] : nullptr};
         Vst::AudioBusBuffers inBus{};
         inBus.numChannels = static_cast<int32>(inputChannels_);
@@ -318,6 +349,17 @@ public:
             int32 index = 0;
             if (Vst::IParamValueQueue* q = inParams_.addParameterData(e.id, index)) q->addPoint(0, e.value, index);
         });
+        // Automation, at its frames.
+        for (std::uint32_t i = 0; i < paramCount; ++i) {
+            const rgsdaw::audio::ParamEvent& pe = params[i];
+            if (pe.index >= params_.size()) continue;
+            const Vst::ParamID id = params_[pe.index].id;
+            int32 index = 0;
+            if (Vst::IParamValueQueue* q = inParams_.addParameterData(id, index)) {
+                q->addPoint(static_cast<int32>(std::min(pe.frame, frames ? frames - 1 : 0u)), static_cast<Vst::ParamValue>(pe.value), index);
+            }
+            automated_.Push({id, static_cast<Vst::ParamValue>(pe.value)});
+        }
         inEvents_.clear();
         outEvents_.clear();
         for (std::uint32_t i = 0; i < eventCount && hasEventInput_; ++i) {
@@ -348,7 +390,19 @@ public:
         data.inputEvents = &inEvents_;
         data.outputEvents = &outEvents_;
         processor_->process(data);
-        if (outParams_.getParameterCount() > 0) MarkChanged();
+        if (outParams_.getParameterCount() > 0) {
+            MarkChanged();
+            // The processor changed a parameter itself: the "last tweaked" one.
+            for (int32 i = 0; i < outParams_.getParameterCount(); ++i) {
+                Vst::IParamValueQueue* q = outParams_.getParameterData(i);
+                if (q == nullptr || q->getPointCount() <= 0) continue;
+                int32 offset = 0;
+                Vst::ParamValue v = 0.0;
+                if (q->getPoint(q->getPointCount() - 1, offset, v) != kResultOk) continue;
+                const int index = IndexOf(q->getParameterId());
+                if (index >= 0) MarkTouched(static_cast<std::uint32_t>(index), static_cast<float>(v));
+            }
+        }
         // A mono extra bus: its one channel into both.
         for (std::uint32_t o = 0; o < extraCount && o + 1 < busChannels_.size(); ++o) {
             if (busChannels_[o + 1] == 1) std::memcpy(extraOut[o * 2 + 1], extraOut[o * 2], frames * sizeof(float));
@@ -552,7 +606,44 @@ private:
 
     HostLoop& loop_;
     Frame frame_;
-    ComponentHandler handler_{[this] { MarkChanged(); }};
+    struct Vst3Param {
+        Vst::ParamID id = 0;
+        std::string name;
+        double def = 0.0;
+        std::uint32_t steps = 0;
+    };
+    void ReadParams() {
+        params_.clear();
+        paramById_.clear();
+        if (!controller_) return;
+        const int32 count = controller_->getParameterCount();
+        for (int32 i = 0; i < count && params_.size() < 4096; ++i) {
+            Vst::ParameterInfo info{};
+            if (controller_->getParameterInfo(i, info) != kResultOk) continue;
+            if ((info.flags & Vst::ParameterInfo::kCanAutomate) == 0 || (info.flags & Vst::ParameterInfo::kIsReadOnly) != 0) continue;
+            Vst3Param p;
+            p.id = info.id;
+            p.name = Steinberg::Vst::StringConvert::convert(info.title);
+            p.def = info.defaultNormalizedValue;
+            p.steps = info.stepCount > 0 ? static_cast<std::uint32_t>(info.stepCount) : 0u;
+            paramById_.emplace_back(info.id, static_cast<std::uint32_t>(params_.size()));
+            params_.push_back(std::move(p));
+        }
+        std::sort(paramById_.begin(), paramById_.end());
+    }
+    // Any thread, no allocation: the index of a ParamID, or -1.
+    int IndexOf(Vst::ParamID id) const noexcept {
+        const auto it = std::lower_bound(paramById_.begin(), paramById_.end(), std::pair<Vst::ParamID, std::uint32_t>{id, 0});
+        return it != paramById_.end() && it->first == id ? static_cast<int>(it->second) : -1;
+    }
+    std::vector<Vst3Param> params_;                                  // automatable, in the DAW's order
+    std::vector<std::pair<Vst::ParamID, std::uint32_t>> paramById_; // sorted by id
+    ComponentHandler handler_{[this] { MarkChanged(); },
+                              [this](Vst::ParamID id, Vst::ParamValue v) {
+                                  const int index = IndexOf(id);
+                                  if (index >= 0) MarkTouched(static_cast<std::uint32_t>(index), static_cast<float>(v));
+                              }};
+    ComponentHandler automated_{[] {}}; // used only as a queue: audio thread pushes, main thread drains
     VST3::Hosting::Module::Ptr module_;
     IPtr<Vst::IComponent> component_;
     IPtr<Vst::IAudioProcessor> processor_;

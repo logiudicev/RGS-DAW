@@ -41,8 +41,35 @@ public:
     // outputs after the main one (extraOut[2*i], extraOut[2*i + 1]); a mono
     // output fills both. The plugin's outputs beyond those are processed and
     // dropped. events: note events at frames inside this block, in frame order.
+    // params: automation for this block (normalized values), in frame order.
     virtual void Process(float* const* in, float* const* out, float* const* extraOut, std::uint32_t extraCount,
-                         std::uint32_t frames, const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount) = 0;
+                         std::uint32_t frames, const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount,
+                         const rgsdaw::audio::ParamEvent* params, std::uint32_t paramCount) = 0;
+
+    // Main thread, after Load: the parameters the DAW can automate, in a
+    // fixed order (ParamEvent::index). Values are normalized 0..1: CLAP's
+    // range is mapped onto it; VST3's are already normalized.
+    struct ParamInfo {
+        std::string id;      // CLAP param id / VST3 ParamID, as decimal: stored in songs
+        std::string name;
+        double defaultValue = 0.0;
+        double value = 0.0;  // now
+        std::uint32_t steps = 0; // 0: continuous; else that many steps (a switch has 1)
+    };
+    virtual std::vector<ParamInfo> Params() const { return {}; }
+    // Main thread, every ~100 ms: housekeeping (VST3: show automation in the window).
+    virtual void Idle() {}
+
+    // Any thread. The parameter the user last moved in the plugin's window
+    // (its index and normalized value), once per new touch: "last tweaked".
+    bool TakeTouched(std::uint32_t& index, float& value) noexcept {
+        const std::uint32_t seq = touchSeq_.load(std::memory_order_acquire);
+        if (seq == touchTaken_) return false;
+        touchTaken_ = seq;
+        index = touchIndex_.load(std::memory_order_relaxed);
+        value = touchValue_.load(std::memory_order_relaxed);
+        return true;
+    }
     virtual void StopProcessing() = 0;
 
     // Main thread. Editor windows.
@@ -72,10 +99,19 @@ public:
 
 protected:
     void MarkChanged() noexcept { changed_.store(true, std::memory_order_release); }
+    void MarkTouched(std::uint32_t index, float value) noexcept {
+        touchIndex_.store(index, std::memory_order_relaxed);
+        touchValue_.store(value, std::memory_order_relaxed);
+        touchSeq_.fetch_add(1, std::memory_order_release);
+    }
     std::function<void()> onEditorClosed_;
 
 private:
     std::atomic<bool> changed_{false};
+    std::atomic<std::uint32_t> touchSeq_{0};
+    std::atomic<std::uint32_t> touchIndex_{0};
+    std::atomic<float> touchValue_{0.0f};
+    std::uint32_t touchTaken_ = 0; // read by the one thread that takes touches
 };
 
 std::unique_ptr<PluginInstance> CreateClapInstance(HostLoop& loop);

@@ -52,6 +52,16 @@ struct PluginOutput {
     bool operator==(const PluginOutput&) const = default;
 };
 
+// A parameter the DAW can automate: its id (stored in songs), name, values
+// normalized 0..1 (default, and the latest known) and steps (0: continuous).
+struct PluginParam {
+    std::string id;
+    std::string name;
+    float defaultValue = 0.0f;
+    float value = 0.0f;
+    std::uint32_t steps = 0;
+};
+
 class RemotePlugin final : public audio::InsertProcessor, public audio::InstrumentProcessor {
 public:
     enum class State { Starting, Running, Crashed, Failed };
@@ -68,6 +78,16 @@ public:
     std::string PluginName() const;
     // Every audio output the plugin has, main first (known once Running).
     std::vector<PluginOutput> Outputs() const;
+    // Its automatable parameters, in the host's order (known once Running).
+    std::vector<PluginParam> Params() const;
+    // The parameter last moved in the plugin's window: its index and value,
+    // and a count that goes up with every touch (0: none yet).
+    struct Touch {
+        std::uint32_t index = 0;
+        float value = 0.0f;
+        std::uint64_t seq = 0;
+    };
+    Touch LastTouched() const;
     long ProcessId() const noexcept { return process_.Id(); }
     std::uint64_t LateBlocks() const noexcept { return lateBlocks_.load(std::memory_order_relaxed); }
     // True when the host has finished every block sent so far. Call only from
@@ -124,6 +144,10 @@ public:
     // the same frames.
     std::uint32_t ExtraOutputCount() const noexcept override { return extraCount_.load(std::memory_order_acquire); }
     const float* ExtraOutput(std::uint32_t output, std::uint32_t channel) const noexcept override;
+    // Automation (both roles): audio thread, a parameter's value for the next
+    // block sent; UI thread, a parameter's index by id.
+    void SetAutomatedParam(std::uint32_t index, float value) noexcept override;
+    int AutomatedParamIndex(std::string_view paramId) const override;
 
 private:
     RemotePlugin() = default;
@@ -174,6 +198,8 @@ private:
     std::uint32_t extraRoom_ = 0;        // extra outputs the shared block has room for
     std::atomic<std::uint32_t> extraCount_{0}; // extra outputs the plugin fills (<= extraRoom_)
     std::vector<PluginOutput> outputs_;  // guarded by messageMutex_
+    std::vector<PluginParam> params_;    // guarded by messageMutex_
+    Touch touch_;                        // guarded by messageMutex_
     std::uint32_t fifoRead_ = 0;
     std::uint32_t fifoSize_ = 0;
     std::uint32_t fifoLatency_ = 0xFFFFFFFFu; // not started
@@ -186,6 +212,10 @@ private:
     // at the start of the next block that goes out (so no note-off is lost).
     std::array<audio::NoteEvent, audio::kMaxBlockEvents> carried_{};
     std::uint32_t carriedCount_ = 0;
+    // Audio thread only: automation waiting for the next block that goes out
+    // (one entry per parameter: the newest value wins).
+    std::array<audio::ParamEvent, audio::kMaxBlockParamEvents> pendingParams_{};
+    std::uint32_t pendingParamCount_ = 0;
     std::atomic<std::uint64_t> lateBlocks_{0};
 };
 

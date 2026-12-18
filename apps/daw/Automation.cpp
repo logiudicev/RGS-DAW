@@ -54,6 +54,9 @@ ui::Color DawApp::AutomationColor(const model::Automation& a) const {
         if (const model::MixerBus* b = doc.FindBus(a.id)) return theme::PaletteColor(b->color);
         break;
     case model::AutomationTarget::MasterVolume: return theme::Sk().textDim;
+    case model::AutomationTarget::InstrumentParam:
+        if (const model::Track* t = doc.FindTrack(a.id)) return theme::PaletteColor(t->color);
+        break;
     case model::AutomationTarget::EffectParam:
         // The colour of whose chain the effect is on.
         for (const auto& [owner, chain] : doc.AllInsertChains()) {
@@ -82,7 +85,14 @@ std::string DawApp::AutomationValueText(const model::Automation& a, float positi
     case model::AutomationTarget::EffectParam:
         if (const dsp::ParamInfo* info = AutomatedParamInfo(a)) return ParamText(*info, FromNorm(*info, position));
         break;
+    case model::AutomationTarget::InstrumentParam: break;
     }
+#if RGSDAW_HAVE_PLUGINS
+    // A plugin's parameter: a stepped one by its step, else a percentage.
+    if (auto p = PluginParamFor(a); p && p->steps > 0) {
+        return std::to_string(static_cast<int>(std::lround(position * static_cast<float>(p->steps)))) + " / " + std::to_string(p->steps);
+    }
+#endif
     return std::to_string(static_cast<int>(std::lround(position * 100.0f))) + "%";
 }
 
@@ -102,7 +112,27 @@ std::string DawApp::AutomationName(const model::Automation& a) const {
         const model::InsertSlot* slot = SlotById(doc, a.id);
         std::string param = a.param;
         if (const dsp::ParamInfo* info = AutomatedParamInfo(a)) param = info->name;
+        if (slot && slot->IsPlugin()) {
+            // A plugin's parameter, as FL Studio names it: "Cutoff (Synth)".
+#if RGSDAW_HAVE_PLUGINS
+            if (auto pp = PluginParamFor(a)) param = pp->name;
+            else param = "Parameter " + a.param;
+#else
+            param = "Parameter " + a.param;
+#endif
+            return param + " (" + InsertLabel(*slot) + ")";
+        }
         return (slot ? InsertLabel(*slot) : std::string("Effect")) + " " + param;
+    }
+    case model::AutomationTarget::InstrumentParam: {
+        const model::Track* t = doc.FindTrack(a.id);
+        std::string param = "Parameter " + a.param;
+#if RGSDAW_HAVE_PLUGINS
+        if (auto pp = PluginParamFor(a)) param = pp->name;
+#endif
+        const std::string plugin = t && t->instrument ? t->instrument->name : std::string("instrument");
+        const bool sameName = t == nullptr || t->name == plugin; // a channel named after its plugin
+        return param + " (" + plugin + (sameName ? std::string() : ", " + t->name) + ")";
     }
     }
     return "Automation";
@@ -130,7 +160,11 @@ float DawApp::ControlPosition(const model::Automation& a) const {
         if (slot && info) return ToNorm(*info, slot->Param(a.param, info->def));
         break;
     }
+    case model::AutomationTarget::InstrumentParam: break;
     }
+#if RGSDAW_HAVE_PLUGINS
+    if (auto pp = PluginParamFor(a)) return pp->value; // the latest the plugin reported
+#endif
     return 0.5f;
 }
 
@@ -169,6 +203,84 @@ float DawApp::ShownGainDb(model::AutomationTarget target, std::uint32_t id, floa
 float DawApp::ShownPan(model::AutomationTarget target, std::uint32_t id, float pan) const {
     const auto pos = AutomatedPosition(target, id);
     return pos ? model::PanPositionToPan(*pos) : pan;
+}
+
+#if RGSDAW_HAVE_PLUGINS
+std::shared_ptr<plugins::RemotePlugin> DawApp::RemoteForAutomation(const model::Automation& a) const {
+    std::uint64_t key = 0;
+    if (a.target == model::AutomationTarget::InstrumentParam) key = InstrumentKey(a.id);
+    else if (a.target == model::AutomationTarget::EffectParam) key = InsertKey(a.id);
+    else return nullptr;
+    const auto it = pluginSlots_.find(key);
+    return it == pluginSlots_.end() ? nullptr : it->second.remote;
+}
+
+std::optional<plugins::PluginParam> DawApp::PluginParamFor(const model::Automation& a) const {
+    auto remote = RemoteForAutomation(a);
+    if (!remote) return std::nullopt;
+    for (plugins::PluginParam& p : remote->Params()) {
+        if (p.id == a.param) return p;
+    }
+    return std::nullopt;
+}
+#endif
+
+bool DawApp::HasLastTweaked() const { return lastTweak_.has_value(); }
+
+void DawApp::AutomateLastTweaked() {
+#if RGSDAW_HAVE_PLUGINS
+    if (!lastTweak_) {
+        pluginNote_ = "Move a knob in a plugin's window first, then automate it";
+        DamageAll();
+        return;
+    }
+    const auto it = pluginSlots_.find(lastTweak_->key);
+    if (it == pluginSlots_.end()) return;
+    const auto params = it->second.remote->Params();
+    if (lastTweak_->index >= params.size()) return;
+    const std::uint64_t key = lastTweak_->key;
+    model::Automation a;
+    a.target = IsInsertKey(key) ? model::AutomationTarget::EffectParam : model::AutomationTarget::InstrumentParam;
+    a.id = IsInsertKey(key) ? static_cast<std::uint32_t>(key & ((std::uint64_t{1} << 62) - 1)) : static_cast<std::uint32_t>(key >> 1);
+    a.param = params[lastTweak_->index].id;
+    CreateAutomationClip(a);
+#endif
+}
+
+void DawApp::PluginParamMenu(std::uint64_t key) {
+#if RGSDAW_HAVE_PLUGINS
+    const auto it = pluginSlots_.find(key);
+    if (it == pluginSlots_.end() || it->second.remote->GetState() != plugins::RemotePlugin::State::Running) {
+        pluginNote_ = "The plugin isn't running, so its parameters aren't known";
+        DamageAll();
+        return;
+    }
+    const auto params = it->second.remote->Params();
+    if (params.empty()) {
+        pluginNote_ = it->second.remote->PluginName() + " has no parameters to automate";
+        DamageAll();
+        return;
+    }
+    const bool insert = IsInsertKey(key);
+    const auto id = insert ? static_cast<std::uint32_t>(key & ((std::uint64_t{1} << 62) - 1)) : static_cast<std::uint32_t>(key >> 1);
+    const auto target = insert ? model::AutomationTarget::EffectParam : model::AutomationTarget::InstrumentParam;
+    std::vector<PickerItem> items;
+    if (lastTweak_ && lastTweak_->key == key && lastTweak_->index < params.size()) {
+        const plugins::PluginParam& p = params[lastTweak_->index];
+        const model::Automation a{target, id, p.id, {}};
+        items.push_back({"Last tweaked: " + p.name, "now " + AutomationValueText(a, p.value), [this, a] { CreateAutomationClip(a); }});
+    }
+    for (const plugins::PluginParam& p : params) {
+        const model::Automation a{target, id, p.id, {}};
+        const bool last = lastTweak_ && lastTweak_->key == key && lastTweak_->index < params.size() && params[lastTweak_->index].id == p.id;
+        items.push_back({p.name, (last ? "last tweaked, now " : "now ") + AutomationValueText(a, p.value), [this, a] { CreateAutomationClip(a); }});
+    }
+    picker_.Open("Automate " + it->second.remote->PluginName(), std::move(items));
+    SDL_StartTextInput(window_);
+    DamageAll();
+#else
+    (void)key;
+#endif
 }
 
 void DawApp::AutomationMenu(model::AutomationTarget target, std::uint32_t id, std::string param) {

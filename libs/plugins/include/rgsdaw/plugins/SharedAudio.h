@@ -11,7 +11,8 @@
 // late or dead host means that block is silent.
 //
 // Note events for instruments travel with the input in the same slot, at
-// frames inside that block.
+// frames inside that block; so do parameter changes (automation), for any
+// plugin.
 //
 // Slot safety: the DAW only writes request n if doneSeq >= n - 1, so the host
 // has finished request n - 2, which used the same slot.
@@ -33,7 +34,7 @@
 namespace rgsdaw::plugins {
 
 inline constexpr std::uint32_t kSharedAudioMagic = 0x52475344; // "RGSD"
-inline constexpr std::uint32_t kSharedAudioVersion = 3;
+inline constexpr std::uint32_t kSharedAudioVersion = 4; // 4: parameter events
 inline constexpr std::uint32_t kMaxBlockFrames = 4096;
 inline constexpr std::uint32_t kChannels = 2;
 
@@ -41,6 +42,8 @@ struct alignas(core::kCacheLineSize) AudioSlot {
     std::uint32_t frames = 0;
     std::uint32_t eventCount = 0; // in[] slots only
     audio::NoteEvent events[audio::kMaxBlockEvents];
+    std::uint32_t paramCount = 0; // in[] slots only: automation for this block
+    audio::ParamEvent params[audio::kMaxBlockParamEvents];
     float samples[kChannels][kMaxBlockFrames];
 };
 

@@ -129,6 +129,11 @@ void DawApp::ChannelMenu(std::uint32_t trackId) {
                              nullptr});
         }
     }
+    // Automation of its plugin instrument's parameters.
+    if (t->instrument && !t->frozen) {
+        items.push_back({"Automate an instrument parameter...", "or move a knob in its window, then Ctrl+K \"last tweaked\"",
+                         [this, trackId] { PluginParamMenu(InstrumentKey(trackId)); }});
+    }
     // Freeze: render to audio, plugins off (and back on).
     if (t->frozen) {
         items.push_back({"Unfreeze", "its instrument and effects play again", [this, trackId] { UnfreezeTrack(trackId); }});

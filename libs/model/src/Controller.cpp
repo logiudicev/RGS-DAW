@@ -254,6 +254,8 @@ void Controller::RegisterAll() {
                    [this] { return services_.CanRecord(); }, [this] { services_.ToggleRecord(); }});
     commands_.Add({"transport.metronome", "Metronome on or off", {{Letter('m'), kModCtrl}}, false, nullptr,
                    [this] { services_.ToggleMetronome(); }});
+    commands_.Add({"automation.last_tweaked", "Create automation clip for the last tweaked plugin parameter", {}, true,
+                   [this] { return services_.HasLastTweaked(); }, [this] { services_.AutomateLastTweaked(); }});
     commands_.Add({"audio.choose_input", "Choose audio input device", {{Letter('i'), kModCtrl | kModShift}}, false,
                    [this] { return services_.HasAudioInput(); }, [this] { services_.ChooseInputDevice(); }});
 

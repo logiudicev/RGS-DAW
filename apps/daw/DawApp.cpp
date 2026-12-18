@@ -708,17 +708,39 @@ void DawApp::LaunchPlugin(std::uint64_t key, const model::PluginRef& ref) {
 
 void DawApp::PollPluginChanges() {
     bool latencyChanged = false;
+    bool automationTargets = false;
     for (auto& [key, slot] : pluginSlots_) {
         if (slot.remote->TakeChanged()) pluginStatesDirty_ = true;
         if (slot.remote->TakeLatencyChanged()) latencyChanged = true;
-        // Running for the first time: its latency is known now.
+        // Running for the first time: its latency is known now, and its
+        // parameters (automation clips on them can play).
         const bool running = slot.remote->GetState() == plugins::RemotePlugin::State::Running;
         if (running != slot.wasRunning) {
             slot.wasRunning = running;
             latencyChanged = latencyChanged || (running && slot.remote->PluginLatency() > 0);
+            automationTargets = automationTargets || running;
+        }
+        // A knob moved in its window: the "last tweaked" parameter.
+        const plugins::RemotePlugin::Touch touch = slot.remote->LastTouched();
+        if (touch.seq != slot.touchSeq) {
+            slot.touchSeq = touch.seq;
+            lastTweak_ = LastTweak{key, touch.index};
+            const auto params = slot.remote->Params();
+            if (touch.index < params.size()) {
+                pluginNote_ = "Last tweaked: " + slot.remote->PluginName() + " " + params[touch.index].name +
+                              "  -  Ctrl+K \"last tweaked\" makes an automation clip for it";
+                DamageAll();
+            }
         }
     }
-    if (latencyChanged) PushGraph(); // delay compensation follows
+    if (automationTargets) {
+        const model::Project& doc = undo_.Document();
+        automationTargets = std::any_of(doc.clips.begin(), doc.clips.end(), [](const model::Clip& c) {
+            return c.automation && (c.automation->target == model::AutomationTarget::InstrumentParam ||
+                                    c.automation->target == model::AutomationTarget::EffectParam);
+        });
+    }
+    if (latencyChanged || automationTargets) PushGraph(); // delay compensation and automation lanes follow
 }
 
 bool DawApp::SavePluginStates(std::string& error) {

@@ -42,6 +42,9 @@ using namespace Steinberg::Vst;
 
 namespace {
 
+constexpr ParamID kGainParam = 7;
+constexpr ParamID kLevelParam = 3;
+
 class TestEffect : public SingleComponentEffect {
 public:
     explicit TestEffect(bool crashes) : crashes_(crashes) {}
@@ -54,6 +57,8 @@ public:
         if (result != kResultOk) return result;
         addAudioInput(STR16("Stereo In"), SpeakerArr::kStereo);
         addAudioOutput(STR16("Stereo Out"), SpeakerArr::kStereo);
+        // "Gain": normalized 0..1 = gain 0..2 (default 0.25 = 0.5), id 7.
+        if (!crashes_) parameters.addParameter(STR16("Gain"), nullptr, 0, 0.25, ParameterInfo::kCanAutomate, kGainParam);
         return kResultOk;
     }
 
@@ -82,18 +87,37 @@ public:
                 gain_ = 0.25f;
                 int32 index = 0;
                 if (data.outputParameterChanges != nullptr) {
-                    if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(0, index)) {
-                        q->addPoint(0, 0.25, index);
+                    if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kGainParam, index)) {
+                        q->addPoint(0, 0.125, index); // gain 0.25
                     }
                 }
             }
         }
-        const float gain = crashes_ ? 1.0f : gain_.load();
-        for (int32 ch = 0; ch < 2; ++ch) {
-            const float* in = data.inputs[0].channelBuffers32[ch];
-            float* out = data.outputs[0].channelBuffers32[ch];
-            for (int32 i = 0; i < data.numSamples; ++i) out[i] = in[i] * gain;
+        // Automation of "Gain": its points, from their offsets on.
+        int32 at = 0;
+        auto run = [&](int32 to) {
+            const float gain = crashes_ ? 1.0f : gain_.load();
+            for (int32 ch = 0; ch < 2; ++ch) {
+                const float* in = data.inputs[0].channelBuffers32[ch];
+                float* out = data.outputs[0].channelBuffers32[ch];
+                for (int32 i = at; i < to; ++i) out[i] = in[i] * gain;
+            }
+            at = to;
+        };
+        if (data.inputParameterChanges != nullptr) {
+            for (int32 p = 0; p < data.inputParameterChanges->getParameterCount(); ++p) {
+                IParamValueQueue* q = data.inputParameterChanges->getParameterData(p);
+                if (q == nullptr || q->getParameterId() != kGainParam) continue;
+                for (int32 k = 0; k < q->getPointCount(); ++k) {
+                    int32 offset = 0;
+                    ParamValue v = 0.0;
+                    if (q->getPoint(k, offset, v) != kResultOk) continue;
+                    run(std::min(std::max(offset, at), data.numSamples));
+                    gain_ = static_cast<float>(v * 2.0);
+                }
+            }
         }
+        run(data.numSamples);
         return kResultOk;
     }
 
@@ -174,6 +198,7 @@ public:
         if (result != kResultOk) return result;
         addAudioOutput(STR16("Stereo Out"), SpeakerArr::kStereo);
         addEventInput(STR16("Notes"), 1);
+        parameters.addParameter(STR16("Level"), nullptr, 0, 0.25, ParameterInfo::kCanAutomate, kLevelParam);
         return kResultOk;
     }
 
@@ -201,6 +226,18 @@ public:
         const auto frames = static_cast<int32>(data.numSamples);
         std::memset(l, 0, static_cast<std::size_t>(frames) * sizeof(float));
         std::memset(r, 0, static_cast<std::size_t>(frames) * sizeof(float));
+        // "Level" automation: the block's last value (the test synth keeps it simple).
+        if (data.inputParameterChanges != nullptr) {
+            for (int32 p = 0; p < data.inputParameterChanges->getParameterCount(); ++p) {
+                IParamValueQueue* q = data.inputParameterChanges->getParameterData(p);
+                int32 offset = 0;
+                ParamValue v = 0.0;
+                if (q != nullptr && q->getParameterId() == kLevelParam && q->getPointCount() > 0 &&
+                    q->getPoint(q->getPointCount() - 1, offset, v) == kResultOk) {
+                    level_ = static_cast<float>(v);
+                }
+            }
+        }
         int32 at = 0;
         const int32 count = data.inputEvents ? data.inputEvents->getEventCount() : 0;
         for (int32 i = 0; i < count; ++i) {
@@ -212,7 +249,7 @@ public:
             if (e.type == Event::kNoteOnEvent) {
                 for (Voice& v : voices_) {
                     if (v.key < 0) {
-                        v = {e.noteOn.pitch, 0.0, 0.25f * e.noteOn.velocity};
+                        v = {e.noteOn.pitch, 0.0, e.noteOn.velocity};
                         break;
                     }
                 }
@@ -240,7 +277,7 @@ private:
             if (v.key < 0) continue;
             const double step = 2.0 * 3.14159265358979 * 440.0 * std::pow(2.0, (v.key - 69) / 12.0) / sampleRate_;
             for (int32 i = from; i < to; ++i) {
-                const float x = v.level * static_cast<float>(std::sin(v.phase));
+                const float x = level_ * v.level * static_cast<float>(std::sin(v.phase));
                 l[i] += x;
                 r[i] += x;
                 v.phase += step;
@@ -248,6 +285,7 @@ private:
         }
     }
     double sampleRate_ = 48000.0;
+    float level_ = 0.25f;
     Voice voices_[16];
 };
 

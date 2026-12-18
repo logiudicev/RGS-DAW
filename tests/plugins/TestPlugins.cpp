@@ -2,7 +2,8 @@
 //
 // rgsdaw-test-plugins.clap holds two plugins:
 //   com.squashedbuggames.test.gain   halves the signal (so tests can hear it).
-//                                    Saved settings: the gain. A block with
+//                                    Parameter 7 "Gain" (0..2, default 0.5),
+//                                    automatable. Saved settings: the gain. A block with
 //                                    a sample above 0.99 stands in for a user
 //                                    turning its knob: the gain drops to 0.25
 //                                    and the plugin reports the change (a
@@ -11,7 +12,8 @@
 //   com.squashedbuggames.test.crash  passes audio through, then crashes the
 //                                    host process (SIGSEGV) on its 100th block
 //   com.squashedbuggames.test.synth  instrument: a sine per held note
-//                                    (CLAP note events), level 0.25 x velocity.
+//                                    (CLAP note events), level 0.25 x velocity;
+//                                    parameter 3 "Level" (0..1) moves it live.
 //                                    Saved settings: the level. Key 127 stands
 //                                    in for a knob turn: the level doubles
 //                                    (once) and the plugin marks itself dirty.
@@ -30,6 +32,7 @@
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -58,6 +61,9 @@ const clap_plugin_descriptor_t kGainDesc = {
 const clap_plugin_descriptor_t kCrashDesc = {
     CLAP_VERSION_INIT, "com.squashedbuggames.test.crash", "RGS Test Crash", "Squashed Bug Games", "", "", "",
     "1.0.0", "Crashes on its 100th block", kEffectFeatures};
+
+constexpr clap_id kGainParam = 7;
+constexpr clap_id kLevelParam = 3;
 
 struct TestPlugin {
     clap_plugin_t plugin{};
@@ -125,7 +131,7 @@ clap_process_status Process(const clap_plugin_t* p, const clap_process_t* proces
             self->gain.store(0.25f);
             clap_event_param_value_t e{};
             e.header = {sizeof(e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0};
-            e.param_id = 0;
+            e.param_id = kGainParam;
             e.note_id = -1;
             e.port_index = -1;
             e.channel = -1;
@@ -135,16 +141,66 @@ clap_process_status Process(const clap_plugin_t* p, const clap_process_t* proces
             self->host->request_callback(self->host); // mark_dirty is main thread only
         }
     }
-    const float gain = self->crashes ? 1.0f : self->gain.load();
-    for (std::uint32_t ch = 0; ch < 2; ++ch) {
-        const float* in = process->audio_inputs[0].data32[ch];
-        float* out = process->audio_outputs[0].data32[ch];
-        for (std::uint32_t i = 0; i < process->frames_count; ++i) {
-            out[i] = in[i] * gain;
+    // Automation of "Gain" (parameter events), from its frame on.
+    std::uint32_t at = 0;
+    auto run = [&](std::uint32_t to) {
+        const float gain = self->crashes ? 1.0f : self->gain.load();
+        for (std::uint32_t ch = 0; ch < 2; ++ch) {
+            const float* in = process->audio_inputs[0].data32[ch];
+            float* out = process->audio_outputs[0].data32[ch];
+            for (std::uint32_t i = at; i < to; ++i) out[i] = in[i] * gain;
         }
+        at = to;
+    };
+    const std::uint32_t count = process->in_events->size(process->in_events);
+    for (std::uint32_t e = 0; e < count; ++e) {
+        const clap_event_header_t* h = process->in_events->get(process->in_events, e);
+        if (h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->type != CLAP_EVENT_PARAM_VALUE) continue;
+        const auto* pv = reinterpret_cast<const clap_event_param_value_t*>(h);
+        if (pv->param_id != kGainParam) continue;
+        run(std::min(h->time, process->frames_count));
+        self->gain.store(static_cast<float>(pv->value));
     }
+    run(process->frames_count);
     return CLAP_PROCESS_CONTINUE;
 }
+
+// The gain's parameter: id 7 (not 0, so hosts can't get away with indexes).
+const clap_plugin_params_t kGainParams = {
+    [](const clap_plugin_t*) -> std::uint32_t { return 1; },
+    [](const clap_plugin_t*, std::uint32_t index, clap_param_info_t* info) {
+        if (index != 0) return false;
+        *info = {};
+        info->id = kGainParam;
+        info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+        std::strncpy(info->name, "Gain", sizeof(info->name));
+        info->min_value = 0.0;
+        info->max_value = 2.0;
+        info->default_value = 0.5;
+        return true;
+    },
+    [](const clap_plugin_t* p, clap_id id, double* value) {
+        if (id != kGainParam) return false;
+        *value = Self(p)->gain.load();
+        return true;
+    },
+    [](const clap_plugin_t*, clap_id, double value, char* out, std::uint32_t size) {
+        std::snprintf(out, size, "%.2f", value);
+        return true;
+    },
+    [](const clap_plugin_t*, clap_id, const char* text, double* value) {
+        *value = std::atof(text);
+        return true;
+    },
+    [](const clap_plugin_t* p, const clap_input_events_t* in, const clap_output_events_t*) {
+        for (std::uint32_t e = 0; e < in->size(in); ++e) {
+            const clap_event_header_t* h = in->get(in, e);
+            if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE &&
+                reinterpret_cast<const clap_event_param_value_t*>(h)->param_id == kGainParam) {
+                Self(p)->gain.store(static_cast<float>(reinterpret_cast<const clap_event_param_value_t*>(h)->value));
+            }
+        }
+    }};
 
 // --- Test synth ----------------------------------------------------------------
 
@@ -189,7 +245,7 @@ void SynthNote(TestSynth* s, bool on, int key, double velocity) {
     if (on) {
         for (Voice& v : s->voices) {
             if (v.key < 0) {
-                v = {key, 0.0, s->level.load() * static_cast<float>(velocity), 0};
+                v = {key, 0.0, static_cast<float>(velocity), 0};
                 return;
             }
         }
@@ -208,8 +264,9 @@ void SynthRender(TestSynth* s, float* l, float* r, std::uint32_t from, std::uint
         if (v.key < 0) continue;
         const double step = 2.0 * 3.14159265358979 * 440.0 * std::pow(2.0, (v.key - 69) / 12.0) / s->sampleRate;
         const int fadeTotal = static_cast<int>(s->sampleRate * 0.005);
+        const float level = s->level.load();
         for (std::uint32_t i = from; i < to && v.key >= 0; ++i) {
-            float g = v.level;
+            float g = v.level * level;
             if (v.fade > 0) {
                 g *= static_cast<float>(v.fade) / static_cast<float>(fadeTotal);
                 if (--v.fade == 0) v.key = -1;
@@ -322,7 +379,9 @@ clap_process_status SynthProcess(const clap_plugin_t* p, const clap_process_t* p
         SynthRender(s, l, r, at, when);
         at = when;
         if (h->space_id != CLAP_CORE_EVENT_SPACE_ID) continue;
-        if (!s->midiOnly && (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF)) {
+        if (h->type == CLAP_EVENT_PARAM_VALUE && reinterpret_cast<const clap_event_param_value_t*>(h)->param_id == kLevelParam) {
+            s->level.store(static_cast<float>(reinterpret_cast<const clap_event_param_value_t*>(h)->value));
+        } else if (!s->midiOnly && (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF)) {
             const auto* n = reinterpret_cast<const clap_event_note_t*>(h);
             SynthNote(s, h->type == CLAP_EVENT_NOTE_ON, n->key, n->velocity);
         } else if (h->type == CLAP_EVENT_MIDI) {
@@ -335,6 +394,34 @@ clap_process_status SynthProcess(const clap_plugin_t* p, const clap_process_t* p
     SynthRender(s, l, r, at, process->frames_count);
     return CLAP_PROCESS_CONTINUE;
 }
+
+const clap_plugin_params_t kSynthParams = {
+    [](const clap_plugin_t*) -> std::uint32_t { return 1; },
+    [](const clap_plugin_t*, std::uint32_t index, clap_param_info_t* info) {
+        if (index != 0) return false;
+        *info = {};
+        info->id = kLevelParam;
+        info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+        std::strncpy(info->name, "Level", sizeof(info->name));
+        info->min_value = 0.0;
+        info->max_value = 1.0;
+        info->default_value = 0.25;
+        return true;
+    },
+    [](const clap_plugin_t* p, clap_id id, double* value) {
+        if (id != kLevelParam) return false;
+        *value = Synth(p)->level.load();
+        return true;
+    },
+    [](const clap_plugin_t*, clap_id, double value, char* out, std::uint32_t size) {
+        std::snprintf(out, size, "%.2f", value);
+        return true;
+    },
+    [](const clap_plugin_t*, clap_id, const char* text, double* value) {
+        *value = std::atof(text);
+        return true;
+    },
+    [](const clap_plugin_t*, const clap_input_events_t*, const clap_output_events_t*) {}};
 
 const clap_plugin_state_t kSynthState = {
     [](const clap_plugin_t* p, const clap_ostream_t* stream) { return SaveFloat(stream, Synth(p)->level.load()); },
@@ -375,6 +462,7 @@ const clap_plugin_t* CreateSynth(const clap_plugin_descriptor_t* desc, const cla
         if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &kSynthPorts;
         if (std::strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &kSynthNotePorts;
         if (std::strcmp(id, CLAP_EXT_STATE) == 0) return &kSynthState;
+        if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &kSynthParams;
 #if RGSDAW_TEST_HAS_EDITOR
         if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &kSynthGui;
 #endif
@@ -401,6 +489,7 @@ const clap_plugin_t* Create(const clap_plugin_descriptor_t* desc, const clap_hos
     self->plugin.get_extension = [](const clap_plugin_t* p, const char* id) -> const void* {
         if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &kPorts;
         if (std::strcmp(id, CLAP_EXT_STATE) == 0 && !Self(p)->crashes) return &kGainState;
+        if (std::strcmp(id, CLAP_EXT_PARAMS) == 0 && !Self(p)->crashes) return &kGainParams;
         return nullptr;
     };
     self->plugin.on_main_thread = [](const clap_plugin_t* p) { MarkDirty(Self(p)->host); };

@@ -995,7 +995,8 @@ bool Engine::RenderLiveVoices(std::uint32_t trackId, double sampleRate, std::uin
 
 void Engine::ApplyAutomation(RenderGraph& g, std::uint64_t position) noexcept {
     using Kind = RenderGraph::AutomationLane::Kind;
-    for (const RenderGraph::AutomationLane& lane : g.automation) {
+    for (RenderGraph::AutomationLane& lane : g.automation) {
+        if (position < lane.activeFrom) continue;
         const float v = lane.ValueAt(position);
         switch (lane.kind) {
         case Kind::TrackGain:
@@ -1012,7 +1013,16 @@ void Engine::ApplyAutomation(RenderGraph& g, std::uint64_t position) noexcept {
             break;
         case Kind::MasterGain: g.masterGain = v; break;
         case Kind::InsertParam:
-            if (lane.insert) lane.insert->SetAutomatedParam(lane.param, v);
+            if (lane.insert && v != lane.lastSent) {
+                lane.insert->SetAutomatedParam(lane.param, v);
+                lane.lastSent = v;
+            }
+            break;
+        case Kind::InstrumentParam:
+            if (lane.instrument && v != lane.lastSent) {
+                lane.instrument->SetAutomatedParam(lane.param, v);
+                lane.lastSent = v;
+            }
             break;
         }
     }

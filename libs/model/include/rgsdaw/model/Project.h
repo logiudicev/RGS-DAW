@@ -183,7 +183,10 @@ struct Pattern {
 enum class ClipKind : std::uint8_t { Pattern, Audio, Automation };
 
 // What an automation clip moves.
-enum class AutomationTarget : std::uint8_t { ChannelVolume, ChannelPan, BusVolume, BusPan, MasterVolume, EffectParam };
+// EffectParam: an insert slot's parameter (a built-in effect's by its id, or
+// a plugin's by its CLAP/VST3 parameter id); InstrumentParam: a channel's
+// plugin instrument's parameter (id = the channel).
+enum class AutomationTarget : std::uint8_t { ChannelVolume, ChannelPan, BusVolume, BusPan, MasterVolume, EffectParam, InstrumentParam };
 
 // A point on an automation clip's curve: how far into the clip (beats) and
 // the value there, 0..1 (a fader's or knob's position: volume on the fader
@@ -203,7 +206,7 @@ std::optional<AutomationTarget> AutomationTargetFromKey(std::string_view key);
 struct Automation {
     AutomationTarget target = AutomationTarget::ChannelVolume;
     std::uint32_t id = 0;   // the channel, bus or insert slot it moves (none for Master)
-    std::string param = {}; // EffectParam: the effect's parameter id
+    std::string param = {}; // EffectParam, InstrumentParam: the parameter's id
     std::vector<AutomationPoint> points = {}; // sorted by beat
     bool operator==(const Automation&) const = default;
 };

@@ -117,12 +117,12 @@ PrintResult PrintTrack(const model::Project& project, std::uint32_t trackId, con
     graph->buses.clear();
     graph->masterInserts.clear();
     graph->masterGain = 1.0f;
-    // The channel's effect automation plays into the print; its fader doesn't
+    // The channel's effect and instrument automation plays into the print; its fader doesn't
     // (pre-fader), and its pan only when the pan is baked in.
     AddAutomationLanes(*graph, project, slots);
     std::erase_if(graph->automation, [&](const audio::RenderGraph::AutomationLane& l) {
         using K = audio::RenderGraph::AutomationLane::Kind;
-        return l.kind != K::InsertParam && !(l.kind == K::TrackPan && settings.bakePan);
+        return l.kind != K::InsertParam && l.kind != K::InstrumentParam && !(l.kind == K::TrackPan && settings.bakePan);
     });
     if (sources.take) {
         const std::vector<std::string> takes = project.TakesOf(trackId);

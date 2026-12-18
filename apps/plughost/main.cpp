@@ -105,6 +105,14 @@ public:
         }
         pluginExtraOutputs_ = pluginOutputs.empty() ? 0u : static_cast<std::uint32_t>(pluginOutputs.size() - 1);
         Reply(outputs);
+        // Its automatable parameters, in the order ParamEvent::index uses:
+        // "param <index> <id> <name> <default> <value> <steps>" (values 0..1).
+        const auto params = plugin_->Params();
+        paramCount_ = static_cast<std::uint32_t>(params.size());
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            const auto& p = params[i];
+            Reply({"param", std::to_string(i), p.id, p.name, Number(p.defaultValue), Number(p.value), std::to_string(p.steps)});
+        }
         Reply({"ok", plugin_->Name(), std::to_string(latency_), std::to_string(tail_)});
 
         audioThread_.Start([this] { AudioLoop(); });
@@ -122,6 +130,13 @@ public:
         // Settings changes are noticed on any thread; tell the DAW from here.
         loop_.AddTimer(100, [this] {
             if (plugin_->TakeChanged()) Reply({"changed"});
+            plugin_->Idle();
+            // The parameter last moved in the plugin's window ("last tweaked").
+            std::uint32_t index = 0;
+            float value = 0.0f;
+            if (plugin_->TakeTouched(index, value) && index < paramCount_) {
+                Reply({"touched", std::to_string(index), Number(static_cast<double>(value))});
+            }
             const std::uint32_t latency = plugin_->LatencyFrames();
             const std::uint32_t tail = plugin_->TailFrames();
             if (latency != latency_ || tail != tail_) {
@@ -170,7 +185,8 @@ private:
             float* outPtrs[2] = {out.samples[0], out.samples[1]};
             if (started) {
                 plugin_->Process(inputs > 0 ? inPtrs : nullptr, outPtrs, extraPtrs[slot], extraCount, frames, in.events,
-                                 std::min<std::uint32_t>(in.eventCount, rgsdaw::audio::kMaxBlockEvents));
+                                 std::min<std::uint32_t>(in.eventCount, rgsdaw::audio::kMaxBlockEvents), in.params,
+                                 std::min<std::uint32_t>(in.paramCount, rgsdaw::audio::kMaxBlockParamEvents));
             } else {
                 std::memset(out.samples[0], 0, frames * sizeof(float));
                 std::memset(out.samples[1], 0, frames * sizeof(float));
@@ -237,6 +253,11 @@ private:
     }
 
     void Reply(const std::vector<std::string>& fields) { WriteLine(control_, JoinFields(fields)); }
+    static std::string Number(double v) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.6g", v);
+        return buf;
+    }
 
     SharedAudio* shared_;
     ipc::Stream control_;
@@ -247,6 +268,7 @@ private:
     plughost::HostLoop loop_;
     std::unique_ptr<plughost::PluginInstance> plugin_;
     std::uint32_t pluginExtraOutputs_ = 0; // the plugin's outputs after the main one
+    std::uint32_t paramCount_ = 0;         // automatable parameters reported to the DAW
     std::uint32_t latency_ = 0; // last reported to the DAW
     std::uint32_t tail_ = 0;
     plughost::PluginThread audioThread_; // calls the plugin: a Wine thread in the Windows bridge

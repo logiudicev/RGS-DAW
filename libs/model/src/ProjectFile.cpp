@@ -527,13 +527,15 @@ void ReadArrangement(Reader& r, const Json& root, Project& p) {
                             std::string target;
                             if (r.String(r.Get(*a, ap, "target", true), ap + "/target", target)) {
                                 if (const auto t = AutomationTargetFromKey(target)) au.target = *t;
-                                else r.Error(ap + "/target", "must be channel-volume, channel-pan, bus-volume, bus-pan, master-volume or effect-param");
+                                else r.Error(ap + "/target", "must be channel-volume, channel-pan, bus-volume, bus-pan, master-volume, effect-param or instrument-param");
                             }
                             if (au.target != AutomationTarget::MasterVolume &&
                                 r.Integer(r.Get(*a, ap, "id", true), ap + "/id", 1, 0xFFFFFFFF, v)) {
                                 au.id = static_cast<std::uint32_t>(v);
                             }
-                            if (au.target == AutomationTarget::EffectParam) r.String(r.Get(*a, ap, "param", true), ap + "/param", au.param);
+                            if (au.target == AutomationTarget::EffectParam || au.target == AutomationTarget::InstrumentParam) {
+                                r.String(r.Get(*a, ap, "param", true), ap + "/param", au.param);
+                            }
                             if (const Json* pts = r.Get(*a, ap, "points", true)) {
                                 if (!pts->is_array() || pts->empty()) {
                                     r.Error(ap + "/points", "must be a list of [beat, value] with at least one point");
@@ -769,7 +771,9 @@ std::string WriteProjectJson(const Project& p) {
             j["kind"] = "automation";
             Json a{{"target", std::string(AutomationTargetKey(c.automation->target))}};
             if (c.automation->target != AutomationTarget::MasterVolume) a["id"] = c.automation->id;
-            if (c.automation->target == AutomationTarget::EffectParam) a["param"] = c.automation->param;
+            if (c.automation->target == AutomationTarget::EffectParam || c.automation->target == AutomationTarget::InstrumentParam) {
+                a["param"] = c.automation->param;
+            }
             Json pts = Json::array();
             for (const AutomationPoint& pt : c.automation->points) pts.push_back(Json::array({pt.beat, pt.value}));
             a["points"] = std::move(pts);

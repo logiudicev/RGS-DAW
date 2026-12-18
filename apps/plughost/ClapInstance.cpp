@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -171,7 +172,25 @@ public:
             return false;
         }
         active_ = true;
+        ReadParams();
         return true;
+    }
+
+    std::vector<ParamInfo> Params() const override {
+        std::vector<ParamInfo> out;
+        const auto* ext = ParamsExt();
+        for (const ClapParam& p : clapParams_) {
+            double now = p.def;
+            if (ext != nullptr) ext->get_value(plugin_, p.id, &now);
+            ParamInfo info;
+            info.id = std::to_string(p.id);
+            info.name = p.name;
+            info.defaultValue = p.Normalize(p.def);
+            info.value = p.Normalize(now);
+            info.steps = p.stepped ? static_cast<std::uint32_t>(std::max(1.0, p.max - p.min)) : 0u;
+            out.push_back(std::move(info));
+        }
+        return out;
     }
 
     std::string Name() const override { return name_; }
@@ -183,10 +202,33 @@ public:
     }
 
     void Process(float* const* in, float* const* out, float* const* extraOut, std::uint32_t extraCount, std::uint32_t frames,
-                 const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount) override {
+                 const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount, const rgsdaw::audio::ParamEvent* params,
+                 std::uint32_t paramCount) override {
         eventCount_ = 0;
+        // Notes and automation, merged in frame order (CLAP wants events sorted by time).
+        std::uint32_t pi = 0;
+        auto pushParamsUpTo = [&](std::uint32_t frame) {
+            for (; pi < paramCount && params[pi].frame <= frame; ++pi) {
+                const rgsdaw::audio::ParamEvent& pe = params[pi];
+                if (pe.index >= clapParams_.size() || eventCount_ >= events_.size()) continue;
+                const ClapParam& cp = clapParams_[pe.index];
+                ClapEvent& ce = events_[eventCount_++];
+                ce.param = {};
+                ce.param.header = {sizeof(clap_event_param_value_t), std::min(pe.frame, frames ? frames - 1 : 0u), CLAP_CORE_EVENT_SPACE_ID,
+                                   CLAP_EVENT_PARAM_VALUE, 0};
+                ce.param.param_id = cp.id;
+                ce.param.cookie = cp.cookie;
+                ce.param.note_id = -1;
+                ce.param.port_index = -1;
+                ce.param.channel = -1;
+                ce.param.key = -1;
+                ce.param.value = cp.Plain(static_cast<double>(pe.value));
+            }
+        };
         for (std::uint32_t i = 0; i < eventCount && noteDialect_ != 0; ++i) {
             const rgsdaw::audio::NoteEvent& e = events[i];
+            pushParamsUpTo(e.frame);
+            if (eventCount_ >= events_.size()) break;
             const bool on = e.kind == rgsdaw::audio::NoteEventKind::On;
             ClapEvent& ce = events_[eventCount_++];
             if (noteDialect_ == CLAP_NOTE_DIALECT_CLAP) {
@@ -208,6 +250,7 @@ public:
                 ce.midi.data[2] = static_cast<std::uint8_t>(vel);
             }
         }
+        pushParamsUpTo(0xFFFFFFFFu);
         float* inPtrs[2] = {in != nullptr ? in[0] : nullptr, in != nullptr ? in[inputChannels_ > 1 ? 1 : 0] : nullptr};
         clap_audio_buffer_t inBuffer{inPtrs, nullptr, std::max<std::uint32_t>(inputChannels_, 1), 0, 0};
         // Main output into out; extra ports into extraOut (as many as the DAW
@@ -373,6 +416,52 @@ public:
     }
 
 private:
+    // An automatable parameter, as the DAW indexes it.
+    struct ClapParam {
+        clap_id id = 0;
+        void* cookie = nullptr;
+        double min = 0.0, max = 1.0, def = 0.0;
+        bool stepped = false;
+        std::string name;
+        double Normalize(double plain) const { return max > min ? std::clamp((plain - min) / (max - min), 0.0, 1.0) : 0.0; }
+        double Plain(double normalized) const {
+            const double v = min + std::clamp(normalized, 0.0, 1.0) * (max - min);
+            return stepped ? std::round(v) : v;
+        }
+    };
+    const clap_plugin_params_t* ParamsExt() const {
+        return static_cast<const clap_plugin_params_t*>(plugin_->get_extension(plugin_, CLAP_EXT_PARAMS));
+    }
+    void ReadParams() {
+        clapParams_.clear();
+        paramById_.clear();
+        const auto* ext = ParamsExt();
+        if (ext == nullptr) return;
+        const std::uint32_t count = ext->count(plugin_);
+        for (std::uint32_t i = 0; i < count && clapParams_.size() < kMaxParams; ++i) {
+            clap_param_info_t info{};
+            if (!ext->get_info(plugin_, i, &info)) continue;
+            if ((info.flags & CLAP_PARAM_IS_AUTOMATABLE) == 0 || (info.flags & (CLAP_PARAM_IS_READONLY | CLAP_PARAM_IS_HIDDEN)) != 0) continue;
+            ClapParam p;
+            p.id = info.id;
+            p.cookie = info.cookie;
+            p.min = info.min_value;
+            p.max = info.max_value;
+            p.def = info.default_value;
+            p.stepped = (info.flags & CLAP_PARAM_IS_STEPPED) != 0;
+            p.name = info.module[0] != '\0' ? std::string(info.module) + " " + info.name : std::string(info.name);
+            paramById_.emplace_back(info.id, static_cast<std::uint32_t>(clapParams_.size()));
+            clapParams_.push_back(std::move(p));
+        }
+        std::sort(paramById_.begin(), paramById_.end());
+    }
+    // Audio or main thread, no allocation: the index of a param id, or -1.
+    int IndexOf(clap_id id) const noexcept {
+        const auto it = std::lower_bound(paramById_.begin(), paramById_.end(), std::pair<clap_id, std::uint32_t>{id, 0});
+        return it != paramById_.end() && it->first == id ? static_cast<int>(it->second) : -1;
+    }
+    static constexpr std::size_t kMaxParams = 4096;
+
     static ClapInstance* Self(const clap_host_t* h) { return static_cast<ClapInstance*>(h->host_data); }
     const clap_plugin_gui_t* Gui() const {
         return static_cast<const clap_plugin_gui_t*>(plugin_->get_extension(plugin_, CLAP_EXT_GUI));
@@ -387,7 +476,7 @@ private:
         if (std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT) == 0) return &self->fds_; // POSIX only (and Wine's POSIX side)
 #endif
         if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &self->gui_;
-        if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &self->params_;
+        if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &self->hostParams_;
         if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &self->latency_;
         if (std::strcmp(id, CLAP_EXT_STATE) == 0) return &self->state_;
         if (std::strcmp(id, CLAP_EXT_TAIL) == 0) return &self->tail_;
@@ -462,7 +551,7 @@ private:
     // request_flush: the plugin has parameter changes from its window to
     // hand over, which also means its settings changed. Our audio thread
     // processes continuously, so the changes arrive with the next block.
-    clap_host_params_t params_{[](const clap_host_t*, clap_param_rescan_flags) RGSDAW_LAMBDA_ABI {},
+    clap_host_params_t hostParams_{[](const clap_host_t*, clap_param_rescan_flags) RGSDAW_LAMBDA_ABI {},
                                [](const clap_host_t*, clap_id, clap_param_clear_flags) RGSDAW_LAMBDA_ABI {},
                                [](const clap_host_t* h) RGSDAW_LAMBDA_ABI { Self(h)->MarkChanged(); }};
     clap_host_state_t state_{[](const clap_host_t* h) RGSDAW_LAMBDA_ABI { Self(h)->MarkChanged(); }};
@@ -474,8 +563,9 @@ private:
     union ClapEvent {
         clap_event_note_t note;
         clap_event_midi_t midi;
+        clap_event_param_value_t param;
     };
-    std::array<ClapEvent, rgsdaw::audio::kMaxBlockEvents> events_{};
+    std::array<ClapEvent, rgsdaw::audio::kMaxBlockEvents + rgsdaw::audio::kMaxBlockParamEvents> events_{};
     std::uint32_t eventCount_ = 0;
     std::uint16_t noteDialect_ = 0; // 0: no note input
     clap_input_events_t inEvents_{this,
@@ -488,12 +578,22 @@ private:
                                   }};
     // Parameter changes the plugin reports while processing (automation from
     // its own window) mean its settings changed.
+    // It's also the "last tweaked" parameter.
     clap_output_events_t outEvents_{this, [](const clap_output_events_t* list, const clap_event_header_t* e) RGSDAW_LAMBDA_ABI {
                                         if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE) {
-                                            static_cast<ClapInstance*>(list->ctx)->MarkChanged();
+                                            auto* self = static_cast<ClapInstance*>(list->ctx);
+                                            self->MarkChanged();
+                                            const auto* pv = reinterpret_cast<const clap_event_param_value_t*>(e);
+                                            const int index = self->IndexOf(pv->param_id);
+                                            if (index >= 0) {
+                                                self->MarkTouched(static_cast<std::uint32_t>(index),
+                                                                  static_cast<float>(self->clapParams_[static_cast<std::size_t>(index)].Normalize(pv->value)));
+                                            }
                                         }
                                         return true;
                                     }};
+    std::vector<ClapParam> clapParams_;                              // automatable, in the DAW's order
+    std::vector<std::pair<clap_id, std::uint32_t>> paramById_;   // sorted by id
 
     HostLoop& loop_;
     clap_host_t host_{};

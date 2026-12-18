@@ -99,6 +99,8 @@ private:
     void OpenProject() override;
     void ToggleRecord() override;
     void ToggleMetronome() override;
+    bool HasLastTweaked() const override;
+    void AutomateLastTweaked() override;
     // MIDI keyboards (MidiNotes.cpp): which are connected (refreshed now and
     // then, it asks the audio server), and notes recorded from them.
     mutable std::vector<std::string> midiInputs_;
@@ -669,8 +671,22 @@ private:
         // keeps if the plugin has crashed.
         std::optional<model::PluginState> lastState;
         bool wasRunning = false; // PollPluginChanges: notices it starting
+        std::uint64_t touchSeq = 0; // PollPluginChanges: the last touch seen
     };
     std::map<std::uint64_t, PluginSlot> pluginSlots_; // by SlotKey
+    // The plugin parameter last moved in a plugin's window: its slot and index.
+    struct LastTweak {
+        std::uint64_t key = 0;
+        std::uint32_t index = 0;
+    };
+    std::optional<LastTweak> lastTweak_;
+#if RGSDAW_HAVE_PLUGINS
+    // The running plugin an automation clip's parameter belongs to, and that parameter.
+    std::shared_ptr<plugins::RemotePlugin> RemoteForAutomation(const model::Automation& a) const;
+    std::optional<plugins::PluginParam> PluginParamFor(const model::Automation& a) const;
+#endif
+    // A menu of a plugin's parameters to automate (slot key).
+    void PluginParamMenu(std::uint64_t key);
     // Settings of hosts that were stopped while the song stays open (a slot
     // deleted, or given another plugin): undo brings them back with them.
     std::map<std::uint64_t, model::PluginState> pluginStateCache_;

@@ -375,6 +375,25 @@ void DawApp::InsertMenu(model::InsertOwner owner, std::uint32_t slotId) {
     if (slot->IsPlugin() && InsertNeedsReload(owner, slotId)) {
         items.push_back({"Reload", "R", [this, owner, slotId] { ReloadInsert(owner, slotId); }});
     }
+    // Automation: one of its parameters onto a new Playlist track.
+    if (slot->IsPlugin()) {
+        items.push_back({"Automate a parameter...", "or move a knob in its window, then Ctrl+K \"last tweaked\"",
+                         [this, slotId] { PluginParamMenu(InsertKey(slotId)); }});
+    } else if (auto fx = EffectFor(slotId)) {
+        items.push_back({"Automate a parameter...", "or right-click one of its knobs", [this, slotId] {
+                             auto effect = EffectFor(slotId);
+                             if (!effect) return;
+                             std::vector<PickerItem> params;
+                             for (const dsp::ParamInfo& info : effect->Params()) {
+                                 const model::Automation a{model::AutomationTarget::EffectParam, slotId, info.id, {}};
+                                 params.push_back({info.name, "now " + AutomationValueText(a, ControlPosition(a)),
+                                                   [this, a] { CreateAutomationClip(a); }});
+                             }
+                             picker_.Open("Automate " + std::string(effect->Name()), std::move(params));
+                             SDL_StartTextInput(window_);
+                             DamageAll();
+                         }});
+    }
     items.push_back({"Remove " + label, "Shift+P", [this, owner, slotId, label] {
                          if (effectEditor_.open && !effectEditor_.sampler && effectEditor_.slotId == slotId) CloseEffectEditor();
                          undo_.Do(model::MakeRemoveInsert(undo_.Document(), owner, slotId, label));

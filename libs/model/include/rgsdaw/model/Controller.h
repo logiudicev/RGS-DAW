@@ -47,6 +47,10 @@ public:
     // Recording. ToggleRecord starts recording armed tracks, or stops.
     virtual void ToggleRecord() {}
     virtual void ToggleMetronome() {}
+    // Automation: whether a plugin parameter has been moved in a plugin's
+    // window (FL Studio's "last tweaked"), and making a clip for it.
+    virtual bool HasLastTweaked() const { return false; }
+    virtual void AutomateLastTweaked() {}
     virtual bool CanRecord() const { return false; }
     virtual void ChooseInputDevice() {}
     virtual bool HasAudioInput() const { return false; }
