@@ -149,6 +149,11 @@ void Engine::SwapInNewGraph() noexcept {
                         track.tailLeft = old.tailLeft; // a tail still ringing keeps ringing
                         track.lastMono = old.lastMono;
                         track.outputDelay.TakeOver(old.outputDelay); // compensation keeps its audio
+                        for (ExtraOutputNode& x : track.extraOutputs) {
+                            for (ExtraOutputNode& was : old.extraOutputs) {
+                                if (was.output == x.output && was.busIndex == x.busIndex) x.delay.TakeOver(was.delay);
+                            }
+                        }
                         track.scheduleChanged = track.schedule != old.schedule;
                         // Sends keep their ramp when they still go to the same bus.
                         for (SendNode& send : track.sends) {
@@ -221,6 +226,47 @@ bool Engine::RenderScheduledNotes(const TrackSchedule& s, double sampleRate, std
     }
     return any;
 }
+
+namespace {
+
+// A multi-output instrument's extra outputs, after Render: routed ones go
+// straight to their bus or Master through their compensation delay (muted
+// with the channel), the rest are mixed into the main output (mainL/R).
+void RouteExtraOutputs(RenderGraph& graph, TrackNode& track, float* masterL, float* masterR, float* mainL, float* mainR,
+                       std::uint32_t frames) noexcept RGSDAW_NONBLOCKING {
+    const std::uint32_t count = std::min(track.instrument->ExtraOutputCount(), kMaxExtraOutputs);
+    const float gain = track.muted ? 0.0f : 1.0f;
+    for (std::uint32_t o = 0; o < count; ++o) {
+        const float* l = track.instrument->ExtraOutput(o, 0);
+        const float* r = track.instrument->ExtraOutput(o, 1);
+        const std::int32_t route = o < track.extraRoute.size() ? track.extraRoute[o] : -1;
+        if (route < 0) {
+            if (l == nullptr) continue;
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                mainL[i] += l[i];
+                mainR[i] += r != nullptr ? r[i] : l[i];
+            }
+            continue;
+        }
+        ExtraOutputNode& x = track.extraOutputs[static_cast<std::size_t>(route)];
+        float* destL = masterL;
+        float* destR = masterR;
+        if (x.busIndex >= 0 && static_cast<std::size_t>(x.busIndex) < graph.buses.size()) {
+            destL = graph.buses[static_cast<std::size_t>(x.busIndex)].left.data();
+            destR = graph.buses[static_cast<std::size_t>(x.busIndex)].right.data();
+        }
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            // Silence still goes through the delay, so it stays in step.
+            float dl = l != nullptr ? l[i] * gain : 0.0f;
+            float dr = l != nullptr ? (r != nullptr ? r[i] : l[i]) * gain : 0.0f;
+            x.delay.Tick(dl, dr);
+            destL[i] += dl;
+            destR[i] += dr;
+        }
+    }
+}
+
+} // namespace
 
 bool Engine::RenderScheduledAudio(const TrackSchedule& s, const Clip* const* takes, std::size_t takeCount,
                                   double sampleRate, std::uint64_t position, std::uint32_t frames, float* outL,
@@ -296,6 +342,7 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
             // The instrument makes the channel's sound, every block, so its tails ring out.
             const std::uint32_t count = BuildInstrumentEvents(graph, track, position, frames, playing);
             track.instrument->Render(graph.events.data(), count, scratchL, scratchR, frames);
+            RouteExtraOutputs(graph, track, left, right, scratchL, scratchR, frames);
             audible = true;
             mono = false;
         } else if (track.schedule && playing && track.source == SourceKind::TestTone) {

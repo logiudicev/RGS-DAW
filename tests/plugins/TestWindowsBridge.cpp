@@ -238,16 +238,16 @@ TEST_CASE("Windows CLAP and VST3 plugins scan through the bridge, next to Linux 
     const auto result = ScanPlugins(Hosts(), {kLinuxClap, kWinClap, kWinVst3}, {}, 20000);
     CHECK(result.failures.empty());
     for (const auto& f : result.failures) MESSAGE(f.path << ": " << f.reason);
-    REQUIRE(result.plugins.size() == 13); // 5 Linux CLAP + 5 Windows CLAP + 3 Windows VST3
+    REQUIRE(result.plugins.size() == 15); // 6 Linux CLAP + 6 Windows CLAP + 3 Windows VST3
     int windowsInstruments = 0;
     for (const auto& p : result.plugins) {
         if (IsWindowsPlugin(p.path) && IsInstrument(p)) ++windowsInstruments;
     }
-    CHECK(windowsInstruments == 3);
-    CHECK(result.plugins[5].path == kWinClap);
-    CHECK(result.plugins[5].id == "com.squashedbuggames.test.gain");
-    CHECK(result.plugins[10].name == "RGS Test Gain VST3");
-    CHECK(result.plugins[12].id == "524753445653543353594E5400000003"); // same class id as the Linux build
+    CHECK(windowsInstruments == 4); // synth, MIDI synth, drum kit, VST3 synth
+    CHECK(result.plugins[6].path == kWinClap);
+    CHECK(result.plugins[6].id == "com.squashedbuggames.test.gain");
+    CHECK(result.plugins[12].name == "RGS Test Gain VST3");
+    CHECK(result.plugins[14].id == "524753445653543353594E5400000003"); // same class id as the Linux build
 }
 
 TEST_CASE("audio goes through a Windows CLAP effect with one block of latency") {
@@ -305,6 +305,44 @@ TEST_CASE("Windows instruments play note events at their frames (CLAP, MIDI-only
         auto plugin = LaunchRunning(kWinVst3, "524753445653543353594E5400000003");
         CheckNote(PlayNote(*plugin), 0.2f);
     }
+}
+
+TEST_CASE("a Windows multi-output instrument's outputs all come through the bridge, aligned") {
+    REQUIRE(PrefixReady());
+    LaunchInfo info{Hosts(), kWinClap, "com.squashedbuggames.test.drumkit", 48000.0, 256, {}};
+    info.extraOutputs = true;
+    std::string error;
+    auto plugin = RemotePlugin::Launch(info, [] {}, error);
+    REQUIRE_MESSAGE(plugin != nullptr, error);
+    REQUIRE(WaitFor([&] { return plugin->GetState() != RemotePlugin::State::Starting; }, 20s));
+    REQUIRE_MESSAGE(plugin->GetState() == RemotePlugin::State::Running, plugin->Message());
+    const auto outputs = plugin->Outputs();
+    REQUIRE(outputs.size() == 9);
+    CHECK(outputs[1].name == "Kick");
+    CHECK(outputs[7].name == "OH");
+    CHECK(outputs[7].channels == 2);
+    REQUIRE(plugin->ExtraOutputCount() == 8);
+    // Kick (key 36, output 0) and OH (key 49, output 6) hit at frame 1000.
+    constexpr std::uint32_t kFrames = 256;
+    std::vector<float> l(kFrames), r(kFrames), kick, oh, other;
+    for (std::uint32_t b = 0; b < 40; ++b) {
+        std::vector<rgsdaw::audio::NoteEvent> ev;
+        if (b == 1000 / kFrames) {
+            ev.push_back({1000 % kFrames, rgsdaw::audio::NoteEventKind::On, 36, 1.0f});
+            ev.push_back({1000 % kFrames, rgsdaw::audio::NoteEventKind::On, 49, 1.0f});
+        }
+        plugin->Render(ev.data(), static_cast<std::uint32_t>(ev.size()), l.data(), r.data(), kFrames);
+        kick.insert(kick.end(), plugin->ExtraOutput(0, 0), plugin->ExtraOutput(0, 0) + kFrames);
+        oh.insert(oh.end(), plugin->ExtraOutput(6, 1), plugin->ExtraOutput(6, 1) + kFrames);
+        other.insert(other.end(), plugin->ExtraOutput(1, 0), plugin->ExtraOutput(1, 0) + kFrames);
+        if (!WaitFor([&] { return plugin->AllSentBlocksDone(); }, 2s)) break;
+    }
+    const std::size_t at = 1000 + kFrames; // one block late, both outputs together
+    CHECK(Peak(kick, 0, at) == 0.0f);
+    CHECK(Peak(kick, at, at + 4800) == doctest::Approx(0.25f).epsilon(0.01));
+    CHECK(Peak(oh, 0, at) == 0.0f);
+    CHECK(Peak(oh, at, at + 4800) == doctest::Approx(0.25f).epsilon(0.01));
+    CHECK(Peak(other, 0, other.size()) == 0.0f); // the snare wasn't hit
 }
 
 TEST_CASE("a crashing Windows plugin is reported like a Linux one, with no Wine crash dialog") {

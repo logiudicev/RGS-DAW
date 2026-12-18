@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace plughost {
 
@@ -24,13 +25,24 @@ public:
     virtual std::string Name() const = 0;
     // 0 for instruments, 1 or 2 for effects.
     virtual std::uint32_t InputChannels() const = 0;
+    // Every audio output the plugin has, main first (a drum kit's "Main",
+    // "Kick", "Snare", "OH"...): its name and 1 (mono) or 2 channels. Valid
+    // after Load.
+    struct OutputInfo {
+        std::string name;
+        std::uint32_t channels = 2;
+    };
+    virtual std::vector<OutputInfo> Outputs() const { return {{"Main", 2}}; }
 
     // Audio thread.
     virtual bool StartProcessing() = 0;
-    // in: InputChannels() channels (may be null if 0); out: 2 channels.
-    // events: note events at frames inside this block, in frame order.
-    virtual void Process(float* const* in, float* const* out, std::uint32_t frames,
-                         const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount) = 0;
+    // in: InputChannels() channels (may be null if 0); out: 2 channels (the
+    // main output). extraOut: 2 channels for each of the first extraCount
+    // outputs after the main one (extraOut[2*i], extraOut[2*i + 1]); a mono
+    // output fills both. The plugin's outputs beyond those are processed and
+    // dropped. events: note events at frames inside this block, in frame order.
+    virtual void Process(float* const* in, float* const* out, float* const* extraOut, std::uint32_t extraCount,
+                         std::uint32_t frames, const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount) = 0;
     virtual void StopProcessing() = 0;
 
     // Main thread. Editor windows.

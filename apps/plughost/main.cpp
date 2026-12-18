@@ -96,6 +96,15 @@ public:
         plugin_->SetOnEditorClosed([this] { Reply({"editor", "closed"}); });
         latency_ = plugin_->LatencyFrames();
         tail_ = plugin_->TailFrames();
+        // Its outputs, main first: "outputs <name> <channels> <name> <channels> ...".
+        std::vector<std::string> outputs{"outputs"};
+        const auto pluginOutputs = plugin_->Outputs();
+        for (const auto& o : pluginOutputs) {
+            outputs.push_back(o.name);
+            outputs.push_back(std::to_string(o.channels));
+        }
+        pluginExtraOutputs_ = pluginOutputs.empty() ? 0u : static_cast<std::uint32_t>(pluginOutputs.size() - 1);
+        Reply(outputs);
         Reply({"ok", plugin_->Name(), std::to_string(latency_), std::to_string(tail_)});
 
         audioThread_.Start([this] { AudioLoop(); });
@@ -127,10 +136,24 @@ public:
     }
 
 private:
+    // The audio thread. Keep C++ objects with destructors out of this frame
+    // (and out of the plugin Process calls under it): in the Windows bridge,
+    // Wine can't unwind through such a frame, so a plugin crash never reaches
+    // our handler, the process hangs, and the DAW never hears of the crash.
     void AudioLoop() {
         bool started = false;
         std::uint32_t handled = 0;
         const std::uint32_t inputs = plugin_->InputChannels();
+        // Extra outputs: as many as both the plugin has and the block has room
+        // for (worked out in Run: no C++ objects with destructors in this frame,
+        // or Wine can't unwind through it to our crash handler).
+        const std::uint32_t extraCount = std::min<std::uint32_t>(
+            {shared_->extraOutputs, rgsdaw::audio::kMaxExtraOutputs, pluginExtraOutputs_});
+        float* extraPtrs[2][rgsdaw::audio::kMaxExtraOutputs * kChannels] = {};
+        for (std::uint32_t slot = 0; slot < 2 && extraCount > 0; ++slot) {
+            ExtraOutSlot* x = ExtraOut(*shared_, slot);
+            for (std::uint32_t c = 0; c < extraCount * kChannels; ++c) extraPtrs[slot][c] = x->samples[c];
+        }
         while (true) {
             const std::uint32_t requested = shared_->requestSeq.load(std::memory_order_acquire);
             if (shared_->stop.load(std::memory_order_acquire) != 0) break;
@@ -146,11 +169,12 @@ private:
             float* inPtrs[2] = {in.samples[0], in.samples[1]};
             float* outPtrs[2] = {out.samples[0], out.samples[1]};
             if (started) {
-                plugin_->Process(inputs > 0 ? inPtrs : nullptr, outPtrs, frames, in.events,
+                plugin_->Process(inputs > 0 ? inPtrs : nullptr, outPtrs, extraPtrs[slot], extraCount, frames, in.events,
                                  std::min<std::uint32_t>(in.eventCount, rgsdaw::audio::kMaxBlockEvents));
             } else {
                 std::memset(out.samples[0], 0, frames * sizeof(float));
                 std::memset(out.samples[1], 0, frames * sizeof(float));
+                for (std::uint32_t c = 0; c < extraCount * kChannels; ++c) std::memset(extraPtrs[slot][c], 0, frames * sizeof(float));
             }
             out.frames = frames;
             ++handled;
@@ -222,6 +246,7 @@ private:
     std::thread controlThread_; // Windows: reads the control pipe
     plughost::HostLoop loop_;
     std::unique_ptr<plughost::PluginInstance> plugin_;
+    std::uint32_t pluginExtraOutputs_ = 0; // the plugin's outputs after the main one
     std::uint32_t latency_ = 0; // last reported to the DAW
     std::uint32_t tail_ = 0;
     plughost::PluginThread audioThread_; // calls the plugin: a Wine thread in the Windows bridge
@@ -232,7 +257,17 @@ int HostMode(char** args) {
     auto handle = [](const char* text) { return std::strcmp(text, "-") == 0 ? ipc::kNone : ipc::ParseHandle(text); };
     ipc::Stream control(handle(args[1]), handle(args[2]));
     std::string error;
-    auto memory = ipc::SharedMemory::Open(handle(args[0]), sizeof(SharedAudio), error);
+    // "<handle>/<bytes>": the block's size (an instrument's has room for extra outputs).
+    const std::string memArg = args[0];
+    const auto slash = memArg.find('/');
+    const std::size_t bytes = slash == std::string::npos ? sizeof(SharedAudio)
+                                                         : static_cast<std::size_t>(std::strtoull(memArg.c_str() + slash + 1, nullptr, 10));
+    const std::string memHandle = memArg.substr(0, slash);
+    if (bytes < sizeof(SharedAudio)) {
+        WriteLine(control, JoinFields({"error", "plugin host: shared memory too small"}));
+        return 1;
+    }
+    auto memory = ipc::SharedMemory::Open(handle(memHandle.c_str()), bytes, error);
     if (!memory) {
         WriteLine(control, JoinFields({"error", "plugin host cannot map shared memory: " + error}));
         return 1;
@@ -240,6 +275,10 @@ int HostMode(char** args) {
     auto* shared = static_cast<SharedAudio*>(memory->Data());
     if (shared->magic != kSharedAudioMagic || shared->version != kSharedAudioVersion) {
         WriteLine(control, JoinFields({"error", "plugin host version mismatch"}));
+        return 1;
+    }
+    if (bytes < SharedAudioBytes(shared->extraOutputs)) {
+        WriteLine(control, JoinFields({"error", "plugin host: shared memory smaller than its outputs need"}));
         return 1;
     }
     Host host(shared, std::move(control), ipc::Signal::Open(handle(args[3])), ipc::Signal::Open(handle(args[4])));

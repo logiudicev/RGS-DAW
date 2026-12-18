@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 #include <limits>
 #include <map>
 #include <thread>
@@ -120,18 +121,41 @@ public:
         }
         name_ = plugin_->desc->name ? plugin_->desc->name : id;
         // Stereo main output required; the main input is optional (instruments).
+        // Every output port is on in CLAP: a drum kit's kick, snare, overheads...
+        // each gets a buffer; the first kMaxExtraOutputs after the main one go
+        // to the DAW, the rest to scratch.
         const auto* ports = static_cast<const clap_plugin_audio_ports_t*>(plugin_->get_extension(plugin_, CLAP_EXT_AUDIO_PORTS));
+        outputs_.assign(1, OutputInfo{"Main", 2});
+        portChannels_.assign(1, 2);
         if (ports != nullptr) {
             clap_audio_port_info_t info{};
             if (ports->count(plugin_, false) == 0 || !ports->get(plugin_, 0, false, &info) || info.channel_count != 2) {
                 error = "only plugins with a stereo output are supported in this version";
                 return false;
             }
+            if (info.name[0] != '\0') outputs_[0].name = info.name;
+            const std::uint32_t outCount = ports->count(plugin_, false);
+            for (std::uint32_t i = 1; i < outCount; ++i) {
+                clap_audio_port_info_t extra{};
+                if (!ports->get(plugin_, i, false, &extra)) extra.channel_count = 2;
+                const std::uint32_t channels = std::max<std::uint32_t>(1, extra.channel_count);
+                portChannels_.push_back(channels);
+                std::string portName = extra.name[0] != '\0' ? std::string(extra.name) : "Out " + std::to_string(i + 1);
+                outputs_.push_back({portName, std::min<std::uint32_t>(channels, 2)});
+            }
             inputChannels_ = 0;
             if (ports->count(plugin_, true) > 0 && ports->get(plugin_, 0, true, &info)) {
                 inputChannels_ = std::min<std::uint32_t>(info.channel_count, 2);
             }
         }
+        // Buffers for every output port, and pointer lists: set up once, not on the audio thread.
+        std::uint32_t scratchChannels = 0;
+        for (std::size_t i = 1; i < portChannels_.size(); ++i) scratchChannels += portChannels_[i];
+        scratch_.assign(static_cast<std::size_t>(scratchChannels) * maxFrames, 0.0f);
+        portPtrs_.clear();
+        for (std::uint32_t channels : portChannels_) portPtrs_.emplace_back(channels, nullptr);
+        outBuffers_.assign(portChannels_.size(), clap_audio_buffer_t{});
+        maxFrames_ = maxFrames;
         // Note input: CLAP note events when the plugin takes them, else MIDI.
         noteDialect_ = 0;
         if (const auto* notes = static_cast<const clap_plugin_note_ports_t*>(plugin_->get_extension(plugin_, CLAP_EXT_NOTE_PORTS));
@@ -158,8 +182,8 @@ public:
         return plugin_->start_processing(plugin_);
     }
 
-    void Process(float* const* in, float* const* out, std::uint32_t frames, const rgsdaw::audio::NoteEvent* events,
-                 std::uint32_t eventCount) override {
+    void Process(float* const* in, float* const* out, float* const* extraOut, std::uint32_t extraCount, std::uint32_t frames,
+                 const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount) override {
         eventCount_ = 0;
         for (std::uint32_t i = 0; i < eventCount && noteDialect_ != 0; ++i) {
             const rgsdaw::audio::NoteEvent& e = events[i];
@@ -185,21 +209,43 @@ public:
             }
         }
         float* inPtrs[2] = {in != nullptr ? in[0] : nullptr, in != nullptr ? in[inputChannels_ > 1 ? 1 : 0] : nullptr};
-        float* outPtrs[2] = {out[0], out[1]};
         clap_audio_buffer_t inBuffer{inPtrs, nullptr, std::max<std::uint32_t>(inputChannels_, 1), 0, 0};
-        clap_audio_buffer_t outBuffer{outPtrs, nullptr, 2, 0, 0};
+        // Main output into out; extra ports into extraOut (as many as the DAW
+        // takes), the rest into scratch.
+        std::size_t scratchAt = 0;
+        for (std::size_t p = 0; p < portChannels_.size(); ++p) {
+            auto& ptrs = portPtrs_[p];
+            const std::uint32_t channels = portChannels_[p];
+            for (std::uint32_t c = 0; c < channels; ++c) {
+                if (p == 0) {
+                    ptrs[c] = out[std::min<std::uint32_t>(c, 1)];
+                } else if (p - 1 < extraCount && c < 2) {
+                    ptrs[c] = extraOut[(p - 1) * 2 + c];
+                } else {
+                    ptrs[c] = scratch_.data() + scratchAt;
+                    scratchAt += maxFrames_;
+                }
+            }
+            outBuffers_[p] = clap_audio_buffer_t{ptrs.data(), nullptr, channels, 0, 0};
+        }
         clap_process_t process{};
         process.steady_time = steadyTime_;
         process.frames_count = frames;
         process.audio_inputs = inputChannels_ > 0 ? &inBuffer : nullptr;
         process.audio_inputs_count = inputChannels_ > 0 ? 1 : 0;
-        process.audio_outputs = &outBuffer;
-        process.audio_outputs_count = 1;
+        process.audio_outputs = outBuffers_.data();
+        process.audio_outputs_count = static_cast<std::uint32_t>(outBuffers_.size());
         process.in_events = &inEvents_;
         process.out_events = &outEvents_;
         plugin_->process(plugin_, &process);
+        // A mono extra output: its one channel into both.
+        for (std::uint32_t o = 0; o < extraCount && o + 1 < portChannels_.size(); ++o) {
+            if (portChannels_[o + 1] == 1) std::memcpy(extraOut[o * 2 + 1], extraOut[o * 2], frames * sizeof(float));
+        }
         steadyTime_ += frames;
     }
+
+    std::vector<OutputInfo> Outputs() const override { return outputs_; }
 
     void StopProcessing() override { plugin_->stop_processing(plugin_); }
 
@@ -455,6 +501,12 @@ private:
     const clap_plugin_t* plugin_ = nullptr;
     std::string name_;
     std::uint32_t inputChannels_ = 2;
+    std::vector<OutputInfo> outputs_;               // every output, main first (names as the plugin gives them)
+    std::vector<std::uint32_t> portChannels_;       // each output port's real channel count
+    std::vector<std::vector<float*>> portPtrs_;     // per port, its channel pointers for this block
+    std::vector<clap_audio_buffer_t> outBuffers_;   // one per output port
+    std::vector<float> scratch_;                    // outputs the DAW doesn't take
+    std::uint32_t maxFrames_ = 0;
     bool active_ = false;
     bool floating_ = false;
     bool embedded_ = false;

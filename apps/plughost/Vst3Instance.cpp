@@ -1,6 +1,8 @@
 // VST3 plugins in plughost, using the Steinberg VST3 SDK hosting helpers (MIT).
 
 #include "PluginInstance.h"
+
+#include "public.sdk/source/vst/utility/stringconvert.h"
 #include "Platform.h"
 
 #include "rgsdaw/plugins/Protocol.h"
@@ -22,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <map>
 
 
@@ -252,6 +255,14 @@ public:
         }
         if (!LoadController(factory, error)) return false;
         if (!SetupBuses(error)) return false;
+        // Buffers for every output bus: set up once, not on the audio thread.
+        maxFrames_ = maxFrames;
+        std::uint32_t scratchChannels = 0;
+        for (std::size_t b = 1; b < busChannels_.size(); ++b) scratchChannels += busChannels_[b];
+        scratch_.assign(static_cast<std::size_t>(scratchChannels) * maxFrames, 0.0f);
+        busPtrs_.clear();
+        for (std::uint32_t channels : busChannels_) busPtrs_.emplace_back(channels, nullptr);
+        outBuses_.assign(busChannels_.size(), Vst::AudioBusBuffers{});
 
         Vst::ProcessSetup setup{Vst::kRealtime, Vst::kSample32, static_cast<int32>(maxFrames), sampleRate};
         if (processor_->setupProcessing(setup) != kResultOk) {
@@ -275,16 +286,31 @@ public:
         return r == kResultOk || r == kNotImplemented;
     }
 
-    void Process(float* const* in, float* const* out, std::uint32_t frames, const rgsdaw::audio::NoteEvent* events,
-                 std::uint32_t eventCount) override {
+    void Process(float* const* in, float* const* out, float* const* extraOut, std::uint32_t extraCount, std::uint32_t frames,
+                 const rgsdaw::audio::NoteEvent* events, std::uint32_t eventCount) override {
         float* inPtrs[2] = {in != nullptr ? in[0] : nullptr, in != nullptr ? in[inputChannels_ > 1 ? 1 : 0] : nullptr};
-        float* outPtrs[2] = {out[0], out[1]};
         Vst::AudioBusBuffers inBus{};
         inBus.numChannels = static_cast<int32>(inputChannels_);
         inBus.channelBuffers32 = inPtrs;
-        Vst::AudioBusBuffers outBus{};
-        outBus.numChannels = 2;
-        outBus.channelBuffers32 = outPtrs;
+        // Main bus into out; extra buses into extraOut (as many as the DAW
+        // takes), the rest into scratch.
+        std::size_t scratchAt = 0;
+        for (std::size_t b = 0; b < busChannels_.size(); ++b) {
+            auto& ptrs = busPtrs_[b];
+            for (std::uint32_t c = 0; c < busChannels_[b]; ++c) {
+                if (b == 0) {
+                    ptrs[c] = out[std::min<std::uint32_t>(c, 1)];
+                } else if (b - 1 < extraCount && c < 2) {
+                    ptrs[c] = extraOut[(b - 1) * 2 + c];
+                } else {
+                    ptrs[c] = scratch_.data() + scratchAt;
+                    scratchAt += maxFrames_;
+                }
+            }
+            outBuses_[b] = Vst::AudioBusBuffers{};
+            outBuses_[b].numChannels = static_cast<int32>(busChannels_[b]);
+            outBuses_[b].channelBuffers32 = ptrs.data();
+        }
 
         inParams_.clearQueue();
         outParams_.clearQueue();
@@ -315,15 +341,21 @@ public:
         data.numSamples = static_cast<int32>(frames);
         data.numInputs = inputChannels_ > 0 ? 1 : 0;
         data.inputs = inputChannels_ > 0 ? &inBus : nullptr;
-        data.numOutputs = 1;
-        data.outputs = &outBus;
+        data.numOutputs = static_cast<int32>(outBuses_.size());
+        data.outputs = outBuses_.data();
         data.inputParameterChanges = &inParams_;
         data.outputParameterChanges = &outParams_;
         data.inputEvents = &inEvents_;
         data.outputEvents = &outEvents_;
         processor_->process(data);
         if (outParams_.getParameterCount() > 0) MarkChanged();
+        // A mono extra bus: its one channel into both.
+        for (std::uint32_t o = 0; o < extraCount && o + 1 < busChannels_.size(); ++o) {
+            if (busChannels_[o + 1] == 1) std::memcpy(extraOut[o * 2 + 1], extraOut[o * 2], frames * sizeof(float));
+        }
     }
+
+    std::vector<OutputInfo> Outputs() const override { return outputs_; }
 
     void StopProcessing() override { processor_->setProcessing(false); }
 
@@ -477,8 +509,16 @@ private:
             error = "only plugins with a stereo output are supported in this version";
             return false;
         }
+        // Every output bus keeps its own layout (a drum kit's mono kick, stereo
+        // overheads): ask for that, the main bus stereo.
         std::vector<Vst::SpeakerArrangement> inArr(static_cast<std::size_t>(ins), Vst::SpeakerArr::kStereo);
         std::vector<Vst::SpeakerArrangement> outArr(static_cast<std::size_t>(outs), Vst::SpeakerArr::kStereo);
+        for (int32 b = 1; b < outs; ++b) {
+            Vst::BusInfo bi{};
+            if (component_->getBusInfo(Vst::kAudio, Vst::kOutput, b, bi) == kResultOk && bi.channelCount == 1) {
+                outArr[static_cast<std::size_t>(b)] = Vst::SpeakerArr::kMono;
+            }
+        }
         processor_->setBusArrangements(inArr.data(), ins, outArr.data(), outs);
         Vst::BusInfo info{};
         component_->getBusInfo(Vst::kAudio, Vst::kOutput, 0, info);
@@ -486,7 +526,20 @@ private:
             error = "only plugins with a stereo output are supported in this version";
             return false;
         }
-        component_->activateBus(Vst::kAudio, Vst::kOutput, 0, true);
+        // All output buses on, each with its name and channel count (after the
+        // arrangement, which may have changed them).
+        outputs_.clear();
+        busChannels_.clear();
+        for (int32 b = 0; b < outs; ++b) {
+            Vst::BusInfo bi{};
+            component_->getBusInfo(Vst::kAudio, Vst::kOutput, b, bi);
+            const auto channels = static_cast<std::uint32_t>(std::max<int32>(1, bi.channelCount));
+            std::string busName = Steinberg::Vst::StringConvert::convert(bi.name);
+            if (busName.empty()) busName = b == 0 ? "Main" : "Out " + std::to_string(b + 1);
+            outputs_.push_back({busName, std::min<std::uint32_t>(channels, 2)});
+            busChannels_.push_back(channels);
+            component_->activateBus(Vst::kAudio, Vst::kOutput, b, true);
+        }
         hasEventInput_ = component_->getBusCount(Vst::kEvent, Vst::kInput) > 0;
         if (hasEventInput_) component_->activateBus(Vst::kEvent, Vst::kInput, 0, true);
         inputChannels_ = 0;
@@ -511,6 +564,12 @@ private:
     bool active_ = false;
     std::string name_;
     std::uint32_t inputChannels_ = 2;
+    std::vector<OutputInfo> outputs_;              // every output bus, main first
+    std::vector<std::uint32_t> busChannels_;       // each output bus's channel count
+    std::vector<std::vector<float*>> busPtrs_;     // per bus, its channel pointers for this block
+    std::vector<Vst::AudioBusBuffers> outBuses_;   // one per output bus
+    std::vector<float> scratch_;                   // buses the DAW doesn't take
+    std::uint32_t maxFrames_ = 0;
     Vst::ParameterChanges inParams_{64}; // preallocated: edits from the window never allocate in Process
     Vst::ParameterChanges outParams_;
     bool hasEventInput_ = false;

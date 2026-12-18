@@ -35,6 +35,12 @@ void RenderGraph::CompensateLatency() {
         for (const SendNode& s : t.sends) {
             if (toBus(s.busIndex)) busIn[static_cast<std::size_t>(s.busIndex)] = std::max(busIn[static_cast<std::size_t>(s.busIndex)], lat);
         }
+        // A routed extra output skips the channel's inserts: only the instrument is in its path.
+        const std::uint32_t instLat = t.instrument ? Sane(t.instrument->LatencyAt(block), sampleRate) : 0;
+        for (const ExtraOutputNode& x : t.extraOutputs) {
+            if (toBus(x.busIndex)) busIn[static_cast<std::size_t>(x.busIndex)] = std::max(busIn[static_cast<std::size_t>(x.busIndex)], instLat);
+            else masterIn = std::max(masterIn, instLat);
+        }
     }
     for (std::size_t b = 0; b < buses.size(); ++b) {
         BusNode& bus = buses[b];
@@ -54,6 +60,10 @@ void RenderGraph::CompensateLatency() {
         t.outputDelay.Resize(meet - t.latency);
         for (SendNode& s : t.sends) {
             s.delay.Resize(toBus(s.busIndex) ? busIn[static_cast<std::size_t>(s.busIndex)] - t.latency : 0);
+        }
+        const std::uint32_t instLat = t.instrument ? Sane(t.instrument->LatencyAt(block), sampleRate) : 0;
+        for (ExtraOutputNode& x : t.extraOutputs) {
+            x.delay.Resize((toBus(x.busIndex) ? busIn[static_cast<std::size_t>(x.busIndex)] : masterIn) - instLat);
         }
     }
     for (std::size_t b = 0; b < buses.size(); ++b) {

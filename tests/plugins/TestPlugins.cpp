@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <algorithm>
@@ -462,11 +463,140 @@ const clap_plugin_t* CreateLatency(const clap_host_t* host) {
     return &self->plugin;
 }
 
+// --- Drum kit: a multi-output instrument --------------------------------------
+// A main output and 8 named ones, like a drum plugin's kit pieces. A piece's
+// key plays its own pitch at 0.25 for kKitHitFrames on its own output only
+// (stereo pieces in both channels); the main output stays silent, so every
+// sound is somewhere a test can find it.
+
+const clap_plugin_descriptor_t kKitDesc = {
+    CLAP_VERSION_INIT, "com.squashedbuggames.test.drumkit", "RGS Test Drum Kit", "Squashed Bug Games", "", "", "",
+    "1.0.0", "Eight kit pieces, each on its own output", kInstrumentFeatures};
+
+struct KitPiece {
+    const char* name;
+    std::uint32_t channels;
+    int key;
+    double hz;
+};
+constexpr KitPiece kKitPieces[] = {{"Kick", 1, 36, 60.0},  {"Snare", 1, 38, 200.0}, {"Tom 1", 1, 48, 120.0},
+                                   {"Tom 2", 1, 45, 90.0}, {"Hats", 1, 42, 3000.0}, {"Ride", 2, 51, 1500.0},
+                                   {"OH", 2, 49, 700.0},   {"Room", 2, 47, 450.0}};
+constexpr std::uint32_t kKitOutputs = 8;
+constexpr std::uint32_t kKitHitFrames = 4800;
+
+struct Kit {
+    clap_plugin_t plugin{};
+    const clap_host_t* host = nullptr;
+    double sampleRate = 48000.0;
+    std::uint32_t left[kKitOutputs]{}; // frames still to play
+    double phase[kKitOutputs]{};
+};
+
+Kit* KitOf(const clap_plugin_t* p) { return static_cast<Kit*>(p->plugin_data); }
+
+std::uint32_t KitAudioCount(const clap_plugin_t*, bool isInput) { return isInput ? 0 : 1 + kKitOutputs; }
+bool KitAudioGet(const clap_plugin_t*, std::uint32_t index, bool isInput, clap_audio_port_info_t* info) {
+    if (isInput || index > kKitOutputs) return false;
+    info->id = index;
+    info->flags = index == 0 ? CLAP_AUDIO_PORT_IS_MAIN : 0;
+    info->channel_count = index == 0 ? 2 : kKitPieces[index - 1].channels;
+    info->port_type = info->channel_count == 2 ? CLAP_PORT_STEREO : CLAP_PORT_MONO;
+    info->in_place_pair = CLAP_INVALID_ID;
+    std::snprintf(info->name, sizeof(info->name), "%s", index == 0 ? "Main" : kKitPieces[index - 1].name);
+    return true;
+}
+const clap_plugin_audio_ports_t kKitPorts = {KitAudioCount, KitAudioGet};
+
+void KitHit(Kit* k, int key) {
+    for (std::uint32_t i = 0; i < kKitOutputs; ++i) {
+        if (kKitPieces[i].key == key) {
+            k->left[i] = kKitHitFrames;
+            k->phase[i] = 0.0;
+        }
+    }
+}
+
+void KitRender(Kit* k, const clap_process_t* process, std::uint32_t from, std::uint32_t to) {
+    for (std::uint32_t i = 0; i < kKitOutputs; ++i) {
+        const clap_audio_buffer_t& out = process->audio_outputs[i + 1];
+        const double step = 2.0 * 3.141592653589793 * kKitPieces[i].hz / k->sampleRate;
+        for (std::uint32_t f = from; f < to && k->left[i] > 0; ++f, --k->left[i]) {
+            const float v = 0.25f * static_cast<float>(std::sin(k->phase[i]));
+            k->phase[i] += step;
+            for (std::uint32_t c = 0; c < out.channel_count; ++c) out.data32[c][f] = v;
+        }
+    }
+}
+
+clap_process_status KitProcess(const clap_plugin_t* p, const clap_process_t* process) {
+    Kit* k = KitOf(p);
+    const std::uint32_t frames = process->frames_count;
+    for (std::uint32_t port = 0; port < process->audio_outputs_count; ++port) {
+        const clap_audio_buffer_t& out = process->audio_outputs[port];
+        for (std::uint32_t c = 0; c < out.channel_count; ++c) std::memset(out.data32[c], 0, frames * sizeof(float));
+    }
+    if (process->audio_outputs_count < 1 + kKitOutputs) return CLAP_PROCESS_ERROR; // a host must give every port a buffer
+    std::uint32_t at = 0;
+    const std::uint32_t count = process->in_events->size(process->in_events);
+    for (std::uint32_t e = 0; e < count; ++e) {
+        const clap_event_header_t* h = process->in_events->get(process->in_events, e);
+        const std::uint32_t when = std::min(h->time, frames);
+        KitRender(k, process, at, when);
+        at = when;
+        if (h->space_id != CLAP_CORE_EVENT_SPACE_ID) continue;
+        if (h->type == CLAP_EVENT_NOTE_ON) {
+            KitHit(k, reinterpret_cast<const clap_event_note_t*>(h)->key);
+        } else if (h->type == CLAP_EVENT_MIDI) {
+            const auto* m = reinterpret_cast<const clap_event_midi_t*>(h);
+            if ((m->data[0] & 0xF0) == 0x90 && m->data[2] > 0) KitHit(k, m->data[1]);
+        }
+    }
+    KitRender(k, process, at, frames);
+    return CLAP_PROCESS_CONTINUE;
+}
+
+std::uint32_t KitNoteCount(const clap_plugin_t*, bool isInput) { return isInput ? 1 : 0; }
+bool KitNoteGet(const clap_plugin_t*, std::uint32_t index, bool isInput, clap_note_port_info_t* info) {
+    if (!isInput || index != 0) return false;
+    info->id = 0;
+    info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+    info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+    std::strncpy(info->name, "Notes", sizeof(info->name));
+    return true;
+}
+const clap_plugin_note_ports_t kKitNotePorts = {KitNoteCount, KitNoteGet};
+
+const clap_plugin_t* CreateKit(const clap_host_t* host) {
+    auto* self = new Kit();
+    self->host = host;
+    self->plugin.desc = &kKitDesc;
+    self->plugin.plugin_data = self;
+    self->plugin.init = [](const clap_plugin_t*) { return true; };
+    self->plugin.destroy = [](const clap_plugin_t* p) { delete KitOf(p); };
+    self->plugin.activate = [](const clap_plugin_t* p, double rate, std::uint32_t, std::uint32_t) {
+        KitOf(p)->sampleRate = rate;
+        return true;
+    };
+    self->plugin.deactivate = [](const clap_plugin_t*) {};
+    self->plugin.start_processing = [](const clap_plugin_t*) { return true; };
+    self->plugin.stop_processing = [](const clap_plugin_t*) {};
+    self->plugin.reset = [](const clap_plugin_t*) {};
+    self->plugin.process = KitProcess;
+    self->plugin.get_extension = [](const clap_plugin_t*, const char* id) -> const void* {
+        if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &kKitPorts;
+        if (std::strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &kKitNotePorts;
+        return nullptr;
+    };
+    self->plugin.on_main_thread = [](const clap_plugin_t*) {};
+    return &self->plugin;
+}
+
 const clap_plugin_factory_t kFactory = {
-    [](const clap_plugin_factory_t*) -> std::uint32_t { return 5; },
+    [](const clap_plugin_factory_t*) -> std::uint32_t { return 6; },
     [](const clap_plugin_factory_t*, std::uint32_t index) -> const clap_plugin_descriptor_t* {
-        const clap_plugin_descriptor_t* all[] = {&kGainDesc, &kCrashDesc, &kSynthDesc, &kMidiSynthDesc, &kLatencyDesc};
-        return index < 5 ? all[index] : nullptr;
+        const clap_plugin_descriptor_t* all[] = {&kGainDesc, &kCrashDesc, &kSynthDesc, &kMidiSynthDesc, &kLatencyDesc, &kKitDesc};
+        return index < 6 ? all[index] : nullptr;
     },
     [](const clap_plugin_factory_t*, const clap_host_t* host, const char* id) -> const clap_plugin_t* {
         if (std::strcmp(id, kGainDesc.id) == 0) return Create(&kGainDesc, host, false);
@@ -474,6 +604,7 @@ const clap_plugin_factory_t kFactory = {
         if (std::strcmp(id, kSynthDesc.id) == 0) return CreateSynth(&kSynthDesc, host, false);
         if (std::strcmp(id, kMidiSynthDesc.id) == 0) return CreateSynth(&kMidiSynthDesc, host, true);
         if (std::strcmp(id, kLatencyDesc.id) == 0) return CreateLatency(host);
+        if (std::strcmp(id, kKitDesc.id) == 0) return CreateKit(host);
         return nullptr;
     }};
 

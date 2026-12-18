@@ -192,9 +192,11 @@ TEST_CASE("scans a plugin file out of process and caches the result") {
     const fs::path cache = fs::temp_directory_path() / "rgsdaw-test-plugin-cache.tsv";
     fs::remove(cache);
     const auto first = ScanPlugins(RGSDAW_PLUGHOST, {kPluginFile}, cache, 5000);
-    REQUIRE(first.plugins.size() == 5);
+    REQUIRE(first.plugins.size() == 6);
     CHECK(first.failures.empty());
     CHECK(first.filesScanned == 1);
+    CHECK(first.plugins[5].name == "RGS Test Drum Kit");
+    CHECK(IsInstrument(first.plugins[5]));
     CHECK(IsInstrument(first.plugins[2]));
     CHECK(IsInstrument(first.plugins[3]));
     CHECK_FALSE(IsInstrument(first.plugins[0]));
@@ -206,7 +208,7 @@ TEST_CASE("scans a plugin file out of process and caches the result") {
     const auto second = ScanPlugins(RGSDAW_PLUGHOST, {kPluginFile}, cache, 5000);
     CHECK(second.filesCached == 1);
     CHECK(second.filesScanned == 0);
-    REQUIRE(second.plugins.size() == 5);
+    REQUIRE(second.plugins.size() == 6);
     CHECK(second.plugins[1].id == kCrashId);
     fs::remove(cache);
 }
@@ -218,7 +220,7 @@ TEST_CASE("a plugin that crashes or hangs while loading is reported, not fatal")
                                      kPluginFile},
                                     {}, 1000);
     const auto elapsed = std::chrono::steady_clock::now() - start;
-    CHECK(result.plugins.size() == 5); // the good file still scans
+    CHECK(result.plugins.size() == 6); // the good file still scans
     REQUIRE(result.failures.size() == 2);
     CHECK(result.failures[0].reason.find("crashed") != std::string::npos);
     CHECK(result.failures[1].reason.find("timed out") != std::string::npos);
@@ -631,6 +633,113 @@ TEST_CASE("macOS: a VST3 plugin's editor opens as a Cocoa window of the host, an
     CheckMacWindowOpens(kVst3SynthId, kVst3Bundle, "RGS-Test-Synth-VST3");
 }
 #endif
+
+namespace {
+constexpr const char* kKitId = "com.squashedbuggames.test.drumkit";
+struct KitPieceInfo {
+    const char* name;
+    std::uint32_t channels;
+    std::uint8_t key;
+    double hz;
+};
+// As the test kit declares them (tests/plugins/TestPlugins.cpp).
+constexpr KitPieceInfo kKit[] = {{"Kick", 1, 36, 60.0},  {"Snare", 1, 38, 200.0}, {"Tom 1", 1, 48, 120.0},
+                                 {"Tom 2", 1, 45, 90.0}, {"Hats", 1, 42, 3000.0}, {"Ride", 2, 51, 1500.0},
+                                 {"OH", 2, 49, 700.0},   {"Room", 2, 47, 450.0}};
+
+std::shared_ptr<RemotePlugin> LaunchKit(std::atomic<int>& changes, bool extraOutputs) {
+    LaunchInfo info{RGSDAW_PLUGHOST, kPluginFile, kKitId, 48000.0, 256, {}};
+    info.extraOutputs = extraOutputs;
+    std::string error;
+    auto plugin = RemotePlugin::Launch(info, [&] { ++changes; }, error);
+    REQUIRE_MESSAGE(plugin != nullptr, error);
+    REQUIRE(WaitFor([&] { return plugin->GetState() != RemotePlugin::State::Starting; }, 10s));
+    REQUIRE_MESSAGE(plugin->GetState() == RemotePlugin::State::Running, plugin->Message());
+    return plugin;
+}
+
+// Hits every piece at frame `hit`, renders `blocks` blocks, and returns the
+// main output's left channel and every extra output's channels.
+struct KitRun {
+    std::vector<float> mainL, mainR;
+    std::vector<std::vector<float>> extra[2]; // [channel][output]
+};
+KitRun HitAll(RemotePlugin& plugin, std::uint32_t blocks, std::uint32_t frames, std::uint64_t hit) {
+    KitRun run;
+    const std::uint32_t outs = plugin.ExtraOutputCount();
+    for (auto& ch : run.extra) ch.assign(outs, {});
+    std::vector<float> l(frames), r(frames);
+    for (std::uint32_t b = 0; b < blocks; ++b) {
+        const std::uint64_t start = std::uint64_t{b} * frames;
+        std::vector<rgsdaw::audio::NoteEvent> ev;
+        if (hit >= start && hit < start + frames) {
+            for (const KitPieceInfo& k : kKit) ev.push_back({static_cast<std::uint32_t>(hit - start), rgsdaw::audio::NoteEventKind::On, k.key, 1.0f});
+        }
+        plugin.Render(ev.data(), static_cast<std::uint32_t>(ev.size()), l.data(), r.data(), frames);
+        run.mainL.insert(run.mainL.end(), l.begin(), l.end());
+        run.mainR.insert(run.mainR.end(), r.begin(), r.end());
+        for (std::uint32_t o = 0; o < outs; ++o) {
+            for (std::uint32_t c = 0; c < 2; ++c) {
+                const float* x = plugin.ExtraOutput(o, c);
+                REQUIRE(x != nullptr);
+                run.extra[c][o].insert(run.extra[c][o].end(), x, x + frames);
+            }
+        }
+        if (!WaitFor([&] { return plugin.AllSentBlocksDone(); }, 1s)) break;
+    }
+    return run;
+}
+} // namespace
+
+TEST_CASE("a multi-output instrument reports every output with its name, main first") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchKit(changes, true);
+    const auto outputs = plugin->Outputs();
+    REQUIRE(outputs.size() == 9);
+    CHECK(outputs[0].name == "Main");
+    CHECK(outputs[0].channels == 2);
+    for (std::size_t i = 0; i < 8; ++i) {
+        CAPTURE(i);
+        CHECK(outputs[i + 1].name == kKit[i].name);
+        CHECK(outputs[i + 1].channels == kKit[i].channels);
+    }
+    CHECK(plugin->ExtraOutputCount() == 8);
+}
+
+TEST_CASE("each kit piece arrives on its own output, all one block late together, nothing dropped") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchKit(changes, true);
+    constexpr std::uint32_t kFrames = 256;
+    constexpr std::uint64_t kHit = 1000;
+    const KitRun run = HitAll(*plugin, 40, kFrames, kHit);
+    const std::size_t at = kHit + kFrames; // one block late, like every sandboxed plugin
+    CHECK(Peak(run.mainL, 0, run.mainL.size()) == 0.0f); // the kit's main output is silent
+    for (std::uint32_t o = 0; o < 8; ++o) {
+        CAPTURE(kKit[o].name);
+        const auto& l = run.extra[0][o];
+        const auto& r = run.extra[1][o];
+        CHECK(Peak(l, 0, at) == 0.0f);                       // nothing before the hit (+ latency)
+        CHECK(l[at] == 0.0f);                                // a sine starts at 0...
+        CHECK(Peak(l, at, at + 64) > 0.0f);                  // ...and is sounding right after
+        CHECK(Peak(l, at, at + 4800) == doctest::Approx(0.25f).epsilon(0.01));
+        CHECK(Peak(l, at + 4800, l.size()) == 0.0f);         // exactly as long as the hit
+        CHECK(std::fabs(Hz(l, at, at + 4800) - kKit[o].hz) <= 12.0); // zero crossings over 0.1 s: 10 Hz steps
+        CHECK(l == r);                                       // a mono piece fills both channels
+        // Every frame the plugin produced came through: same energy as the kit made.
+        double energy = 0.0;
+        for (float v : l) energy += static_cast<double>(v) * static_cast<double>(v);
+        CHECK(energy == doctest::Approx(4800 * 0.25 * 0.25 / 2.0).epsilon(0.02));
+    }
+    CHECK(plugin->LateBlocks() == 0);
+}
+
+TEST_CASE("an effect slot leaves no room for extra outputs: the instrument still plays, its extras fall away") {
+    std::atomic<int> changes{0};
+    auto plugin = LaunchKit(changes, false);
+    CHECK(plugin->Outputs().size() == 9); // still reported, e.g. for the Mixer to offer
+    CHECK(plugin->ExtraOutputCount() == 0);
+    CHECK(plugin->ExtraOutput(0, 0) == nullptr);
+}
 
 TEST_CASE("an instrument plays note events at their frames (CLAP note events)") {
     std::atomic<int> changes{0};

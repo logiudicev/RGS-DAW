@@ -32,7 +32,9 @@ bool StartsWithMz(const fs::path& file) {
 std::vector<std::string> WineEnvironment(const PluginHosts& hosts) {
     return {
         "WINEPREFIX=" + hosts.winePrefix,
-        "WINEDEBUG=-all",
+        // RGSDAW_WINEDEBUG_TRACE set: Wine logs exception handling (finding why a
+        // plugin crash wasn't reported); otherwise Wine stays quiet.
+        std::getenv("RGSDAW_WINEDEBUG_TRACE") ? std::string("WINEDEBUG=+seh") : std::string("WINEDEBUG=-all"),
         // No Mono or Gecko install prompts when Wine creates the prefix.
         "WINEDLLOVERRIDES=mscoree,mshtml=",
     };

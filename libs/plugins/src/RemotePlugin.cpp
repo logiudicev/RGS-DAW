@@ -25,14 +25,19 @@ std::shared_ptr<RemotePlugin> RemotePlugin::Launch(const LaunchInfo& info, std::
     std::shared_ptr<RemotePlugin> plugin(new RemotePlugin());
     plugin->info_ = info;
     plugin->onChange_ = std::move(onChange);
-    plugin->fifoL_.assign(kFifoFrames, 0.0f);
-    plugin->fifoR_.assign(kFifoFrames, 0.0f);
+    plugin->extraRoom_ = info.extraOutputs ? audio::kMaxExtraOutputs : 0;
+    plugin->fifoChannels_ = kChannels * (1 + plugin->extraRoom_);
+    plugin->fifo_.assign(static_cast<std::size_t>(plugin->fifoChannels_) * kFifoFrames, 0.0f);
+    plugin->extraBuf_.assign(static_cast<std::size_t>(plugin->extraRoom_) * kChannels, std::vector<float>(kMaxBlockFrames, 0.0f));
     plugin->SetBlockFrames(info.blockFrames > 0 ? info.blockFrames : info.maxFrames);
 
-    // Shared audio block, the two wake-up signals and the control connection.
-    plugin->memory_ = ipc::SharedMemory::Create(sizeof(SharedAudio), error);
+    // Shared audio block (with room for an instrument's extra outputs), the
+    // two wake-up signals and the control connection.
+    const std::size_t bytes = SharedAudioBytes(plugin->extraRoom_);
+    plugin->memory_ = ipc::SharedMemory::Create(bytes, error);
     if (!plugin->memory_) return nullptr;
     plugin->shared_ = new (plugin->memory_->Data()) SharedAudio();
+    plugin->shared_->extraOutputs = plugin->extraRoom_;
     plugin->request_ = ipc::Signal::Create(error);
     plugin->done_ = ipc::Signal::Create(error);
     if (!plugin->request_ || !plugin->done_) return nullptr;
@@ -52,7 +57,8 @@ std::shared_ptr<RemotePlugin> RemotePlugin::Launch(const LaunchInfo& info, std::
         spawn.inherit.push_back(h);
         return ipc::HandleText(ipc::ChildHandle(spawn, spawn.inherit.size() - 1));
     };
-    const std::vector<std::string> hostArgs{"--host", pass(plugin->memory_->Handle()), pass(conn.childRead), pass(conn.childWrite),
+    // The memory's handle carries its size: "<handle>/<bytes>".
+    const std::vector<std::string> hostArgs{"--host", pass(plugin->memory_->Handle()) + "/" + std::to_string(bytes), pass(conn.childRead), pass(conn.childWrite),
                                             pass(plugin->request_->ChildHandle()), pass(plugin->done_->ChildHandle())};
     HostCommand cmd = HostCommandFor(info.hosts, info.pluginPath, hostArgs);
     auto closeChildEnds = [&] {
@@ -204,7 +210,23 @@ bool RemotePlugin::LoadState(const std::string& bytes, std::string& error, int t
 void RemotePlugin::Watch() {
     LineReader reader(control_);
     std::string line;
-    if (reader.ReadLine(line, kLoadTimeoutMs)) {
+    bool answered = reader.ReadLine(line, kLoadTimeoutMs);
+    // The plugin's outputs come just before "ok": "outputs <name> <channels> ...".
+    if (answered && SplitFields(line)[0] == "outputs") {
+        const auto fields = SplitFields(line);
+        std::vector<PluginOutput> outputs;
+        for (std::size_t i = 1; i + 1 < fields.size(); i += 2) {
+            outputs.push_back({fields[i], std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(fields[i + 1].c_str())), 1, 2)});
+        }
+        const auto extra = outputs.empty() ? 0u : static_cast<std::uint32_t>(outputs.size() - 1);
+        {
+            std::lock_guard lock(messageMutex_);
+            outputs_ = std::move(outputs);
+        }
+        extraCount_.store(std::min(extra, extraRoom_), std::memory_order_release);
+        answered = reader.ReadLine(line, kLoadTimeoutMs);
+    }
+    if (answered) {
         const auto fields = SplitFields(line);
         if (fields[0] == "ok" && fields.size() >= 2) {
             {
@@ -292,25 +314,36 @@ bool RemotePlugin::WaitForHost(int timeoutMs) noexcept {
     return true;
 }
 
-void RemotePlugin::FifoPush(const float* l, const float* r, std::uint32_t n) noexcept {
+void RemotePlugin::FifoPush(const float* const* channels, std::uint32_t n) noexcept {
     n = std::min(n, kFifoFrames - fifoSize_);
-    for (std::uint32_t i = 0; i < n; ++i) {
-        const std::uint32_t at = (fifoRead_ + fifoSize_ + i) % kFifoFrames;
-        fifoL_[at] = l != nullptr ? l[i] : 0.0f;
-        fifoR_[at] = r != nullptr ? r[i] : 0.0f;
+    for (std::uint32_t c = 0; c < fifoChannels_; ++c) {
+        const float* src = channels != nullptr ? channels[c] : nullptr;
+        float* q = fifo_.data() + static_cast<std::size_t>(c) * kFifoFrames;
+        for (std::uint32_t i = 0; i < n; ++i) q[(fifoRead_ + fifoSize_ + i) % kFifoFrames] = src != nullptr ? src[i] : 0.0f;
     }
     fifoSize_ += n;
 }
 
-void RemotePlugin::FifoPop(float* l, float* r, std::uint32_t n) noexcept {
+void RemotePlugin::FifoPop(float* const* channels, std::uint32_t n) noexcept {
     const std::uint32_t have = std::min(n, fifoSize_);
-    for (std::uint32_t i = 0; i < have; ++i) {
-        l[i] = fifoL_[fifoRead_];
-        r[i] = fifoR_[fifoRead_];
-        fifoRead_ = (fifoRead_ + 1) % kFifoFrames;
+    for (std::uint32_t c = 0; c < fifoChannels_; ++c) {
+        float* dst = channels[c];
+        const float* q = fifo_.data() + static_cast<std::size_t>(c) * kFifoFrames;
+        for (std::uint32_t i = 0; i < have; ++i) dst[i] = q[(fifoRead_ + i) % kFifoFrames];
+        for (std::uint32_t i = have; i < n; ++i) dst[i] = 0.0f; // calls longer than BlockFrames
     }
+    fifoRead_ = (fifoRead_ + have) % kFifoFrames;
     fifoSize_ -= have;
-    for (std::uint32_t i = have; i < n; ++i) l[i] = r[i] = 0.0f; // calls longer than BlockFrames
+}
+
+const float* RemotePlugin::ExtraOutput(std::uint32_t output, std::uint32_t channel) const noexcept {
+    if (output >= extraCount_.load(std::memory_order_acquire) || channel > 1) return nullptr;
+    return extraBuf_[output * kChannels + channel].data();
+}
+
+std::vector<PluginOutput> RemotePlugin::Outputs() const {
+    std::lock_guard lock(messageMutex_);
+    return outputs_;
 }
 
 void RemotePlugin::Exchange(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
@@ -321,7 +354,7 @@ void RemotePlugin::Exchange(const audio::NoteEvent* events, std::uint32_t count,
         fifoLatency_ = latency;
         fifoRead_ = 0;
         fifoSize_ = 0;
-        FifoPush(nullptr, nullptr, latency);
+        FifoPush(nullptr, latency);
         pendingFrames_ = 0; // a result still on its way would make it later still: drop it
     }
     SharedAudio& s = *shared_;
@@ -365,12 +398,20 @@ void RemotePlugin::Exchange(const audio::NoteEvent* events, std::uint32_t count,
 
     // Last request's processed audio joins the queue; if it isn't there,
     // silence of the same length takes its place, so timing never slips.
+    // All the block's outputs go in together (main, then the extra ones the
+    // plugin fills), so they come out together.
+    const std::uint32_t extras = extraCount_.load(std::memory_order_acquire);
     if (pendingFrames_ > 0) {
-        const AudioSlot& out = s.out[(n - 1) & 1u];
+        const std::uint32_t slot = (n - 1) & 1u;
+        const AudioSlot& out = s.out[slot];
         if (running && haveResult && out.frames == pendingFrames_) {
-            FifoPush(out.samples[0], out.samples[1], pendingFrames_);
+            const float* chans[kChannels * (1 + audio::kMaxExtraOutputs)] = {out.samples[0], out.samples[1]};
+            if (const ExtraOutSlot* x = ExtraOut(s, slot)) {
+                for (std::uint32_t c = 0; c < extras * kChannels; ++c) chans[kChannels + c] = x->samples[c];
+            }
+            FifoPush(chans, pendingFrames_);
         } else {
-            FifoPush(nullptr, nullptr, pendingFrames_);
+            FifoPush(nullptr, pendingFrames_);
             if (running) lateBlocks_.fetch_add(1, std::memory_order_relaxed);
         }
         pendingFrames_ = 0;
@@ -378,9 +419,11 @@ void RemotePlugin::Exchange(const audio::NoteEvent* events, std::uint32_t count,
     if (send) {
         pendingFrames_ = frames;
     } else {
-        FifoPush(nullptr, nullptr, frames); // this block's input is lost: its output is silence
+        FifoPush(nullptr, frames); // this block's input is lost: its output is silence
     }
-    FifoPop(left, right, frames);
+    float* dest[kChannels * (1 + audio::kMaxExtraOutputs)] = {left, right};
+    for (std::uint32_t c = 0; c < extraRoom_ * kChannels; ++c) dest[kChannels + c] = extraBuf_[c].data();
+    FifoPop(dest, frames);
 
     if (send) {
         s.requestSeq.store(n + 1, std::memory_order_release);

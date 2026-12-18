@@ -64,7 +64,20 @@ public:
         (void)blockFrames;
         return 0;
     }
+    // Multi-output instruments (a drum kit's kick, snare, overheads...): the
+    // outputs beyond the main one. After Render, each one's block for the
+    // same frames, sample-aligned with the main output; channel 1 of a mono
+    // output repeats channel 0. Null means silence.
+    virtual std::uint32_t ExtraOutputCount() const noexcept { return 0; }
+    virtual const float* ExtraOutput(std::uint32_t output, std::uint32_t channel) const noexcept {
+        (void)output;
+        (void)channel;
+        return nullptr;
+    }
 };
+
+// The most outputs beyond the main one an instrument can have (16 in all).
+inline constexpr std::uint32_t kMaxExtraOutputs = 15;
 
 // A stereo delay of a fixed length, for plugin delay compensation. Sized on
 // the UI thread; Tick runs on the audio thread.
@@ -172,6 +185,16 @@ struct SendNode {
     DelayLine delay{};           // compensation, sized by Prepare()
 };
 
+// An instrument's extra output routed somewhere other than the channel's
+// main output: straight to a bus (or Master), skipping the channel's inserts
+// and fader; the channel's mute still applies. Extra outputs not listed are
+// mixed into the main output, so nothing goes silent.
+struct ExtraOutputNode {
+    std::uint32_t output = 0;     // index into the instrument's extra outputs
+    std::int32_t busIndex = -1;   // index into RenderGraph::buses; -1 = Master
+    DelayLine delay{};            // compensation, sized by Prepare()
+};
+
 struct TrackNode {
     std::uint32_t id = 0;          // stable across graphs: carries state over on swap
     SourceKind source = SourceKind::TestTone;
@@ -203,6 +226,10 @@ struct TrackNode {
     // Optional: makes the channel's sound from its scheduled notes (and the
     // preview note), in place of the built-in voice and the source.
     std::shared_ptr<InstrumentProcessor> instrument;
+    std::vector<ExtraOutputNode> extraOutputs; // the instrument's routed extra outputs
+    // Prepare(): for each of the instrument's first kMaxExtraOutputs extra
+    // outputs, its entry in extraOutputs, or -1 (mixed into the main output).
+    std::vector<std::int32_t> extraRoute;
     std::uint32_t meterSlot = 0xFFFFFFFFu;   // Engine::ReadTrackMeter slot (< kMaxTrackMeters), or none
     // Sequenced: the tone plays only these notes and the take only in these
     // regions. Null: the tone plays all the time and the take from frame 0.
@@ -297,6 +324,10 @@ struct RenderGraph {
         streamLeft.assign(maxBlockFrames, 0.0f);
         streamRight.assign(maxBlockFrames, 0.0f);
         for (TrackNode& t : tracks) {
+            t.extraRoute.assign(kMaxExtraOutputs, -1);
+            for (std::size_t i = 0; i < t.extraOutputs.size(); ++i) {
+                if (t.extraOutputs[i].output < kMaxExtraOutputs) t.extraRoute[t.extraOutputs[i].output] = static_cast<std::int32_t>(i);
+            }
             t.takeTable.assign(1, t.take.get());
             for (const auto& c : t.moreTakes) t.takeTable.push_back(c.get());
             t.streamTable.assign(1, t.takeStream.get());

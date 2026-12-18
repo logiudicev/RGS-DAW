@@ -38,6 +38,18 @@ struct LaunchInfo {
     // host process), whatever the size of each call: the device's block.
     // 0: maxFrames. Calls must not be longer than this.
     std::uint32_t blockFrames = 0;
+    // An instrument: room for its outputs beyond the main one (a drum kit's
+    // kick, snare, overheads...), up to audio::kMaxExtraOutputs. Effects
+    // leave it off and stay small.
+    bool extraOutputs = false;
+};
+
+// One of a plugin's audio outputs, main first: the plugin's name for it and
+// 1 (mono) or 2 channels.
+struct PluginOutput {
+    std::string name;
+    std::uint32_t channels = 2;
+    bool operator==(const PluginOutput&) const = default;
 };
 
 class RemotePlugin final : public audio::InsertProcessor, public audio::InstrumentProcessor {
@@ -54,6 +66,8 @@ public:
     State GetState() const noexcept { return state_.load(std::memory_order_acquire); }
     std::string Message() const;   // plugin name when running, reason when not
     std::string PluginName() const;
+    // Every audio output the plugin has, main first (known once Running).
+    std::vector<PluginOutput> Outputs() const;
     long ProcessId() const noexcept { return process_.Id(); }
     std::uint64_t LateBlocks() const noexcept { return lateBlocks_.load(std::memory_order_relaxed); }
     // True when the host has finished every block sent so far. Call only from
@@ -105,6 +119,11 @@ public:
     // audio::InstrumentProcessor - audio thread. Silence in, note events with it.
     void Render(const audio::NoteEvent* events, std::uint32_t count, float* left, float* right,
                 std::uint32_t frames) noexcept RGSDAW_NONBLOCKING override;
+    // The outputs after the main one that reach the DAW (an instrument's, up
+    // to kMaxExtraOutputs), each as late as the main output: after Render,
+    // the same frames.
+    std::uint32_t ExtraOutputCount() const noexcept override { return extraCount_.load(std::memory_order_acquire); }
+    const float* ExtraOutput(std::uint32_t output, std::uint32_t channel) const noexcept override;
 
 private:
     RemotePlugin() = default;
@@ -147,14 +166,22 @@ private:
     // Audio thread only: processed audio waiting to go out, kept exactly
     // fifoLatency_ frames behind the input.
     std::atomic<std::uint32_t> blockFrames_{0};
-    std::vector<float> fifoL_, fifoR_; // sized at launch, kFifoFrames
+    // Every output's channels (main L/R, then 2 per extra output), each
+    // kFifoFrames long: one queue position for all, so they stay aligned.
+    std::uint32_t fifoChannels_ = 2;
+    std::vector<float> fifo_;            // fifoChannels_ * kFifoFrames, sized at launch
+    std::vector<std::vector<float>> extraBuf_; // audio thread: this block's extra outputs (2 per output)
+    std::uint32_t extraRoom_ = 0;        // extra outputs the shared block has room for
+    std::atomic<std::uint32_t> extraCount_{0}; // extra outputs the plugin fills (<= extraRoom_)
+    std::vector<PluginOutput> outputs_;  // guarded by messageMutex_
     std::uint32_t fifoRead_ = 0;
     std::uint32_t fifoSize_ = 0;
     std::uint32_t fifoLatency_ = 0xFFFFFFFFu; // not started
     std::uint32_t pendingFrames_ = 0; // frames of the request whose result comes next
     static constexpr std::uint32_t kFifoFrames = 4 * kMaxBlockFrames;
-    void FifoPush(const float* l, const float* r, std::uint32_t n) noexcept RGSDAW_NONBLOCKING;
-    void FifoPop(float* l, float* r, std::uint32_t n) noexcept RGSDAW_NONBLOCKING;
+    // channels: fifoChannels_ pointers (any may be null: silence), or null for all silent.
+    void FifoPush(const float* const* channels, std::uint32_t n) noexcept RGSDAW_NONBLOCKING;
+    void FifoPop(float* const* channels, std::uint32_t n) noexcept RGSDAW_NONBLOCKING;
     // Audio thread only: events of blocks the host was too late to take, sent
     // at the start of the next block that goes out (so no note-off is lost).
     std::array<audio::NoteEvent, audio::kMaxBlockEvents> carried_{};
