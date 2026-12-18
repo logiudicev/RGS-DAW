@@ -7,6 +7,9 @@
 #include "rgsdaw/audio/AudioDevice.h"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -43,6 +46,12 @@ constexpr unsigned long kJackPortIsInput = 0x1;
 constexpr unsigned long kJackPortIsOutput = 0x2;
 constexpr unsigned long kJackPortIsPhysical = 0x4;
 constexpr const char* kJackDefaultAudioType = "32 bit float mono audio";
+constexpr const char* kJackDefaultMidiType = "8 bit raw midi";
+struct jack_midi_event_t {
+    jack_nframes_t time;
+    std::size_t size;
+    unsigned char* buffer;
+};
 
 struct JackApi {
     void* library = nullptr;
@@ -63,6 +72,9 @@ struct JackApi {
     int (*port_disconnect)(jack_client_t*, jack_port_t*) = nullptr;
     void (*port_get_latency_range)(jack_port_t*, int, jack_latency_range_t*) = nullptr;
     void (*free)(void*) = nullptr;
+    // MIDI (optional: without them there's no MIDI input).
+    std::uint32_t (*midi_get_event_count)(void*) = nullptr;
+    int (*midi_event_get)(jack_midi_event_t*, void*, std::uint32_t) = nullptr;
 
     template <typename Fn>
     bool Resolve(Fn& fn, const char* name) {
@@ -92,6 +104,10 @@ struct JackApi {
                         Resolve(free, "jack_free");
         if (!ok) {
             error = "libjack is missing expected functions";
+        }
+        if (ok && !(Resolve(midi_get_event_count, "jack_midi_get_event_count") && Resolve(midi_event_get, "jack_midi_event_get"))) {
+            midi_get_event_count = nullptr; // audio still works; there's just no MIDI input
+            midi_event_get = nullptr;
         }
         return ok;
     }
@@ -141,6 +157,7 @@ public:
             const std::string name = "in_" + std::to_string(i + 1);
             inputs_[i] = api_.port_register(client_, name.c_str(), kJackDefaultAudioType, kJackPortIsInput, 0);
         }
+        if (api_.midi_event_get != nullptr) midiIn_ = api_.port_register(client_, "midi_in", kJackDefaultMidiType, kJackPortIsInput, 0);
         if (left_ == nullptr || right_ == nullptr || inputs_[0] == nullptr) {
             error = "cannot register JACK ports";
             Stop();
@@ -157,6 +174,20 @@ public:
             return false;
         }
         ConnectToSpeakers();
+        ConnectMidiInputs();
+        // A keyboard plugged in later gets connected within two seconds, even
+        // while the app is idle and not drawing.
+        if (midiIn_ != nullptr) {
+            midiWatchStop_ = false;
+            midiWatcher_ = std::thread([this] {
+                std::unique_lock lock(watchMutex_);
+                while (!watchWake_.wait_for(lock, std::chrono::seconds(2), [this] { return midiWatchStop_; })) {
+                    lock.unlock();
+                    MidiInputs();
+                    lock.lock();
+                }
+            });
+        }
         // Default input: an M4 if connected, otherwise the first capture device.
         const auto devices = ListInputDevices();
         if (const int preferred = PreferredInputDevice(devices); preferred >= 0) {
@@ -169,6 +200,14 @@ public:
     void Stop() override {
         if (client_ == nullptr) {
             return;
+        }
+        if (midiWatcher_.joinable()) {
+            {
+                std::lock_guard lock(watchMutex_);
+                midiWatchStop_ = true;
+            }
+            watchWake_.notify_all();
+            midiWatcher_.join();
         }
         api_.deactivate(client_); // after this, OnProcess is never called again
         api_.client_close(client_);
@@ -232,6 +271,34 @@ public:
         return true;
     }
 
+    std::vector<std::string> MidiInputs() override {
+        std::lock_guard lock(midiMutex_);
+        std::vector<std::string> out = PhysicalMidiPorts();
+        // New ones get connected (connecting one that already is does nothing).
+        for (const std::string& port : out) {
+            if (std::find(connectedMidi_.begin(), connectedMidi_.end(), port) == connectedMidi_.end()) {
+                api_.connect(client_, port.c_str(), api_.port_name(midiIn_));
+            }
+        }
+        connectedMidi_ = out;
+        return out;
+    }
+
+private:
+    std::vector<std::string> PhysicalMidiPorts() {
+        std::vector<std::string> out;
+        if (client_ == nullptr || midiIn_ == nullptr) return out;
+        const char** ports = api_.get_ports(client_, nullptr, kJackDefaultMidiType, kJackPortIsPhysical | kJackPortIsOutput);
+        for (int i = 0; ports != nullptr && ports[i] != nullptr; ++i) out.emplace_back(ports[i]);
+        if (ports != nullptr) api_.free(static_cast<void*>(ports));
+        return out;
+    }
+
+    // Every MIDI keyboard or controller plays (FL Studio turns them all on too).
+    void ConnectMidiInputs() { MidiInputs(); }
+
+public:
+
     std::string SelectedInputDevice() const override {
         std::lock_guard lock(selectionMutex_);
         return selected_;
@@ -261,6 +328,23 @@ private:
         const std::uint32_t count = device->inputCount_.load(std::memory_order_acquire);
         for (std::uint32_t i = 0; i < kMaxInputChannels; ++i) {
             in[i] = static_cast<const float*>(device->api_.port_get_buffer(device->inputs_[i], frames));
+        }
+        // MIDI first: keys pressed in this period play in it.
+        if (device->midiIn_ != nullptr) {
+            void* midi = device->api_.port_get_buffer(device->midiIn_, frames);
+            const std::uint32_t events = midi != nullptr ? device->api_.midi_get_event_count(midi) : 0;
+            for (std::uint32_t i = 0; i < events; ++i) {
+                jack_midi_event_t e{};
+                if (device->api_.midi_event_get(&e, midi, i) != 0 || e.size < 3) continue;
+                const unsigned char status = e.buffer[0] & 0xF0;
+                const std::uint8_t key = e.buffer[1] & 0x7F;
+                const std::uint8_t vel = e.buffer[2] & 0x7F;
+                if (status == 0x90 && vel > 0) {
+                    device->engine_->MidiNote(key, static_cast<float>(vel) / 127.0f, true, e.time);
+                } else if (status == 0x80 || (status == 0x90 && vel == 0)) {
+                    device->engine_->MidiNote(key, 0.0f, false, e.time);
+                }
+            }
         }
         device->engine_->Process(in.data(), std::max<std::uint32_t>(count, 2), left, right, frames);
         return 0;
@@ -294,6 +378,13 @@ private:
     JackApi api_;
     jack_client_t* client_ = nullptr;
     jack_port_t* left_ = nullptr;
+    jack_port_t* midiIn_ = nullptr; // MIDI from every keyboard (when libjack has MIDI)
+    std::vector<std::string> connectedMidi_;
+    std::mutex midiMutex_; // MidiInputs runs on the UI thread and the watcher
+    std::thread midiWatcher_;
+    std::mutex watchMutex_;
+    std::condition_variable watchWake_;
+    bool midiWatchStop_ = false;
     jack_port_t* right_ = nullptr;
     std::array<jack_port_t*, kMaxInputChannels> inputs_{};
     std::atomic<std::uint32_t> inputCount_{0};

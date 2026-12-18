@@ -28,6 +28,23 @@ struct MeterReading {
     float peakRight = 0.0f;
 };
 
+// A live note from a MIDI keyboard, for one channel.
+struct LiveEvent {
+    std::uint32_t track = 0;
+    std::uint8_t key = 60;
+    float velocity = 0.0f;
+    bool on = false;
+};
+
+// A key played on a MIDI keyboard while recording.
+struct RecordedNote {
+    std::uint32_t track = 0;
+    std::uint8_t key = 60;
+    float velocity = 0.0f;
+    bool on = false;
+    std::uint64_t frame = 0; // song position
+};
+
 class Engine {
 public:
     Engine();
@@ -54,6 +71,21 @@ public:
     bool Idling() const noexcept { return idling_.load(std::memory_order_relaxed); }
     // Idle skipping on (default) or off: off runs the graph every block while
     // stopped (for a plugin that needs blocks all the time; RGSDAW_NO_IDLE=1).
+    // A key pressed or let go on a MIDI keyboard, for a channel: plays it now
+    // (its instrument, or the built-in voice). Any one thread at a time.
+    // False if the queue is full (the note is dropped).
+    bool PlayLiveNote(std::uint32_t trackId, std::uint8_t key, float velocity, bool on) noexcept {
+        return liveIn_.TryPush(LiveEvent{trackId, key, velocity, on});
+    }
+    // Where a MIDI keyboard plays: the selected channel (0: nowhere). Set on
+    // the UI thread; MidiNote reads it on the audio thread.
+    void SetLiveTarget(std::uint32_t trackId) noexcept { liveTarget_.store(trackId, std::memory_order_relaxed); }
+    // A key from the MIDI device, on the audio thread before Process (the
+    // device's MIDI arrives with its audio): plays on the live target, and
+    // while recording is kept with its song position for the app.
+    void MidiNote(std::uint8_t key, float velocity, bool on, std::uint32_t offset) noexcept;
+    // Notes played while recording, oldest first (UI thread).
+    bool TakeRecordedNote(RecordedNote& out) noexcept { return recordedNotes_.TryPop(out); }
     void SetIdleAllowed(bool allowed) noexcept { idleAllowed_.store(allowed, std::memory_order_relaxed); }
     std::uint64_t PositionFrames() const noexcept { return position_.load(std::memory_order_relaxed); }
     // Auditions a note on the built-in voice, through Master, playing or not
@@ -151,6 +183,25 @@ private:
     std::uint32_t previewSeen_ = 0;          // audio thread
     ScheduledNote previewNote_{};            // audio thread: start 0, end = length
     std::uint64_t previewPos_ = ~std::uint64_t{0}; // audio thread: frames into the note, or none
+    // Live notes (a MIDI keyboard): any thread pushes (the app serialises its
+    // producers), the audio thread drains them at the start of each block.
+    core::SpscQueue<LiveEvent, 512> liveIn_;
+    std::atomic<std::uint32_t> liveTarget_{0};
+    core::SpscQueue<RecordedNote, 4096> recordedNotes_; // audio -> UI
+    std::array<LiveEvent, 128> livePending_{}; // this block's, for instruments
+    std::size_t livePendingCount_ = 0;
+    // Built-in voice channels play live notes on their own voices, on a clock
+    // that runs while stopped too.
+    struct LiveVoice {
+        std::uint32_t track = 0; // 0: free
+        ScheduledNote note;
+        bool held = false;
+    };
+    std::array<LiveVoice, 32> liveVoices_{};
+    std::uint64_t liveClock_ = 0;
+    std::uint32_t liveHeld_ = 0; // instrument keys held down (for idle)
+    void TakeLiveNotes() noexcept;
+    bool RenderLiveVoices(std::uint32_t trackId, double sampleRate, std::uint64_t clock, std::uint32_t frames, float* out) noexcept;
     // Idle (audio thread): how long the output has been silent while nothing
     // was going on. Past kIdleAfterSeconds the graph isn't run at all until
     // something starts (play, a preview, a new graph, an armed or monitored

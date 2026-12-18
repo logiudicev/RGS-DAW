@@ -334,7 +334,7 @@ bool DawApp::CanRecord() const {
     for (const model::Track& t : undo_.Document().tracks) {
         if (t.armed && t.source == model::TrackSource::Input && !t.frozen) return true;
     }
-    return false;
+    return CanRecordNotes();
 }
 
 void DawApp::ToggleRecord() {
@@ -355,21 +355,32 @@ void DawApp::ToggleRecord() {
     }
     std::string error;
     const std::uint32_t latency = device_->RoundTripLatencyFrames();
-    if (takes.empty() || !recorder_.Start(takes, static_cast<std::uint32_t>(device_->SampleRate()), error, latency)) {
-        pluginNote_ = takes.empty() ? "Arm a track with A first" : "Cannot record: " + error;
+    const bool notes = CanRecordNotes();
+    if (takes.empty() && !notes) {
+        pluginNote_ = "Arm a track with A first (or connect a MIDI keyboard to record notes)";
         DamageAll();
         return;
     }
+    if (!takes.empty() && !recorder_.Start(takes, static_cast<std::uint32_t>(device_->SampleRate()), error, latency)) {
+        pluginNote_ = "Cannot record: " + error;
+        DamageAll();
+        return;
+    }
+    if (notes) StartNoteRecording();
     PushGraph(); // hands the record streams to the audio thread
     engine_.CollectGarbage();
     recordStartBeat_ = songMode_ ? songPositionBeat_ : 0.0;
     if (streamer_) streamer_->Prime(BeatFrame(recordStartBeat_));
     engine_.Record(BeatFrame(recordStartBeat_)); // the take lines up with the song where recording began
     lastMeterTime_ = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
-    char note[96];
-    std::snprintf(note, sizeof(note), "Recording (latency compensation %u frames, %.1f ms)", latency,
-                  1000.0 * latency / device_->SampleRate());
-    pluginNote_ = note;
+    if (takes.empty()) {
+        pluginNote_ = "Recording notes from the keyboard";
+    } else {
+        char note[112];
+        std::snprintf(note, sizeof(note), "Recording%s (latency compensation %u frames, %.1f ms)", notes ? " audio and notes" : "",
+                      latency, 1000.0 * latency / device_->SampleRate());
+        pluginNote_ = note;
+    }
     DamageAll();
 }
 
@@ -400,10 +411,13 @@ void DawApp::StopRecording() {
         }
         recorded.push_back(std::move(rt));
     }
-    if (auto edit = model::MakeRecordTakes(undo_.Document(), recorded)) undo_.Do(std::move(edit));
+    if (!recorded.empty()) {
+        if (auto edit = model::MakeRecordTakes(undo_.Document(), recorded)) undo_.Do(std::move(edit));
+    }
+    if (noteRecording_) FinishNoteRecording();
     engine_.Seek(BeatFrame(recordStartBeat_));
-    pluginNote_ = dropped > 0 ? "Recording lost " + std::to_string(dropped) + " samples (disk too slow)"
-                              : (finished.empty() ? "" : "Recorded " + std::to_string(finished.size()) + " take(s)");
+    if (dropped > 0) pluginNote_ = "Recording lost " + std::to_string(dropped) + " samples (disk too slow)";
+    else if (!finished.empty()) pluginNote_ = "Recorded " + std::to_string(finished.size()) + " take(s)";
     PushGraph();
     DamageAll();
 }
@@ -1778,6 +1792,7 @@ int DawApp::Run() {
         effectMetersLive_ = UpdateEffectMeters();
         PollExport();
         PollPrint();
+        engine_.SetLiveTarget(controller_.SelectedTrack().value_or(0)); // a MIDI keyboard plays the selected channel
         PollPluginChanges();
         SyncSnapshots();
         if (pluginCheckPending_ && !picker_.IsOpen() && SDL_GetTicks() >= pluginCheckAfterMs_) {

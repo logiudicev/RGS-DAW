@@ -433,6 +433,23 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
             }
         }
 
+        // Live notes on a built-in voice channel, mixed with whatever it plays.
+        if (!track.instrument && track.source == SourceKind::TestTone) {
+            float* live = graph.streamLeft.data(); // free here: only take streams use it
+            if (RenderLiveVoices(track.id, graph.sampleRate, liveClock_ + offset, frames, live)) {
+                if (!audible) {
+                    std::memset(scratchL, 0, frames * sizeof(float));
+                    std::memset(scratchR, 0, frames * sizeof(float));
+                }
+                for (std::uint32_t i = 0; i < frames; ++i) {
+                    scratchL[i] += live[i];
+                    scratchR[i] += live[i];
+                }
+                audible = true;
+                mono = true;
+            }
+        }
+
         if (audible) {
             // While it sounds, its chain's tail is kept topped up, plus what
             // is still on its way through latency and compensation delays.
@@ -694,6 +711,16 @@ std::uint32_t Engine::BuildInstrumentEvents(RenderGraph& graph, TrackNode& track
         }
     }
 
+    // Live notes from a keyboard, at the start of the block.
+    for (std::size_t i = 0; i < livePendingCount_; ++i) {
+        LiveEvent& e = livePending_[i];
+        if (e.track != track.id) continue;
+        add(0, e.on ? NoteEventKind::On : NoteEventKind::Off, e.key, e.velocity);
+        if (e.on) ++liveHeld_;
+        else if (liveHeld_ > 0) --liveHeld_;
+        e.track = 0; // delivered
+    }
+
     // Order by frame, offs before ons at the same frame (insertion sort: small, no allocation).
     for (std::uint32_t i = 1; i < count; ++i) {
         const NoteEvent e = ev[i];
@@ -720,6 +747,7 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
     std::memset(left, 0, frames * sizeof(float));
     std::memset(right, 0, frames * sizeof(float));
     blocks_.fetch_add(1, std::memory_order_relaxed);
+    TakeLiveNotes();
 
     // Input meters run all the time, so levels can be set before recording.
     const std::uint32_t metered = std::min(inputCount, kMaxInputChannels);
@@ -873,6 +901,92 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
     // The metronome goes on last: heard, but not metered or in the master volume.
     if (current_ != nullptr) MixClicks(*current_, left, right, frames);
     clickCount_ = 0;
+
+    // Live notes: this block's are delivered; finished voices free up.
+    livePendingCount_ = 0;
+    liveClock_ += frames;
+    if (current_ != nullptr) {
+        const auto release = static_cast<std::uint64_t>(kVoiceReleaseSeconds * current_->sampleRate);
+        for (LiveVoice& v : liveVoices_) {
+            if (v.track != 0 && !v.held && liveClock_ > v.note.end + release) v.track = 0;
+        }
+    }
+}
+
+void Engine::MidiNote(std::uint8_t key, float velocity, bool on, std::uint32_t offset) noexcept {
+    const std::uint32_t target = liveTarget_.load(std::memory_order_relaxed);
+    if (target == 0) return;
+    PlayLiveNote(target, key, velocity, on);
+    if (recording_.load(std::memory_order_acquire) && playing_.load(std::memory_order_acquire)) {
+        recordedNotes_.TryPush(RecordedNote{target, key, velocity, on, position_.load(std::memory_order_relaxed) + offset});
+    }
+}
+
+void Engine::TakeLiveNotes() noexcept {
+    LiveEvent e;
+    while (liveIn_.TryPop(e)) {
+        if (current_ == nullptr) continue;
+        const TrackNode* t = nullptr;
+        for (const TrackNode& n : current_->tracks) {
+            if (n.id == e.track) {
+                t = &n;
+                break;
+            }
+        }
+        if (t == nullptr) continue;
+        if (t->instrument) {
+            if (livePendingCount_ < livePending_.size()) livePending_[livePendingCount_++] = e;
+            continue;
+        }
+        if (t->source != SourceKind::TestTone) continue; // an audio input channel has nothing to play notes with
+        if (e.on) {
+            // A free voice, or else the oldest one.
+            LiveVoice* v = nullptr;
+            for (LiveVoice& c : liveVoices_) {
+                if (c.track == 0) {
+                    v = &c;
+                    break;
+                }
+            }
+            if (v == nullptr) {
+                v = &liveVoices_[0];
+                for (LiveVoice& c : liveVoices_) {
+                    if (c.note.start < v->note.start) v = &c;
+                }
+            }
+            v->track = e.track;
+            v->held = true;
+            v->note.start = liveClock_;
+            v->note.end = ~std::uint64_t{0} >> 2; // until the key comes up
+            v->note.hz = 440.0f * std::pow(2.0f, static_cast<float>(static_cast<int>(e.key) - 69) / 12.0f);
+            v->note.level = 0.25f * std::clamp(e.velocity, 0.0f, 1.0f); // as the schedule's kVoiceLevel
+            v->note.key = e.key;
+        } else {
+            for (LiveVoice& v : liveVoices_) {
+                if (v.track == e.track && v.held && v.note.key == e.key) {
+                    v.held = false;
+                    v.note.end = std::max(liveClock_, v.note.start + 1);
+                }
+            }
+        }
+    }
+}
+
+bool Engine::RenderLiveVoices(std::uint32_t trackId, double sampleRate, std::uint64_t clock, std::uint32_t frames, float* out) noexcept {
+    bool any = false;
+    const auto release = static_cast<std::uint64_t>(kVoiceReleaseSeconds * sampleRate);
+    for (const LiveVoice& v : liveVoices_) {
+        if (v.track != trackId) continue;
+        if (!any) std::memset(out, 0, frames * sizeof(float));
+        any = true;
+        const std::uint64_t stop = v.held ? ~std::uint64_t{0} : v.note.end + release;
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            const std::uint64_t at = clock + i;
+            if (at < v.note.start || at >= stop) continue;
+            out[i] += VoiceSample(v.note, at, sampleRate);
+        }
+    }
+    return any;
 }
 
 bool Engine::Busy(bool playing) const noexcept {
@@ -881,6 +995,10 @@ bool Engine::Busy(bool playing) const noexcept {
     if (previewPos_ != ~std::uint64_t{0} || clickPos_ != ~std::size_t{0}) return true;
     if (instPreview_.track != 0 && (instPreview_.framesLeft > 0 || instPreview_.onPending)) return true;
     if (instPreview_.releaseTrack != 0) return true;
+    if (livePendingCount_ > 0 || liveHeld_ > 0) return true; // live keys down on an instrument
+    for (const LiveVoice& v : liveVoices_) {
+        if (v.track != 0) return true;
+    }
     if (current_ != nullptr) {
         for (const TrackNode& t : current_->tracks) {
             if (t.armed || t.monitor) return true; // live input

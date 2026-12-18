@@ -20,6 +20,7 @@ add_executable(rgsdaw_unit_tests
     unit/audio/TestTakeStream.cpp
     unit/audio/TestMetronome.cpp
     unit/audio/TestEngineIdle.cpp
+    unit/audio/TestLiveNotes.cpp
     unit/audio/TestEngineBuses.cpp
     unit/audio/TestEngineLatency.cpp
     unit/audio/TestRecording.cpp
@@ -52,6 +53,7 @@ add_executable(rgsdaw_unit_tests
     unit/daw/TestSnapshots.cpp
     unit/daw/TestPrint.cpp
     unit/daw/TestFreeze.cpp
+    unit/daw/TestNoteCapture.cpp
     unit/daw/TestStemExport.cpp
     unit/daw/TestOpenRequests.cpp
     unit/daw/TestPlaylistGeometry.cpp

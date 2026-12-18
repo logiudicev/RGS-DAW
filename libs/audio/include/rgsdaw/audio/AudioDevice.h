@@ -48,6 +48,11 @@ public:
     // arrives compared to the playback the performer heard. Recordings are
     // moved earlier by this much so they line up.
     virtual std::uint32_t RoundTripLatencyFrames() const = 0;
+
+    // MIDI keyboards and controllers playing into the DAW (their port names);
+    // empty when the backend has no MIDI input. Also connects any that were
+    // plugged in since the last call, so a keyboard can come and go.
+    virtual std::vector<std::string> MidiInputs() { return {}; }
 };
 
 // True for names that identify a MOTU M4 ("M4", "MOTU M4", "M4 Pro", ALSA

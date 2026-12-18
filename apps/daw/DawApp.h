@@ -99,6 +99,15 @@ private:
     void OpenProject() override;
     void ToggleRecord() override;
     void ToggleMetronome() override;
+    // MIDI keyboards (MidiNotes.cpp): which are connected (refreshed now and
+    // then, it asks the audio server), and notes recorded from them.
+    mutable std::vector<std::string> midiInputs_;
+    mutable std::uint64_t midiInputsCheckedMs_ = 0;
+    const std::vector<std::string>& MidiInputs() const;
+    bool CanRecordNotes() const; // a keyboard, and a selected channel that plays notes
+    bool noteRecording_ = false;
+    void StartNoteRecording();
+    void FinishNoteRecording();
     bool CanRecord() const override;
     void ChooseInputDevice() override;
     bool HasAudioInput() const override;

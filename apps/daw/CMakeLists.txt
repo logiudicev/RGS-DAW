@@ -16,7 +16,7 @@ target_link_libraries(rgsdaw_daw_skin PUBLIC rgsdaw::ui PRIVATE nlohmann_json::n
 rgsdaw_set_warnings(rgsdaw_daw_skin)
 
 # The arrangement as timed events for the engine. Tested.
-add_library(rgsdaw_daw_song STATIC song/SongSchedule.cpp song/OpenRequests.cpp song/Takes.cpp song/Snapshots.cpp)
+add_library(rgsdaw_daw_song STATIC song/SongSchedule.cpp song/OpenRequests.cpp song/Takes.cpp song/Snapshots.cpp song/NoteCapture.cpp)
 add_library(rgsdaw::daw_song ALIAS rgsdaw_daw_song)
 target_include_directories(rgsdaw_daw_song PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/song")
 target_link_libraries(rgsdaw_daw_song PUBLIC rgsdaw::model rgsdaw::audio)
@@ -39,6 +39,7 @@ add_executable(rgs-daw
     SectionSnapshots.cpp
     PluginList.cpp
     Reamp.cpp
+    MidiNotes.cpp
     PianoRoll.cpp
     Mixer.cpp
     Inserts.cpp
