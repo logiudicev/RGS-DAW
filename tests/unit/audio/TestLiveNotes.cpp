@@ -144,3 +144,60 @@ TEST_CASE("live notes: an unknown channel is ignored; held keys keep the engine 
     CHECK(e.Idling());
     CHECK(rec->size() == 2);
 }
+
+TEST_CASE("sustain pedal: keys let go under it keep sounding until it comes up; struck again, they restart") {
+    auto rec = std::make_shared<Recorder>();
+    Engine e;
+    e.SetGraph(Graph(rec));
+    e.SetLiveTarget(2);
+    Run(e, 0.02);
+    e.MidiSustain(true, 0);
+    e.MidiNote(60, 0.7f, true, 0);
+    e.MidiNote(60, 0.0f, false, 0); // let go: held by the pedal
+    Run(e, 0.02);
+    REQUIRE(rec->size() == 1);
+    CHECK((*rec)[0].kind == NoteEventKind::On);
+    e.MidiNote(60, 0.5f, true, 0); // struck again while ringing: off, then on
+    Run(e, 0.02);
+    REQUIRE(rec->size() == 3);
+    CHECK((*rec)[1].kind == NoteEventKind::Off);
+    CHECK((*rec)[2].kind == NoteEventKind::On);
+    CHECK((*rec)[2].velocity == doctest::Approx(0.5f));
+    e.MidiNote(60, 0.0f, false, 0);
+    e.MidiNote(64, 0.6f, true, 0);
+    e.MidiNote(64, 0.0f, false, 0);
+    Run(e, 0.02);
+    CHECK(rec->size() == 4); // 64 on; both offs wait
+    e.MidiSustain(false, 0); // pedal up: both let go
+    Run(e, 0.02);
+    REQUIRE(rec->size() == 6);
+    CHECK((*rec)[4].kind == NoteEventKind::Off);
+    CHECK((*rec)[5].kind == NoteEventKind::Off);
+    // A key held down through the pedal coming up keeps sounding.
+    e.MidiSustain(true, 0);
+    e.MidiNote(67, 0.6f, true, 0);
+    e.MidiSustain(false, 0);
+    Run(e, 0.02);
+    CHECK(rec->size() == 7);
+    CHECK((*rec)[6].kind == NoteEventKind::On);
+}
+
+TEST_CASE("sustain pedal: a recorded note lasts until the pedal comes up") {
+    Engine e;
+    e.SetGraph(Graph());
+    e.SetLiveTarget(1);
+    e.Record(0);
+    Run(e, 0.01);
+    e.MidiSustain(true, 0);
+    e.MidiNote(60, 0.8f, true, 0);
+    Run(e, 0.1);
+    e.MidiNote(60, 0.0f, false, 0);
+    Run(e, 0.1);
+    e.MidiSustain(false, 0);
+    RecordedNote on, off;
+    REQUIRE(e.TakeRecordedNote(on));
+    REQUIRE(e.TakeRecordedNote(off));
+    CHECK(on.on);
+    CHECK_FALSE(off.on);
+    CHECK(off.frame - on.frame >= static_cast<std::uint64_t>(0.19 * kRate)); // to the pedal, not the key
+}

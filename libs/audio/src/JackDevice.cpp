@@ -6,6 +6,8 @@
 
 #include "rgsdaw/audio/AudioDevice.h"
 
+#include "MidiInput.h"
+
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -336,14 +338,7 @@ private:
             for (std::uint32_t i = 0; i < events; ++i) {
                 jack_midi_event_t e{};
                 if (device->api_.midi_event_get(&e, midi, i) != 0 || e.size < 3) continue;
-                const unsigned char status = e.buffer[0] & 0xF0;
-                const std::uint8_t key = e.buffer[1] & 0x7F;
-                const std::uint8_t vel = e.buffer[2] & 0x7F;
-                if (status == 0x90 && vel > 0) {
-                    device->engine_->MidiNote(key, static_cast<float>(vel) / 127.0f, true, e.time);
-                } else if (status == 0x80 || (status == 0x90 && vel == 0)) {
-                    device->engine_->MidiNote(key, 0.0f, false, e.time);
-                }
+                PlayMidiMessage(*device->engine_, MidiMessage{e.buffer[0], e.buffer[1], e.buffer[2]}, e.time);
             }
         }
         device->engine_->Process(in.data(), std::max<std::uint32_t>(count, 2), left, right, frames);

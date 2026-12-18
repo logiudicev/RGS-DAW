@@ -3,10 +3,12 @@
 // Backends call the engine from their audio thread.
 //
 // Backends, in the order OpenBestDevice tries them:
-//   1. JACK API: on PipeWire systems this is PipeWire's own JACK interface
-//      (pipewire-jack), which runs us directly in PipeWire's graph; on JACK
-//      systems it is jack2. Same code, same latency.
-//   2. ALSA: direct to the hardware, when no PipeWire or JACK server runs.
+//   Linux:   1. JACK API: on PipeWire systems this is PipeWire's own JACK
+//               interface (pipewire-jack), which runs us directly in
+//               PipeWire's graph; on JACK systems it is jack2.
+//            2. ALSA: direct to the hardware, when no PipeWire or JACK server runs.
+//   Windows: WASAPI (shared, event-driven), MIDI through WinMM.
+//   macOS:   CoreAudio, MIDI through CoreMIDI; JACK if CoreAudio fails.
 
 #include "rgsdaw/audio/Engine.h"
 
@@ -65,6 +67,12 @@ bool IsM4Name(std::string_view name);
 int PreferredInputDevice(const std::vector<InputDevice>& devices);
 
 std::unique_ptr<AudioDevice> CreateJackDevice(std::string clientName);
+#if defined(_WIN32)
+std::unique_ptr<AudioDevice> CreateWasapiDevice();
+#endif
+#if defined(__APPLE__)
+std::unique_ptr<AudioDevice> CreateCoreAudioDevice();
+#endif
 // deviceOverride: ALSA device string to use instead of auto-detection
 // (e.g. "null" in tests). Empty means: an M4 if present, else "default".
 std::unique_ptr<AudioDevice> CreateAlsaDevice(std::string deviceOverride = {});

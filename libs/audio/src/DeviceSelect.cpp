@@ -29,6 +29,18 @@ int PreferredInputDevice(const std::vector<InputDevice>& devices) {
 }
 
 std::unique_ptr<AudioDevice> OpenBestDevice(Engine& engine, const std::string& clientName, std::string& error) {
+#if defined(_WIN32)
+    (void)clientName;
+    auto wasapi = CreateWasapiDevice();
+    if (wasapi->Start(engine, error)) return wasapi;
+    error = "WASAPI: " + error;
+    return nullptr;
+#else
+#if defined(__APPLE__)
+    std::string coreError;
+    auto core = CreateCoreAudioDevice();
+    if (core->Start(engine, coreError)) return core;
+#endif
     std::string jackError;
     auto jack = CreateJackDevice(clientName);
     if (jack->Start(engine, jackError)) {
@@ -40,8 +52,14 @@ std::unique_ptr<AudioDevice> OpenBestDevice(Engine& engine, const std::string& c
     if (alsa->Start(engine, alsaError)) {
         return alsa;
     }
+#if defined(__APPLE__)
+    error = "CoreAudio: " + coreError + "; JACK: " + jackError;
+    (void)alsaError;
+#else
     error = "JACK/PipeWire: " + jackError + "; ALSA: " + alsaError;
+#endif
     return nullptr;
+#endif
 }
 
 } // namespace rgsdaw::audio

@@ -84,6 +84,9 @@ public:
     // device's MIDI arrives with its audio): plays on the live target, and
     // while recording is kept with its song position for the app.
     void MidiNote(std::uint8_t key, float velocity, bool on, std::uint32_t offset) noexcept;
+    // The sustain pedal (MIDI CC 64), on the audio thread like MidiNote: while
+    // it's down, keys let go keep sounding (and recording) until it comes up.
+    void MidiSustain(bool down, std::uint32_t offset) noexcept;
     // Notes played while recording, oldest first (UI thread).
     bool TakeRecordedNote(RecordedNote& out) noexcept { return recordedNotes_.TryPop(out); }
     void SetIdleAllowed(bool allowed) noexcept { idleAllowed_.store(allowed, std::memory_order_relaxed); }
@@ -200,6 +203,10 @@ private:
     std::array<LiveVoice, 32> liveVoices_{};
     std::uint64_t liveClock_ = 0;
     std::uint32_t liveHeld_ = 0; // instrument keys held down (for idle)
+    // Sustain pedal (audio thread): down, and the keys let go under it.
+    bool pedalDown_ = false;
+    std::array<bool, 128> sustained_{};
+    void EmitMidiNote(std::uint8_t key, float velocity, bool on, std::uint32_t offset) noexcept;
     void TakeLiveNotes() noexcept;
     bool RenderLiveVoices(std::uint32_t trackId, double sampleRate, std::uint64_t clock, std::uint32_t frames, float* out) noexcept;
     // Idle (audio thread): how long the output has been silent while nothing

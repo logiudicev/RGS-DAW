@@ -918,6 +918,31 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
 }
 
 void Engine::MidiNote(std::uint8_t key, float velocity, bool on, std::uint32_t offset) noexcept {
+    key &= 0x7F;
+    if (!on && pedalDown_) {
+        // Sustain pedal down: the key's release waits for the pedal.
+        sustained_[key] = true;
+        return;
+    }
+    if (on && sustained_[key]) {
+        // Struck again while ringing on the pedal: end that note first.
+        sustained_[key] = false;
+        EmitMidiNote(key, 0.0f, false, offset);
+    }
+    EmitMidiNote(key, velocity, on, offset);
+}
+
+void Engine::MidiSustain(bool down, std::uint32_t offset) noexcept {
+    pedalDown_ = down;
+    if (down) return;
+    for (std::uint8_t key = 0; key < 128; ++key) {
+        if (!sustained_[key]) continue;
+        sustained_[key] = false;
+        EmitMidiNote(key, 0.0f, false, offset);
+    }
+}
+
+void Engine::EmitMidiNote(std::uint8_t key, float velocity, bool on, std::uint32_t offset) noexcept {
     const std::uint32_t target = liveTarget_.load(std::memory_order_relaxed);
     if (target == 0) return;
     PlayLiveNote(target, key, velocity, on);

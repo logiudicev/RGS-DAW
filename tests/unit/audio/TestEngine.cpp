@@ -382,3 +382,43 @@ TEST_CASE("the output is copied for the loudness meter, in step and in order") {
 }
 
 } // TEST_SUITE
+
+#if defined(_WIN32) || defined(__APPLE__)
+#include "rgsdaw/audio/AudioDevice.h"
+#include <chrono>
+#include <thread>
+
+// The platform's own backend (WASAPI, CoreAudio): with a sound device it runs
+// the engine block after block at the device's rate; without one (a CI
+// machine) it fails with a clear message and nothing breaks.
+TEST_CASE("the platform audio backend runs the engine, or says plainly why it can't") {
+#if defined(_WIN32)
+    auto device = rgsdaw::audio::CreateWasapiDevice();
+#else
+    auto device = rgsdaw::audio::CreateCoreAudioDevice();
+#endif
+    rgsdaw::audio::Engine engine;
+    auto g = std::make_unique<rgsdaw::audio::RenderGraph>();
+    g->sampleRate = 48000.0;
+    g->maxBlockFrames = 4096;
+    g->Prepare();
+    engine.SetGraph(std::move(g));
+    std::string error;
+    if (!device->Start(engine, error)) {
+        MESSAGE("no audio device here: " << error);
+        CHECK_FALSE(error.empty());
+        return;
+    }
+    MESSAGE(device->Name() << ": " << device->SampleRate() << " Hz, blocks of " << device->BlockFrames()
+                           << ", input channels " << device->InputChannels() << ", round trip " << device->RoundTripLatencyFrames());
+    CHECK(device->SampleRate() >= 8000.0);
+    CHECK(device->BlockFrames() > 0);
+    engine.Play(0);
+    engine.PreviewNote(1000.0f, 0.5f, 0.4); // a 1 kHz note out of the device (a file sink when tested under Wine)
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    const auto pos = engine.PositionFrames();
+    device->Stop();
+    CHECK(pos > static_cast<std::uint64_t>(device->SampleRate() * 0.3)); // the engine ran in real time
+    device->MidiInputs();                                                 // listing MIDI inputs is safe
+}
+#endif
