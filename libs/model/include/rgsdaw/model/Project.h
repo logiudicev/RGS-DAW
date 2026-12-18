@@ -83,6 +83,8 @@ struct MixerBus {
 inline constexpr std::uint32_t kMasterBus = 0;
 inline constexpr std::size_t kMaxBuses = 64;
 inline constexpr std::size_t kMaxSendsPerTrack = 8;
+// Extra outputs an instrument can route (audio::kMaxExtraOutputs, 16 outputs in all).
+inline constexpr std::uint32_t kMaxInstrumentOutputs = 15;
 
 // A channel's built-in sampler: the WAV it plays and its settings.
 struct SamplerSettings {
@@ -93,6 +95,17 @@ struct SamplerSettings {
     bool operator==(const SamplerSettings&) const = default;
     float Param(std::string_view paramId, float fallback) const;
     void SetParam(const std::string& paramId, float value);
+};
+
+// A multi-output instrument's extra output (a drum plugin's "Kick", "Snare",
+// "OH"...) routed to a Mixer bus of its own, like FL Studio's plugin outputs
+// to Mixer inserts. Outputs with no route play through the channel's main
+// output, so nothing goes silent.
+struct OutputRoute {
+    std::uint32_t output = 0;     // which extra output: 0 = the plugin's second output, and so on
+    std::string name;             // the plugin's name for it when it was routed
+    std::uint32_t bus = kMasterBus; // where it goes (0 = Master)
+    bool operator==(const OutputRoute&) const = default;
 };
 
 struct Track {
@@ -110,6 +123,7 @@ struct Track {
     std::optional<std::string> take; // the newest recorded WAV file: played when not armed, and by audio clips that name no take
     std::vector<InsertSlot> inserts;     // the Mixer insert chain: effects on the channel's sound
     std::optional<PluginRef> instrument; // makes the channel's sound from its steps and notes
+    std::vector<OutputRoute> outputRoutes; // the instrument's extra outputs sent to buses (sorted by output)
     std::optional<SamplerSettings> sampler; // or this does (never both)
     std::uint8_t color = 0;         // index into the UI's channel palette
     std::uint32_t outputBus = kMasterBus; // where the channel's fader output goes

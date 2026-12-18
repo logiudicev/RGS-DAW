@@ -41,7 +41,11 @@ std::vector<std::string> SectionExportIds(const Project& project) {
 std::optional<songfile::StemBus> StemOfTrack(const Project& project, std::uint32_t trackId) {
     const Track* t = project.FindTrack(trackId);
     if (t == nullptr) return std::nullopt;
-    std::uint32_t bus = t->outputBus;
+    return StemOfBus(project, t->outputBus);
+}
+
+std::optional<songfile::StemBus> StemOfBus(const Project& project, std::uint32_t busId) {
+    std::uint32_t bus = busId;
     // Bus outputs never loop (routing refuses it); the count is a guard anyway.
     for (std::size_t hops = 0; bus != kMasterBus && hops <= project.buses.size(); ++hops) {
         const MixerBus* b = project.FindBus(bus);

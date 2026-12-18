@@ -302,6 +302,11 @@ void Controller::RegisterAll() {
                    [this] { services_.ExportStems(); }});
     commands_.Add({"mixer.add_stem_buses", "Add the stem buses (Drums, Guitars, Bass, Leads, Vocals)", {}, true, nullptr,
                    [this] { services_.AddStemBuses(); }});
+    commands_.Add({"mixer.route_outputs", "Route the selected instrument's outputs to Mixer inserts", {}, true,
+                   [this] { const Track* t = Selected(); return t != nullptr && t->instrument.has_value(); },
+                   [this] {
+                       if (const Track* t = Selected()) services_.RouteOutputsToInserts(t->id);
+                   }});
     commands_.Add({"file.save_as", "Save project as", {{Letter('s'), kModCtrl | kModShift}}, false, nullptr,
                    [this] { services_.SaveProjectAs(); }});
 

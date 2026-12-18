@@ -159,6 +159,18 @@ TEST_CASE("muting the channel silences every output, routed or not") {
     CHECK(std::all_of(out.begin() + 2048, out.end(), [](float v) { return std::fabs(v) < 1e-6f; }));
 }
 
+TEST_CASE("stem export: the main output can be silent while routed outputs play, and a routed output can go nowhere") {
+    // Outputs 0 and 1 to buses 0 and 1; output 1 silent (another stem's); the
+    // main output silent (another stem's): only output 0 plays.
+    auto g = Graph(std::make_shared<Kit>(), 2, {{0, 0}, {1, 1}});
+    g->tracks[0].mainSilent = true;
+    g->tracks[0].extraOutputs[1].silent = true;
+    Engine e;
+    e.SetGraph(std::move(g));
+    const auto out = RunLeft(e, 4096);
+    CHECK(out.back() == doctest::Approx(Level(0)).epsilon(1e-4));
+}
+
 TEST_CASE("all outputs stay sample-aligned: with latency in the channel's inserts, routed outputs wait for it") {
     // An impulse on every output at one frame. The main output goes through a
     // 64-frame insert; outputs 0-3 to their own buses, 4 straight to Master,

@@ -192,6 +192,7 @@ struct SendNode {
 struct ExtraOutputNode {
     std::uint32_t output = 0;     // index into the instrument's extra outputs
     std::int32_t busIndex = -1;   // index into RenderGraph::buses; -1 = Master
+    bool silent = false;          // goes nowhere (a stem export of another stem)
     DelayLine delay{};            // compensation, sized by Prepare()
 };
 
@@ -227,6 +228,7 @@ struct TrackNode {
     // preview note), in place of the built-in voice and the source.
     std::shared_ptr<InstrumentProcessor> instrument;
     std::vector<ExtraOutputNode> extraOutputs; // the instrument's routed extra outputs
+    bool mainSilent = false; // the main output (and unrouted extras) is silent, the routed extras still play (stem export)
     // Prepare(): for each of the instrument's first kMaxExtraOutputs extra
     // outputs, its entry in extraOutputs, or -1 (mixed into the main output).
     std::vector<std::int32_t> extraRoute;

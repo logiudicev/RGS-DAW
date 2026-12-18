@@ -703,6 +703,8 @@ std::unique_ptr<Edit> MakeRemoveBus(const Project& project, std::uint32_t busId)
     for (Track& t : after.tracks) {
         if (t.outputBus == busId) t.outputBus = downstream;
         std::erase_if(t.sends, [&](const Send& s) { return s.busId == busId; });
+        // An instrument output routed to it plays through the channel's main output again.
+        std::erase_if(t.outputRoutes, [&](const OutputRoute& r) { return r.bus == busId; });
     }
     for (MixerBus& b : after.buses) if (b.outputBus == busId) b.outputBus = downstream;
     std::erase_if(after.buses, [&](const MixerBus& b) { return b.id == busId; });
@@ -763,6 +765,57 @@ std::unique_ptr<Edit> MakeSetTrackOutput(const Project& project, std::uint32_t t
     if (t == nullptr) return nullptr;
     t->outputBus = target;
     return Snapshot(project, std::move(after), "Route " + t->name + " to " + project.BusName(target));
+}
+
+std::unique_ptr<Edit> MakeSetOutputRoute(const Project& project, std::uint32_t trackId, std::uint32_t output,
+                                         const std::string& name, std::optional<std::uint32_t> target) {
+    if (output >= kMaxInstrumentOutputs) return nullptr;
+    if (target && *target != kMasterBus && project.FindBus(*target) == nullptr) return nullptr;
+    Project after = project;
+    Track* t = after.FindTrack(trackId);
+    if (t == nullptr || !t->instrument) return nullptr;
+    auto it = std::find_if(t->outputRoutes.begin(), t->outputRoutes.end(), [&](const OutputRoute& r) { return r.output == output; });
+    const std::string label = name.empty() ? "output " + std::to_string(output + 2) : name;
+    if (!target) {
+        if (it == t->outputRoutes.end()) return nullptr;
+        t->outputRoutes.erase(it);
+        return Snapshot(project, std::move(after), "Play " + t->name + " " + label + " through its main output");
+    }
+    if (it != t->outputRoutes.end()) {
+        if (it->bus == *target) return nullptr;
+        it->bus = *target;
+        if (!name.empty()) it->name = name;
+    } else {
+        t->outputRoutes.push_back({output, name, *target});
+        std::sort(t->outputRoutes.begin(), t->outputRoutes.end(), [](const OutputRoute& a, const OutputRoute& b) { return a.output < b.output; });
+    }
+    return Snapshot(project, std::move(after), "Route " + t->name + " " + label + " to " + project.BusName(*target));
+}
+
+std::unique_ptr<Edit> MakeRouteOutputsToInserts(const Project& project, std::uint32_t trackId,
+                                                const std::vector<std::string>& outputNames) {
+    const Track* t = project.FindTrack(trackId);
+    if (t == nullptr || !t->instrument) return nullptr;
+    Project after = project;
+    Track* a = after.FindTrack(trackId);
+    std::size_t made = 0;
+    for (std::uint32_t o = 0; o < outputNames.size() && o < kMaxInstrumentOutputs; ++o) {
+        const bool routed = std::any_of(a->outputRoutes.begin(), a->outputRoutes.end(), [&](const OutputRoute& r) { return r.output == o; });
+        if (routed) continue;
+        if (after.buses.size() >= kMaxBuses) break;
+        MixerBus b;
+        b.id = after.nextBusId++;
+        b.name = outputNames[o].empty() ? t->name + " " + std::to_string(o + 2) : outputNames[o];
+        if (b.name.size() > 100) b.name.resize(100);
+        b.color = t->color;
+        b.outputBus = t->outputBus; // where the channel goes (a stem bus keeps catching the kit)
+        after.buses.push_back(b);
+        a->outputRoutes.push_back({o, outputNames[o], b.id});
+        ++made;
+    }
+    if (made == 0) return nullptr;
+    std::sort(a->outputRoutes.begin(), a->outputRoutes.end(), [](const OutputRoute& x, const OutputRoute& y) { return x.output < y.output; });
+    return Snapshot(project, std::move(after), "Route " + std::to_string(made) + " " + t->name + " outputs to inserts");
 }
 
 std::unique_ptr<Edit> MakeAddSend(const Project& project, std::uint32_t trackId, std::uint32_t busId, float levelDb) {

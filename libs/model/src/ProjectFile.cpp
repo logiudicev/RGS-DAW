@@ -169,7 +169,8 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
         return;
     }
     r.RejectUnknown(j, path, {"id", "name", "source", "toneHz", "stereo", "inputChannel", "gainDb", "pan", "muted",
-                              "armed", "monitoring", "take", "plugin", "inserts", "instrument", "sampler", "color", "output", "sends"});
+                              "armed", "monitoring", "take", "plugin", "inserts", "instrument", "sampler", "color", "output", "sends",
+                              "outputRoutes"});
     std::int64_t id = 0;
     if (r.Integer(r.Get(j, path, "id", true), path + "/id", 1, 0xFFFFFFFF, id)) t.id = static_cast<std::uint32_t>(id);
     if (r.String(r.Get(j, path, "name", true), path + "/name", t.name) && t.name.empty()) r.Error(path + "/name", "must not be empty");
@@ -195,6 +196,30 @@ void ReadTrack(Reader& r, const Json& j, const std::string& path, Track& t) {
     if (r.Integer(r.Get(j, path, "color", false), path + "/color", 0, 255, color)) t.color = static_cast<std::uint8_t>(color);
     std::int64_t out = 0;
     if (r.Integer(r.Get(j, path, "output", false), path + "/output", 0, 0xFFFFFFFF, out)) t.outputBus = static_cast<std::uint32_t>(out);
+    if (const Json* routes = r.Get(j, path, "outputRoutes", false)) {
+        if (!routes->is_array() || routes->size() > kMaxInstrumentOutputs) {
+            r.Error(path + "/outputRoutes", "must be an array of at most 15 routes");
+        } else {
+            for (std::size_t i = 0; i < routes->size(); ++i) {
+                const std::string rp = path + "/outputRoutes/" + std::to_string(i);
+                const Json& rj = (*routes)[i];
+                if (!rj.is_object()) {
+                    r.Error(rp, "must be an object");
+                    continue;
+                }
+                r.RejectUnknown(rj, rp, {"output", "name", "bus"});
+                OutputRoute route;
+                std::int64_t v = 0;
+                if (r.Integer(r.Get(rj, rp, "output", true), rp + "/output", 0, kMaxInstrumentOutputs - 1, v)) route.output = static_cast<std::uint32_t>(v);
+                if (r.Integer(r.Get(rj, rp, "bus", true), rp + "/bus", 0, 0xFFFFFFFF, v)) route.bus = static_cast<std::uint32_t>(v);
+                r.String(r.Get(rj, rp, "name", false), rp + "/name", route.name);
+                const bool repeated = std::any_of(t.outputRoutes.begin(), t.outputRoutes.end(), [&](const OutputRoute& o) { return o.output == route.output; });
+                if (repeated) r.Error(rp + "/output", "this output is routed twice");
+                else t.outputRoutes.push_back(std::move(route));
+            }
+            std::sort(t.outputRoutes.begin(), t.outputRoutes.end(), [](const OutputRoute& a, const OutputRoute& b) { return a.output < b.output; });
+        }
+    }
     if (const Json* sends = r.Get(j, path, "sends", false)) {
         if (!sends->is_array() || sends->size() > kMaxSendsPerTrack) {
             r.Error(path + "/sends", "must be an array of at most 8 sends");
@@ -573,6 +598,10 @@ void ReadMixer(Reader& r, const Json& root, Project& p) {
         for (std::size_t k = 0; k < p.tracks[i].sends.size(); ++k) {
             if (p.FindBus(p.tracks[i].sends[k].busId) == nullptr) r.Error(path + "/sends/" + std::to_string(k) + "/bus", "no bus with that id");
         }
+        for (std::size_t k = 0; k < p.tracks[i].outputRoutes.size(); ++k) {
+            if (!exists(p.tracks[i].outputRoutes[k].bus)) r.Error(path + "/outputRoutes/" + std::to_string(k) + "/bus", "no bus with that id");
+        }
+        if (!p.tracks[i].outputRoutes.empty() && !p.tracks[i].instrument) r.Error(path + "/outputRoutes", "only an instrument plugin has outputs to route");
     }
 }
 
@@ -621,6 +650,15 @@ std::string WriteProjectJson(const Project& p) {
                 sends.push_back(std::move(sj));
             }
             j["sends"] = std::move(sends);
+        }
+        if (!t.outputRoutes.empty()) {
+            Json routes = Json::array();
+            for (const OutputRoute& route : t.outputRoutes) {
+                Json rj{{"output", route.output}, {"bus", route.bus}};
+                if (!route.name.empty()) rj["name"] = route.name;
+                routes.push_back(std::move(rj));
+            }
+            j["outputRoutes"] = std::move(routes);
         }
         tracks.push_back(std::move(j));
     }

@@ -25,6 +25,7 @@ add_executable(rgsdaw_unit_tests
     unit/model/TestCommands.cpp
     unit/model/TestRecordingModel.cpp
     unit/model/TestComping.cpp
+    unit/model/TestOutputRoutes.cpp
     unit/model/TestProjectFile.cpp
     unit/model/TestUserSettings.cpp
     unit/model/TestScales.cpp

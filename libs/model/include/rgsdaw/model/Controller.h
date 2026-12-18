@@ -84,6 +84,9 @@ public:
     virtual void SaveProject() {}
     virtual void ExportStems() {}
     virtual void AddStemBuses() {}
+    // Multi-output instruments: one Mixer insert per output of the channel's
+    // instrument (FL Studio's "Route to free mixer tracks").
+    virtual void RouteOutputsToInserts(std::uint32_t trackId) { (void)trackId; }
     virtual void SaveProjectAs() {}
     virtual void OpenProject() {}
 };

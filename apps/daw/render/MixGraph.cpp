@@ -49,6 +49,19 @@ std::unique_ptr<audio::RenderGraph> BuildMixGraph(const model::Project& doc, dou
             const std::int32_t at = indexOf(send.busId);
             if (at >= 0) node.sends.push_back({at, DbToLinear(send.levelDb), send.preFader, -1.0f, {}});
         }
+        // A multi-output instrument's routed outputs: each straight to its bus
+        // (or Master). Unrouted ones play through the main output.
+        if (node.instrument) {
+            for (const model::OutputRoute& route : track.outputRoutes) {
+                if (route.output >= audio::kMaxExtraOutputs) continue;
+                const std::int32_t at = route.bus == model::kMasterBus ? -1 : indexOf(route.bus);
+                if (route.bus != model::kMasterBus && at < 0) continue; // a bus that's gone: back to the main output
+                audio::ExtraOutputNode x;
+                x.output = route.output;
+                x.busIndex = at;
+                node.extraOutputs.push_back(std::move(x));
+            }
+        }
         graph->tracks.push_back(std::move(node));
     }
     for (std::uint32_t busId : order) {

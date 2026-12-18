@@ -319,6 +319,71 @@ TEST_CASE("each section exports the stems that play in it, isolated, with tails,
     CHECK(lib->Find("titans-main-theme")->sections == std::vector<songfile::SectionId>{{"verse"}, {"chorus"}});
 }
 
+namespace {
+// A multi-output drum plugin stand-in: steady tones on three extra outputs
+// (Kick 200 Hz, Snare 700 Hz, Hats 3 kHz), nothing on the main output.
+class ThreeOutKit final : public audio::InstrumentProcessor {
+public:
+    ThreeOutKit() {
+        for (auto& ch : out_) ch.assign(8192, 0.0f);
+    }
+    void Render(const audio::NoteEvent*, std::uint32_t, float* left, float* right, std::uint32_t frames) noexcept override {
+        constexpr double kHz[] = {200.0, 700.0, 3000.0};
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            left[i] = right[i] = 0.0f;
+            for (std::uint32_t o = 0; o < 3; ++o) {
+                const float v = 0.2f * static_cast<float>(std::sin(2 * kPi * kHz[o] * static_cast<double>(t_ + i) / kRate));
+                out_[o][i] = v;
+            }
+        }
+        t_ += frames;
+    }
+    std::uint32_t ExtraOutputCount() const noexcept override { return 3; }
+    const float* ExtraOutput(std::uint32_t output, std::uint32_t) const noexcept override { return output < 3 ? out_[output].data() : nullptr; }
+
+private:
+    std::uint64_t t_ = 0;
+    std::vector<float> out_[3];
+};
+} // namespace
+
+TEST_CASE("a multi-output instrument's outputs export in the stems they're routed to, and nowhere else") {
+    TempDir dir;
+    model::Project p = Song();
+    // The kit plays into the Drums stem; Kick gets its own insert (feeding the
+    // Drums stem), Snare goes to the Leads stem, Hats stays on the main output.
+    model::Track kit;
+    kit.id = p.nextTrackId++;
+    kit.name = "Kit";
+    kit.instrument = model::PluginRef{"/kit.clap", "com.example.kit", "Kit"};
+    kit.outputBus = p.StemBusFor(songfile::StemBus::Drums)->id;
+    p.tracks.push_back(kit);
+    p = Apply(p, model::MakeRouteOutputsToInserts(p, kit.id, {"Kick"}));
+    p = Apply(p, model::MakeSetOutputRoute(p, kit.id, 1, "Snare", p.StemBusFor(songfile::StemBus::Leads)->id));
+    StemExportSources sources = Sources();
+    auto inner = sources.processors;
+    sources.processors = [inner, id = kit.id] {
+        MixProcessors m = inner();
+        m.instrument = [id](const model::Track& t) -> std::shared_ptr<audio::InstrumentProcessor> {
+            return t.id == id ? std::make_shared<ThreeOutKit>() : nullptr;
+        };
+        return m;
+    };
+    StemExportSettings settings;
+    settings.songFolder = dir.path / "kit";
+    const auto result = ExportStems(p, settings, sources);
+    REQUIRE_MESSAGE(result.ok, result.error);
+    const auto drums = Read(dir.path / "kit" / "stems/chorus/drums.wav");
+    const auto leads = Read(dir.path / "kit" / "stems/chorus/leads.wav");
+    const std::size_t from = 4800, to = 4800 + 9600; // mid-section
+    CHECK(ToneLevel(drums->left, from, to, 200.0) == doctest::Approx(0.2).epsilon(0.05));  // Kick, through its insert
+    CHECK(ToneLevel(drums->left, from, to, 3000.0) == doctest::Approx(0.2).epsilon(0.05)); // Hats, the main output
+    CHECK(ToneLevel(drums->left, from, to, 700.0) < 0.002);                                // not the Snare
+    CHECK(ToneLevel(leads->left, from, to, 700.0) == doctest::Approx(0.2).epsilon(0.05));  // the Snare
+    CHECK(ToneLevel(leads->left, from, to, 200.0) < 0.002);
+    CHECK(ToneLevel(leads->left, from, to, 3000.0) < 0.002);
+}
+
 TEST_CASE("plugin latency is compensated: stems start exactly at their section") {
     TempDir dir;
     const model::Project plain = Song();

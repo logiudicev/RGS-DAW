@@ -162,6 +162,18 @@ std::unique_ptr<Edit> MakeSetBusPan(const Project& project, std::uint32_t busId,
 std::unique_ptr<Edit> MakeSetBusMute(const Project& project, std::uint32_t busId, bool muted);
 std::unique_ptr<Edit> MakeSetBusOutput(const Project& project, std::uint32_t busId, std::uint32_t target);
 std::unique_ptr<Edit> MakeSetTrackOutput(const Project& project, std::uint32_t trackId, std::uint32_t target);
+// A multi-output instrument's extra output `output` (named `name` by the
+// plugin) to bus `target` (Master allowed), or unrouted (nullopt: it plays
+// through the channel's main output again).
+std::unique_ptr<Edit> MakeSetOutputRoute(const Project& project, std::uint32_t trackId, std::uint32_t output,
+                                         const std::string& name, std::optional<std::uint32_t> target);
+// The Mixer's "Route outputs to inserts" (FL Studio's): one new bus per extra
+// output that has no route yet, named after the plugin's port ("Kick",
+// "Snare", "OH"), in the channel's colour, going where the channel goes (so
+// stem buses still catch it), with the output routed to it. One step.
+// `outputNames`: the plugin's extra outputs, in order.
+std::unique_ptr<Edit> MakeRouteOutputsToInserts(const Project& project, std::uint32_t trackId,
+                                                const std::vector<std::string>& outputNames);
 std::unique_ptr<Edit> MakeAddSend(const Project& project, std::uint32_t trackId, std::uint32_t busId, float levelDb = 0.0f);
 std::unique_ptr<Edit> MakeRemoveSend(const Project& project, std::uint32_t trackId, std::uint32_t busId);
 std::unique_ptr<Edit> MakeSetSendLevel(const Project& project, std::uint32_t trackId, std::uint32_t busId, float levelDb);

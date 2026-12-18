@@ -136,7 +136,25 @@ StemExportResult ExportStems(const model::Project& project, const StemExportSett
             };
             auto graph = BuildMixGraph(project, fs, 2048, procs);
             // Only this stem's channels; their notes and audio cut to the section.
-            std::erase_if(graph->tracks, [&](const audio::TrackNode& n) { return model::StemOfTrack(project, n.id) != stem; });
+            // A multi-output instrument counts if its main output or any routed
+            // output goes to this stem; what goes to another stem is silenced.
+            const auto routedHere = [&](const model::Track& t, std::uint32_t output) {
+                for (const model::OutputRoute& r : t.outputRoutes) {
+                    if (r.output == output) return model::StemOfBus(project, r.bus) == stem;
+                }
+                return false;
+            };
+            std::erase_if(graph->tracks, [&](const audio::TrackNode& n) {
+                const model::Track* t = project.FindTrack(n.id);
+                if (t == nullptr) return true;
+                if (model::StemOfTrack(project, n.id) == stem) return false;
+                return std::none_of(n.extraOutputs.begin(), n.extraOutputs.end(), [&](const audio::ExtraOutputNode& x) { return routedHere(*t, x.output); });
+            });
+            for (audio::TrackNode& n : graph->tracks) {
+                const model::Track* t = project.FindTrack(n.id);
+                n.mainSilent = model::StemOfTrack(project, n.id) != stem;
+                for (audio::ExtraOutputNode& x : n.extraOutputs) x.silent = !routedHere(*t, x.output);
+            }
             for (audio::TrackNode& node : graph->tracks) {
                 const model::Track* t = project.FindTrack(node.id);
                 if (t == nullptr) continue;

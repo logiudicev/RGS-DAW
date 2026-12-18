@@ -35,6 +35,12 @@ void DawApp::ChooseRoute(std::uint32_t trackId, std::uint32_t busId) {
     };
     add(model::kMasterBus);
     for (const model::MixerBus& b : doc.buses) add(b.id);
+    // A multi-output instrument: its outputs can each get an insert.
+    if (trackId != 0) {
+        if (const model::Track* t = doc.FindTrack(trackId); t != nullptr && t->instrument && InstrumentOutputNames(trackId).size() > 1) {
+            items.insert(items.begin(), {"Route outputs to inserts", "an insert per output", [this, trackId] { RouteOutputsToInserts(trackId); }});
+        }
+    }
     items.push_back({"New bus", "", [this, trackId, busId] {
                          const std::uint32_t id = undo_.Document().nextBusId;
                          undo_.Do(model::MakeAddBus(undo_.Document()));
@@ -44,6 +50,86 @@ void DawApp::ChooseRoute(std::uint32_t trackId, std::uint32_t busId) {
                      }});
     const std::string who = trackId != 0 ? (doc.FindTrack(trackId) ? doc.FindTrack(trackId)->name : "") : doc.BusName(busId);
     picker_.Open("Route " + who + " to", std::move(items));
+    SDL_StartTextInput(window_);
+    DamageAll();
+}
+
+std::vector<std::string> DawApp::InstrumentOutputNames(std::uint32_t trackId) const {
+    std::vector<std::string> names;
+#if RGSDAW_HAVE_PLUGINS
+    if (auto it = pluginSlots_.find(InstrumentKey(trackId)); it != pluginSlots_.end()) {
+        for (const plugins::PluginOutput& o : it->second.remote->Outputs()) names.push_back(o.name);
+    }
+#else
+    (void)trackId;
+#endif
+    return names;
+}
+
+void DawApp::RouteOutputsToInserts(std::uint32_t trackId) {
+    const model::Track* t = undo_.Document().FindTrack(trackId);
+    if (t == nullptr || !t->instrument) return;
+    std::vector<std::string> names = InstrumentOutputNames(trackId);
+    if (names.size() <= 1) {
+        pluginNote_ = names.empty() ? t->instrument->name + " isn't running yet: try again when it's loaded"
+                                    : t->instrument->name + " has only its main output";
+        DamageAll();
+        return;
+    }
+    names.erase(names.begin()); // the main output stays the channel's own
+    if (auto edit = model::MakeRouteOutputsToInserts(undo_.Document(), trackId, names)) {
+        undo_.Do(std::move(edit));
+        pluginNote_ = "Routed " + t->name + "'s outputs to their own inserts";
+    } else {
+        pluginNote_ = "Every output of " + t->name + " already has an insert";
+    }
+    SyncWithDocument();
+    DamageAll();
+}
+
+void DawApp::ChannelMenu(std::uint32_t trackId) {
+    const model::Project& doc = undo_.Document();
+    const model::Track* t = doc.FindTrack(trackId);
+    if (t == nullptr) return;
+    std::vector<PickerItem> items;
+    items.push_back({"Route " + t->name + " to...", "> " + doc.BusName(t->outputBus), [this, trackId] { ChooseRoute(trackId, 0); }});
+    if (t->instrument) {
+        const std::vector<std::string> names = InstrumentOutputNames(trackId);
+        if (names.size() > 1) {
+            items.push_back({"Route outputs to inserts", std::to_string(names.size() - 1) + " outputs, an insert each",
+                             [this, trackId] { RouteOutputsToInserts(trackId); }});
+            for (std::uint32_t o = 0; o + 1 < names.size() && o < model::kMaxInstrumentOutputs; ++o) {
+                const auto& routes = t->outputRoutes;
+                const auto it = std::find_if(routes.begin(), routes.end(), [&](const model::OutputRoute& r) { return r.output == o; });
+                const std::string where = it == routes.end() ? "main output" : doc.BusName(it->bus);
+                const std::string name = names[o + 1];
+                items.push_back({"Output: " + name, "> " + where, [this, trackId, o, name] {
+                                     // Where this output goes: the main output, Master or a bus.
+                                     const model::Project& d = undo_.Document();
+                                     std::vector<PickerItem> targets;
+                                     targets.push_back({"Main output", "with the channel", [this, trackId, o, name] {
+                                                            undo_.Do(model::MakeSetOutputRoute(undo_.Document(), trackId, o, name, std::nullopt));
+                                                            SyncWithDocument();
+                                                        }});
+                                     auto add = [&](std::uint32_t target) {
+                                         targets.push_back({d.BusName(target), "", [this, trackId, o, name, target] {
+                                                                undo_.Do(model::MakeSetOutputRoute(undo_.Document(), trackId, o, name, target));
+                                                                SyncWithDocument();
+                                                            }});
+                                     };
+                                     add(model::kMasterBus);
+                                     for (const model::MixerBus& b : d.buses) add(b.id);
+                                     picker_.Open("Route " + name + " to", std::move(targets));
+                                     SDL_StartTextInput(window_);
+                                     DamageAll();
+                                 }});
+            }
+        } else {
+            items.push_back({"Route outputs to inserts", names.empty() ? "the plugin isn't running" : "the plugin has only its main output",
+                             nullptr});
+        }
+    }
+    picker_.Open(t->name, std::move(items));
     SDL_StartTextInput(window_);
     DamageAll();
 }
@@ -276,6 +362,10 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
         const ui::WidgetId sid = ui::MakeWidgetId(kWMixerStrip, id);
         Interact(sid, strip, [this, id, wheel](const ui::PointerEvent& e) {
             if (e.kind == ui::PointerEventKind::Click) controller_.Select(id);
+            if (e.kind == ui::PointerEventKind::RightClick) {
+                controller_.Select(id);
+                ChannelMenu(id);
+            }
             wheel(e);
         });
         const ui::ControlState stripState = pointer_.StateOf(sid);
@@ -293,7 +383,23 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
         const std::string name = FitText(*smallBold_, track.name, strip.w - 10 * s);
         const float nw = smallBold_->Measure(name);
         smallBold_->Draw(list_, {std::round(strip.x + (strip.w - nw) * 0.5f), y}, name, track.muted ? theme::Sk().textDim : theme::Sk().text);
-        y += smallBold_->LineHeight() + std::round(6 * s);
+        y += smallBold_->LineHeight() + std::round(2 * s);
+        // A multi-output instrument: how many outputs go to their own inserts.
+        if (!track.outputRoutes.empty()) {
+            const std::string outs = std::to_string(track.outputRoutes.size()) + " outs";
+            const ui::Rect tag{strip.x + 4 * s, y, strip.w - 8 * s, small_->LineHeight()};
+            small_->Draw(list_, {std::round(strip.x + (strip.w - small_->Measure(outs)) * 0.5f), y}, outs, theme::Sk().textFaint);
+            if (tag.Contains(pointer_.Position())) {
+                std::string tip;
+                for (const model::OutputRoute& r : track.outputRoutes) {
+                    if (!tip.empty()) tip += "\n";
+                    tip += (r.name.empty() ? "Output " + std::to_string(r.output + 2) : r.name) + " > " + doc.BusName(r.bus);
+                }
+                DrawTooltip(p, tag, tip + "\nRight-click the strip to change");
+            }
+            y += small_->LineHeight();
+        }
+        y += std::round(4 * s);
 
         // What fits, by priority: the fader and readout always; then the
         // buttons, the insert slot and the pan knob while there is room for a

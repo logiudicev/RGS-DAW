@@ -91,6 +91,7 @@ private:
     void SaveProject() override;
     void ExportStems() override;
     void AddStemBuses() override;
+    void RouteOutputsToInserts(std::uint32_t trackId) override;
     void SaveProjectAs() override;
     void OpenProject() override;
     void ToggleRecord() override;
@@ -486,6 +487,10 @@ private:
     // Mixer routing: a picker of where a channel (trackId) or bus (busId) can go.
     void ChooseRoute(std::uint32_t trackId, std::uint32_t busId);
     void BusMenu(std::uint32_t busId);
+    // A channel strip's menu (right-click): its instrument's outputs and where each goes.
+    void ChannelMenu(std::uint32_t trackId);
+    // The channel's instrument plugin's outputs, main first (empty if none is running).
+    std::vector<std::string> InstrumentOutputNames(std::uint32_t trackId) const;
     void SendMenu(std::uint32_t trackId, std::uint32_t busId);
     void DrawToolIcon(ui::Painter& p, PlaylistTool tool, const ui::Rect& r, ui::Color c);
     // Adds a clip; with a mergeKey, edits with the same key are one undo step (a paint stroke).

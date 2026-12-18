@@ -668,6 +668,7 @@ void DawApp::LaunchPlugin(std::uint64_t key, const model::PluginRef& ref) {
 
     plugins::LaunchInfo info{pluginHosts_, ref.path, ref.pluginId, device_ ? device_->SampleRate() : 48000.0, 2048,
                              state ? state->bytes : std::string(), LiveBlockFrames()};
+    info.extraOutputs = (key & 1u) != 0; // an instrument slot (InstrumentKey): room for a drum kit's outputs
     std::string error;
     auto remote = plugins::RemotePlugin::Launch(info, [this] { WakeUi(); }, error);
     if (!remote) {

@@ -251,6 +251,7 @@ std::unique_ptr<Edit> MakeSetInstrument(const Project& project, std::uint32_t tr
     Project after = project;
     Track* a = after.FindTrack(trackId);
     a->instrument = instrument;
+    a->outputRoutes.clear(); // they were the old instrument's outputs
     if (instrument) {
         // The instrument makes the channel's sound: it no longer records or
         // monitors an input, and replaces a sampler.
@@ -274,6 +275,7 @@ std::unique_ptr<Edit> MakeSetSampler(const Project& project, std::uint32_t track
         a->armed = false;
         a->monitoring = false;
         a->instrument.reset();
+        a->outputRoutes.clear();
     }
     Track shown = *a;
     const std::string name = sampler ? "Play " + t->name + " with " + shown.SourceLabel() : "Remove " + t->SourceLabel() + " from " + t->name;

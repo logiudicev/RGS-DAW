@@ -255,10 +255,11 @@ void RouteExtraOutputs(RenderGraph& graph, TrackNode& track, float* masterL, flo
             destL = graph.buses[static_cast<std::size_t>(x.busIndex)].left.data();
             destR = graph.buses[static_cast<std::size_t>(x.busIndex)].right.data();
         }
+        const float g = x.silent ? 0.0f : gain;
         for (std::uint32_t i = 0; i < frames; ++i) {
             // Silence still goes through the delay, so it stays in step.
-            float dl = l != nullptr ? l[i] * gain : 0.0f;
-            float dr = l != nullptr ? (r != nullptr ? r[i] : l[i]) * gain : 0.0f;
+            float dl = l != nullptr ? l[i] * g : 0.0f;
+            float dr = l != nullptr ? (r != nullptr ? r[i] : l[i]) * g : 0.0f;
             x.delay.Tick(dl, dr);
             destL[i] += dl;
             destR[i] += dr;
@@ -343,6 +344,10 @@ void Engine::RenderChunk(const float* const* inputs, std::uint32_t inputCount, s
             const std::uint32_t count = BuildInstrumentEvents(graph, track, position, frames, playing);
             track.instrument->Render(graph.events.data(), count, scratchL, scratchR, frames);
             RouteExtraOutputs(graph, track, left, right, scratchL, scratchR, frames);
+            if (track.mainSilent) {
+                std::memset(scratchL, 0, frames * sizeof(float));
+                std::memset(scratchR, 0, frames * sizeof(float));
+            }
             audible = true;
             mono = false;
         } else if (track.schedule && playing && track.source == SourceKind::TestTone) {
