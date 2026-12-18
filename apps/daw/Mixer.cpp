@@ -313,9 +313,10 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
         if (cs != ui::ControlState::Normal) DrawTooltip(p, fader, tip);
     };
 
+    // Right-click: the automation menu for what the fader moves.
     auto faderHandler = [this](std::function<float()> get, std::function<void(float)> set, std::function<void()> reset,
-                               std::function<void(int)> nudge, ui::Rect faderRect) {
-        return [this, get, set, reset, nudge, faderRect](const ui::PointerEvent& e) {
+                               std::function<void(int)> nudge, ui::Rect faderRect, std::function<void()> menu) {
+        return [this, get, set, reset, nudge, faderRect, menu](const ui::PointerEvent& e) {
             switch (e.kind) {
             case ui::PointerEventKind::DragStart: dragStartValue_ = ui::GainDbToFader(get()); break;
             case ui::PointerEventKind::Drag: {
@@ -327,6 +328,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
             }
             case ui::PointerEventKind::DoubleClick: reset(); break;
             case ui::PointerEventKind::Wheel: nudge(e.wheel > 0 ? 1 : -1); break;
+            case ui::PointerEventKind::RightClick: menu(); break;
             default: break;
             }
         };
@@ -354,14 +356,15 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
         const ui::Rect area{strip.x + 6 * s, name.Bottom() + std::round(10 * s), strip.w - 12 * s,
                             strip.h - name.h - bottomH - std::round(14 * s)};
         const ui::Rect faderRect{area.x, area.y, area.w, area.h};
-        drawFaderAndMeter(area, doc.masterGainDb, meterLeft_, meterRight_, std::max(masterPeakL_.Value(), masterPeakR_.Value()),
+        const float masterShown = ShownGainDb(model::AutomationTarget::MasterVolume, 0, doc.masterGainDb);
+        drawFaderAndMeter(area, masterShown, meterLeft_, meterRight_, std::max(masterPeakL_.Value(), masterPeakR_.Value()),
                           theme::Sk().text, ui::MakeWidgetId(kWMixerFader, 0),
                           faderHandler([this] { return undo_.Document().masterGainDb; }, [this](float db) { controller_.SetMasterGain(db); },
                                        [this] { RunControl("mixer.master_reset"); },
                                        [this](int d) { controller_.SetMasterGain(undo_.Document().masterGainDb + static_cast<float>(d)); },
-                                       faderRect),
-                          "Master " + GainText(doc.masterGainDb) + "  -  double-click for 0 dB", model::InsertOwner::Master());
-        const std::string db = GainText(doc.masterGainDb);
+                                       faderRect, [this] { AutomationMenu(model::AutomationTarget::MasterVolume, 0); }),
+                          "Master " + GainText(masterShown) + (AutomatedPosition(model::AutomationTarget::MasterVolume, 0) ? "  -  automated (right-click for its clips)" : "  -  double-click for 0 dB"), model::InsertOwner::Master());
+        const std::string db = GainText(masterShown);
         const float dw = small_->Measure(db);
         small_->Draw(list_, {std::round(strip.x + (strip.w - dw) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::Sk().textDim);
         const char* out = "Output";
@@ -550,7 +553,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
         // (pan is also on the channel's Channel Rack row).
         if (showPan) {
             const float r = std::round(13 * s);
-            DrawLabelledKnob(p, ui::MakeWidgetId(kWMixerPan, id), {strip.x + strip.w * 0.5f, y + r}, r, (track.pan + 1.0f) * 0.5f, true,
+            DrawLabelledKnob(p, ui::MakeWidgetId(kWMixerPan, id), {strip.x + strip.w * 0.5f, y + r}, r, (ShownPan(model::AutomationTarget::ChannelPan, id, track.pan) + 1.0f) * 0.5f, true,
                              color, "Pan " + PanText(track.pan), [this, id](const ui::PointerEvent& e) {
                                  const model::Track* t = undo_.Document().FindTrack(id);
                                  if (t == nullptr) return;
@@ -564,6 +567,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
                                  }
                                  case ui::PointerEventKind::DoubleClick: RunControl("channel.pan_reset", id); break;
                                  case ui::PointerEventKind::Wheel: RunControl(e.wheel > 0 ? "channel.pan_wheel_right" : "channel.pan_wheel_left", id); break;
+                                 case ui::PointerEventKind::RightClick: AutomationMenu(model::AutomationTarget::ChannelPan, id); break;
                                  default: break;
                                  }
                              });
@@ -612,7 +616,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
                 r = std::max(r, inputMeters_[track.stereo ? 1 : first]);
             }
             const float peak = idx < trackPeaks_.size() ? trackPeaks_[idx].Value() : 0.0f;
-            drawFaderAndMeter(area, track.gainDb, l, r, peak, color, ui::MakeWidgetId(kWMixerFader, id),
+            drawFaderAndMeter(area, ShownGainDb(model::AutomationTarget::ChannelVolume, id, track.gainDb), l, r, peak, color, ui::MakeWidgetId(kWMixerFader, id),
                               faderHandler([this, id] {
                                   const model::Track* t = undo_.Document().FindTrack(id);
                                   return t ? t->gainDb : 0.0f;
@@ -620,10 +624,10 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
                                            [this, id](float db) { controller_.SetGain(id, db); },
                                            [this, id] { RunControl("channel.volume_reset", id); },
                                            [this, id](int d) { RunControl(d > 0 ? "channel.volume_wheel_up" : "channel.volume_wheel_down", id); },
-                                           area),
-                              track.name + " " + GainText(track.gainDb) + "  -  double-click for 0 dB", model::InsertOwner::ForTrack(id));
+                                           area, [this, id] { AutomationMenu(model::AutomationTarget::ChannelVolume, id); }),
+                              track.name + " " + GainText(ShownGainDb(model::AutomationTarget::ChannelVolume, id, track.gainDb)) + (AutomatedPosition(model::AutomationTarget::ChannelVolume, id) ? "  -  automated (right-click for its clips)" : "  -  double-click for 0 dB"), model::InsertOwner::ForTrack(id));
         }
-        const std::string db = GainText(track.gainDb);
+        const std::string db = GainText(ShownGainDb(model::AutomationTarget::ChannelVolume, id, track.gainDb));
         const float dw = small_->Measure(db);
         small_->Draw(list_, {std::round(strip.x + (strip.w - dw) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::Sk().textDim);
         // Route: click to send the channel to Master or a bus.
@@ -697,7 +701,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
         const float r = std::round(13 * s);
         const bool showPan = strip.Bottom() - y - bottomH - std::round(70 * s) >= 2 * r + std::round(8 * s) + std::round(32 * s);
         if (showPan) {
-            DrawLabelledKnob(p, ui::MakeWidgetId(kWMixerBusPan, bid), {strip.x + strip.w * 0.5f, y + r}, r, (bus.pan + 1.0f) * 0.5f, true, color,
+            DrawLabelledKnob(p, ui::MakeWidgetId(kWMixerBusPan, bid), {strip.x + strip.w * 0.5f, y + r}, r, (ShownPan(model::AutomationTarget::BusPan, bid, bus.pan) + 1.0f) * 0.5f, true, color,
                              "Pan " + PanText(bus.pan), [this, bid](const ui::PointerEvent& e) {
                                  const model::MixerBus* b = undo_.Document().FindBus(bid);
                                  if (b == nullptr) return;
@@ -714,6 +718,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
                                      undo_.Do(model::MakeSetBusPan(undo_.Document(), bid, 0.0f));
                                      SyncWithDocument();
                                      break;
+                                 case ui::PointerEventKind::RightClick: AutomationMenu(model::AutomationTarget::BusPan, bid); break;
                                  default: break;
                                  }
                              });
@@ -739,7 +744,7 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
             const float l = slot * 2 + 1 < trackLevels_.size() ? trackLevels_[slot * 2] : 0.0f;
             const float rr = slot * 2 + 1 < trackLevels_.size() ? trackLevels_[slot * 2 + 1] : 0.0f;
             const float peak = slot < trackPeaks_.size() ? trackPeaks_[slot].Value() : 0.0f;
-            drawFaderAndMeter(area, bus.gainDb, l, rr, peak, color, ui::MakeWidgetId(kWMixerBusFader, bid),
+            drawFaderAndMeter(area, ShownGainDb(model::AutomationTarget::BusVolume, bid, bus.gainDb), l, rr, peak, color, ui::MakeWidgetId(kWMixerBusFader, bid),
                               faderHandler([this, bid] {
                                   const model::MixerBus* b = undo_.Document().FindBus(bid);
                                   return b ? b->gainDb : 0.0f;
@@ -758,10 +763,10 @@ void DawApp::DrawMixer(ui::Painter& p, const ui::Rect& full) {
                                                undo_.Do(model::MakeSetBusGain(undo_.Document(), bid, b->gainDb + static_cast<float>(d)), true);
                                                SyncWithDocument();
                                            },
-                                           area),
-                              bus.name + " " + GainText(bus.gainDb) + "  -  double-click for 0 dB", model::InsertOwner::ForBus(bid));
+                                           area, [this, bid] { AutomationMenu(model::AutomationTarget::BusVolume, bid); }),
+                              bus.name + " " + GainText(ShownGainDb(model::AutomationTarget::BusVolume, bid, bus.gainDb)) + (AutomatedPosition(model::AutomationTarget::BusVolume, bid) ? "  -  automated (right-click for its clips)" : "  -  double-click for 0 dB"), model::InsertOwner::ForBus(bid));
         }
-        const std::string db = GainText(bus.gainDb);
+        const std::string db = GainText(ShownGainDb(model::AutomationTarget::BusVolume, bid, bus.gainDb));
         small_->Draw(list_, {std::round(strip.x + (strip.w - small_->Measure(db)) * 0.5f), strip.Bottom() - bottomH + std::round(4 * s)}, db, theme::Sk().textDim);
         const ui::Rect rr{strip.x + 4 * s, strip.Bottom() - std::round(22 * s), strip.w - 8 * s, std::round(18 * s)};
         const ui::WidgetId rid = ui::MakeWidgetId(kWMixerBusRoute, bid);

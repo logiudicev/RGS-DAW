@@ -88,7 +88,7 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
             x = box.Right() + std::round(8 * s);
         }
         // Pan and volume knobs.
-        DrawLabelledKnob(p, ui::MakeWidgetId(kWRackPan, id), {x + knobW * 0.5f, cy}, knobR, (track.pan + 1.0f) * 0.5f, true,
+        DrawLabelledKnob(p, ui::MakeWidgetId(kWRackPan, id), {x + knobW * 0.5f, cy}, knobR, (ShownPan(model::AutomationTarget::ChannelPan, id, track.pan) + 1.0f) * 0.5f, true,
                          color, "Pan " + PanText(track.pan), [this, id](const ui::PointerEvent& e) {
                              const model::Track* t = undo_.Document().FindTrack(id);
                              if (t == nullptr) return;
@@ -102,11 +102,12 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
                              }
                              case ui::PointerEventKind::DoubleClick: RunControl("channel.pan_reset", id); break;
                              case ui::PointerEventKind::Wheel: RunControl(e.wheel > 0 ? "channel.pan_wheel_right" : "channel.pan_wheel_left", id); break;
+                             case ui::PointerEventKind::RightClick: AutomationMenu(model::AutomationTarget::ChannelPan, id); break;
                              default: break;
                              }
                          });
         x += knobW;
-        DrawLabelledKnob(p, ui::MakeWidgetId(kWRackVolume, id), {x + knobW * 0.5f, cy}, knobR, ui::GainDbToFader(track.gainDb),
+        DrawLabelledKnob(p, ui::MakeWidgetId(kWRackVolume, id), {x + knobW * 0.5f, cy}, knobR, ui::GainDbToFader(ShownGainDb(model::AutomationTarget::ChannelVolume, id, track.gainDb)),
                          false, color, "Volume " + GainText(track.gainDb), [this, id](const ui::PointerEvent& e) {
                              const model::Track* t = undo_.Document().FindTrack(id);
                              if (t == nullptr) return;
@@ -119,6 +120,7 @@ void DawApp::DrawChannelRack(ui::Painter& p, const ui::Rect& body) {
                              }
                              case ui::PointerEventKind::DoubleClick: RunControl("channel.volume_reset", id); break;
                              case ui::PointerEventKind::Wheel: RunControl(e.wheel > 0 ? "channel.volume_wheel_up" : "channel.volume_wheel_down", id); break;
+                             case ui::PointerEventKind::RightClick: AutomationMenu(model::AutomationTarget::ChannelVolume, id); break;
                              default: break;
                              }
                          });

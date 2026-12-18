@@ -65,3 +65,26 @@ TEST_CASE("a selection box picks the clips it touches, in either drag direction"
 }
 
 } // TEST_SUITE
+
+TEST_CASE("automation box: point positions and hit-testing") {
+    AutomationBox box;
+    box.left = 100.0f;
+    box.top = 10.0f;
+    box.height = 50.0f;
+    box.pxPerBeat = 20.0f;
+    box.offsetBeats = 2.0;
+    box.lengthBeats = 8.0;
+    CHECK(box.X(2.0) == 100.0f);
+    CHECK(box.X(4.0) == 140.0f);
+    CHECK(box.Y(1.0f) == 10.0f);
+    CHECK(box.Y(0.0f) == 60.0f);
+    CHECK(box.BeatAt(160.0f) == doctest::Approx(5.0));
+    CHECK(box.ValueAt(35.0f) == doctest::Approx(0.5f));
+    CHECK(box.ValueAt(-100.0f) == 1.0f);
+    const std::vector<model::AutomationPoint> pts{{0.0, 0.5f}, {4.0, 0.5f}, {6.0, 1.0f}};
+    CHECK_FALSE(AutomationPointAt(pts, box, 60.0f, 35.0f, 6.0f).has_value()); // beat 0 is sliced off
+    REQUIRE(AutomationPointAt(pts, box, 143.0f, 37.0f, 6.0f).has_value());
+    CHECK(*AutomationPointAt(pts, box, 143.0f, 37.0f, 6.0f) == 1);
+    CHECK(*AutomationPointAt(pts, box, 181.0f, 11.0f, 6.0f) == 2);
+    CHECK_FALSE(AutomationPointAt(pts, box, 160.0f, 35.0f, 6.0f).has_value());
+}

@@ -448,6 +448,13 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
     std::uint32_t lanes = std::max<std::uint32_t>(lastLane + 4, static_cast<std::uint32_t>(doc.lanes.size()) + 1);
     while (lanes < model::kMaxPlaylistLanes && lanesAll.Top(lanes) < grid.h) ++lanes;
     const float content = lanesAll.Top(lanes);
+    if (plRevealLane_) {
+        // A new clip (an automation clip from the Mixer): bring its track into view.
+        const float top = lanesAll.Top(*plRevealLane_), bot = top + lanesAll.Height(*plRevealLane_);
+        if (top < plScrollY_) plScrollY_ = top;
+        else if (bot > plScrollY_ + grid.h) plScrollY_ = bot - grid.h;
+        plRevealLane_.reset();
+    }
     plScrollY_ = ui::ClampScroll(plScrollY_, content, grid.h);
 
     auto beatToX = [&](double beat) { return grid.x + static_cast<float>((beat - plScrollBeats_) * static_cast<double>(ppb)); };
@@ -869,7 +876,11 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                 name = pat->name;
                 color = theme::PaletteColor(pat->color);
             }
-        } else {
+        } else if (clip.kind == model::ClipKind::Automation && clip.automation) {
+            name = AutomationName(*clip.automation);
+            if (!model::AutomationTargetExists(doc, *clip.automation)) name += " (gone)";
+            color = AutomationColor(*clip.automation);
+        } else if (clip.kind == model::ClipKind::Audio) {
             owner = doc.FindTrack(clip.trackId);
             if (owner) {
                 // "Vocal take 2": takes numbered in recording order (their file
@@ -887,10 +898,77 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
         const bool audible = doc.ClipAudible(clip);
         const std::uint32_t cid = clip.id;
         const ui::WidgetId wid = ui::MakeWidgetId(kWPlaylistClip, cid);
-        Interact(wid, r, [this, cid, wheel, zoomBy](const ui::PointerEvent& e) {
+        // An automation clip's curve box (below the title), for its points.
+        AutomationBox autoBox;
+        {
+            const float tH = std::min(r.h, std::round(15 * s));
+            autoBox.left = x0;
+            autoBox.top = r.y + tH + std::round(4 * s);
+            autoBox.height = std::max(1.0f, r.h - tH - std::round(8 * s));
+            autoBox.pxPerBeat = ppb;
+            autoBox.offsetBeats = clip.offsetBeats;
+            autoBox.lengthBeats = clip.lengthBeats;
+        }
+        Interact(wid, r, [this, cid, wheel, zoomBy, autoBox, s](const ui::PointerEvent& e) {
             const model::Project& d = undo_.Document();
             const model::Clip* c = d.FindClip(cid);
             if (c == nullptr) return;
+            // Automation points (Draw, Paint, Select): drag one to move it,
+            // double-click to add one, right-click one to delete it.
+            const bool pointTools = plTool_ == PlaylistTool::Draw || plTool_ == PlaylistTool::Paint || plTool_ == PlaylistTool::Select;
+            if (c->kind == model::ClipKind::Automation && c->automation && pointTools && (e.mods & model::kModCtrl) == 0) {
+                const std::vector<model::AutomationPoint>& pts = c->automation->points;
+                const float hitR = std::round(7 * s);
+                const auto pointBeat = [&](float x) {
+                    // Snapped on the song's grid (Alt: free), kept inside the clip.
+                    const std::uint32_t bpb2 = std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar);
+                    const Snap snap2 = (e.mods & model::kModAlt) ? Snap::None : plSnap_;
+                    const double song = SnapBeat(c->startBeat + (autoBox.BeatAt(x) - c->offsetBeats), snap2, bpb2);
+                    return std::clamp(song - c->startBeat + c->offsetBeats, c->offsetBeats, c->offsetBeats + c->lengthBeats);
+                };
+                switch (e.kind) {
+                case ui::PointerEventKind::DragStart:
+                    if (auto hit = AutomationPointAt(pts, autoBox, e.start.x, e.start.y, hitR)) {
+                        PlSelectOnly(cid);
+                        ++plGesture_;
+                        plAutoDrag_ = AutomationDrag{cid, *hit};
+                        return;
+                    }
+                    break;
+                case ui::PointerEventKind::Drag:
+                    if (plAutoDrag_ && plAutoDrag_->clip == cid) {
+                        auto moved = model::MoveAutomationPoint(pts, plAutoDrag_->point, pointBeat(e.position.x), autoBox.ValueAt(e.position.y));
+                        undo_.Do(model::MakeSetAutomationPoints(d, cid, std::move(moved), PlKey("auto")), true);
+                        SyncWithDocument();
+                        return;
+                    }
+                    break;
+                case ui::PointerEventKind::DragEnd:
+                    if (plAutoDrag_ && plAutoDrag_->clip == cid) {
+                        plAutoDrag_.reset();
+                        DamageAll();
+                        return;
+                    }
+                    break;
+                case ui::PointerEventKind::DoubleClick:
+                    if (e.position.y >= autoBox.top - std::round(4 * s)) {
+                        auto [added, at] = model::InsertAutomationPoint(pts, pointBeat(e.position.x), autoBox.ValueAt(e.position.y));
+                        (void)at;
+                        undo_.Do(model::MakeSetAutomationPoints(d, cid, std::move(added)));
+                        SyncWithDocument();
+                        return;
+                    }
+                    break;
+                case ui::PointerEventKind::RightClick:
+                    if (auto hit = AutomationPointAt(pts, autoBox, e.position.x, e.position.y, hitR); hit && pts.size() > 1) {
+                        undo_.Do(model::MakeSetAutomationPoints(d, cid, model::RemoveAutomationPoint(pts, *hit)));
+                        SyncWithDocument();
+                        return;
+                    }
+                    break;
+                default: break;
+                }
+            }
             const std::uint32_t bp = std::max<std::uint32_t>(1, d.timeSignature.beatsPerBar);
             const Snap snap = (e.mods & model::kModAlt) ? Snap::None : plSnap_;
             const bool ctrl = (e.mods & model::kModCtrl) != 0;
@@ -933,6 +1011,11 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                 if (c->kind == model::ClipKind::Pattern) {
                     controller_.SelectPattern(c->patternId);
                     layoutInput_.panels[static_cast<std::size_t>(PanelId::ChannelRack)] = true;
+                } else if (c->kind == model::ClipKind::Automation && c->automation) {
+                    // On the title: show what it moves (the Mixer, or the effect).
+                    const model::Automation& a = *c->automation;
+                    if (a.target == model::AutomationTarget::ChannelVolume || a.target == model::AutomationTarget::ChannelPan) controller_.Select(a.id);
+                    layoutInput_.panels[static_cast<std::size_t>(PanelId::Mixer)] = true;
                 } else {
                     controller_.Select(c->trackId);
                 }
@@ -1013,6 +1096,10 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
             titleC = MixColor(theme::Sk().panelBody, color, 0.35f);
             bodyC = MixColor(theme::Sk().panelBody, color, 0.12f);
         }
+        // Automation: a dark body, so the filled curve reads (as in FL Studio).
+        if (clip.kind == model::ClipKind::Automation) {
+            bodyC = MixColor(theme::Sk().panelBody, color, audible ? (cs == ui::ControlState::Hover ? 0.22f : 0.16f) : 0.06f);
+        }
         p.FillRound(r, clipRadius, bodyC);
         p.FillRound({r.x, r.y, r.w, titleH + clipRadius}, clipRadius, titleC);
         p.Fill({r.x, r.y + titleH, r.w, clipRadius}, bodyC);
@@ -1088,6 +1175,51 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
                 }
             }
         }
+        if (clip.kind == model::ClipKind::Automation && clip.automation && autoBox.height > 3 * s) {
+            // The curve: filled beneath, a line through the points, the points.
+            const model::Automation& a = *clip.automation;
+            const ui::Color lineC = audible ? Brighten(color, 0.3f) : theme::WithAlpha(color, 90);
+            const ui::Color fillC = theme::WithAlpha(color, audible ? 95 : 30);
+            const float bottom = autoBox.top + autoBox.height;
+            const float x0c = std::max(inner.x, grid.x), x1c = std::min(inner.Right(), grid.Right());
+            const float stepPx = std::max(1.0f, std::round(s));
+            for (float px = x0c; px < x1c; px += stepPx) {
+                const float y = autoBox.Y(model::AutomationValueAt(a, autoBox.BeatAt(px + stepPx * 0.5f)));
+                p.Fill({std::round(px), std::round(y), stepPx, std::max(0.0f, std::round(bottom - y))}, fillC);
+            }
+            std::vector<ui::Point> curve;
+            curve.push_back({autoBox.X(clip.offsetBeats), autoBox.Y(model::AutomationValueAt(a, clip.offsetBeats))});
+            for (const model::AutomationPoint& pt : a.points) {
+                if (pt.beat > clip.offsetBeats && pt.beat < clip.offsetBeats + clip.lengthBeats) curve.push_back({autoBox.X(pt.beat), autoBox.Y(pt.value)});
+            }
+            const double endB = clip.offsetBeats + clip.lengthBeats;
+            curve.push_back({autoBox.X(endB), autoBox.Y(model::AutomationValueAt(a, endB))});
+            const float lw = std::max(1.5f, std::round(1.5f * s));
+            for (std::size_t i = 1; i < curve.size(); ++i) p.Line(curve[i - 1], curve[i], lw, lineC);
+            // Points: hollow-looking dots; the hovered or dragged one larger.
+            std::optional<std::size_t> hot;
+            if (plAutoDrag_ && plAutoDrag_->clip == cid) hot = plAutoDrag_->point;
+            else if (cs != ui::ControlState::Normal) hot = AutomationPointAt(a.points, autoBox, pointer_.Position().x, pointer_.Position().y, std::round(7 * s));
+            for (std::size_t i = 0; i < a.points.size(); ++i) {
+                const model::AutomationPoint& pt = a.points[i];
+                if (pt.beat < clip.offsetBeats || pt.beat > endB) continue;
+                const ui::Point c{autoBox.X(pt.beat), autoBox.Y(pt.value)};
+                const float pr = std::round((hot == i ? 4.5f : 3.0f) * s);
+                p.Circle(c, pr + std::round(1.5f * s), theme::WithAlpha(theme::Sk().panelBody, 220));
+                p.Circle(c, pr, hot == i ? theme::Sk().text : lineC);
+            }
+            if (hot && cs != ui::ControlState::Normal) {
+                const model::AutomationPoint& pt = a.points[*hot];
+                const ui::Rect tipAt{autoBox.X(pt.beat) - 4 * s, autoBox.Y(pt.value) - 4 * s, 8 * s, 8 * s};
+                DrawTooltip(p, tipAt, AutomationValueText(a, pt.value) + "  -  drag to move, right-click to delete");
+            } else if (cs == ui::ControlState::Hover) {
+                const ui::Point at = pointer_.Position();
+                if (at.y >= autoBox.top) {
+                    DrawTooltip(p, {at.x - 4 * s, at.y - 4 * s, 8 * s, 8 * s},
+                                AutomationValueText(a, model::AutomationValueAt(a, autoBox.BeatAt(at.x))) + "  -  double-click to add a point");
+                }
+            }
+        }
         if (selected) p.StrokeRound(r.Inset(-std::round(1 * s)), clipRadius + s, std::max(1.5f, std::round(1.5f * s)), theme::Sk().accent);
         // Comp tool: the phrase being picked on this take.
         if (plTool_ == PlaylistTool::Comp && plCompClip_ == cid) {
@@ -1109,7 +1241,10 @@ void DawApp::DrawPlaylist(ui::Painter& p, const ui::Rect& body) {
 
         // Right edge: drag to resize (Draw, Paint, Select).
         if (plTool_ == PlaylistTool::Draw || plTool_ == PlaylistTool::Paint || plTool_ == PlaylistTool::Select) {
-            const ui::Rect edge{r.Right() - std::round(6 * s), r.y, std::round(8 * s), r.h};
+            // On an automation clip only the title bar resizes, so its end point
+            // (on the clip's edge) can still be dragged.
+            const float edgeH = clip.kind == model::ClipKind::Automation ? std::min(r.h, titleH) : r.h;
+            const ui::Rect edge{r.Right() - std::round(6 * s), r.y, std::round(8 * s), edgeH};
             const ui::WidgetId eid = ui::MakeWidgetId(kWPlaylistClipEdge, cid);
             Interact(eid, edge, [this, cid](const ui::PointerEvent& e) {
                 const model::Project& d = undo_.Document();

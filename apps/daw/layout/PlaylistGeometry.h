@@ -5,6 +5,7 @@
 #include "rgsdaw/model/Project.h"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace rgsdaw::app {
@@ -48,5 +49,20 @@ private:
 // (either order).
 std::vector<std::uint32_t> ClipsInBox(const model::Project& project, double beat0, double beat1, std::uint32_t lane0,
                                       std::uint32_t lane1);
+
+// An automation clip drawn in a box: clip beat `b` (offsetBeats..offsetBeats
+// + lengthBeats) at x = left + (b - offsetBeats) * pxPerBeat; value v at
+// y = top + (1 - v) * height.
+struct AutomationBox {
+    float left = 0.0f, top = 0.0f, height = 1.0f, pxPerBeat = 1.0f;
+    double offsetBeats = 0.0, lengthBeats = 0.0;
+    float X(double beat) const noexcept { return left + static_cast<float>((beat - offsetBeats) * static_cast<double>(pxPerBeat)); }
+    float Y(float value) const noexcept { return top + (1.0f - value) * height; }
+    double BeatAt(float x) const noexcept { return offsetBeats + static_cast<double>((x - left) / pxPerBeat); }
+    float ValueAt(float y) const noexcept;
+};
+// The visible point nearest (x, y) within `radius` px, or none.
+std::optional<std::size_t> AutomationPointAt(const std::vector<model::AutomationPoint>& points, const AutomationBox& box, float x, float y,
+                                             float radius);
 
 } // namespace rgsdaw::app

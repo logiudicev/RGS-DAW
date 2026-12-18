@@ -136,6 +136,21 @@ bool ValidAutomationPoints(const std::vector<AutomationPoint>& points);
 // New points for an automation clip (dragging a point: one mergeKey per drag).
 std::unique_ptr<Edit> MakeSetAutomationPoints(const Project& project, std::uint32_t clipId, std::vector<AutomationPoint> points,
                                               std::string mergeKey = {});
+// A new automation clip, flat at `value` (the control's position now), on
+// the Playlist track below the last one in use, from startBeat for
+// lengthBeats. Its id is project.nextClipId.
+std::unique_ptr<Edit> MakeAddAutomationClip(const Project& project, AutomationTarget target, std::uint32_t id, std::string param,
+                                            float value, double startBeat, double lengthBeats);
+// Point edits on a curve (no project: the Playlist turns the result into
+// MakeSetAutomationPoints). A point moves only between its neighbours, values
+// stay 0..1, and the last point can't be removed.
+std::vector<AutomationPoint> MoveAutomationPoint(std::vector<AutomationPoint> points, std::size_t index, double beat, float value);
+// Returns the new points and the new point's index.
+std::pair<std::vector<AutomationPoint>, std::size_t> InsertAutomationPoint(std::vector<AutomationPoint> points, double beat, float value);
+std::vector<AutomationPoint> RemoveAutomationPoint(std::vector<AutomationPoint> points, std::size_t index);
+// Where an automation clip goes by default: the loop while it's on, else
+// the song from its start marker to its end.
+std::pair<double, double> AutomationClipSpan(const Project& project);
 std::unique_ptr<Edit> MakeAddClip(const Project& project, Clip clip);
 // A finished recording, one entry per recorded channel, as one step: the
 // channel's existing audio clips keep playing the take they played (they

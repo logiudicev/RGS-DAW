@@ -117,3 +117,77 @@ TEST_CASE("automation file: clips save and load; bad ones are reported at their 
     REQUIRE_FALSE(bad2.Ok());
     CHECK(bad2.errors.front().path == "/clips/0/automation/points/1");
 }
+
+TEST_CASE("create automation clip: flat at the control's value, on a new track, over the loop or the song") {
+    Project p = Song();
+    // Nothing on the Playlist: track 1 (lane 0), the song's default span.
+    auto [start, length] = AutomationClipSpan(p);
+    CHECK(start == 0.0);
+    CHECK(length > 0.0);
+    auto edit = MakeAddAutomationClip(p, AutomationTarget::ChannelVolume, 1, {}, 0.75f, 0.0, 16.0);
+    REQUIRE(edit != nullptr);
+    CHECK(edit->Name() == "Create automation clip");
+    const std::uint32_t id = p.nextClipId;
+    const Project before = p;
+    edit->Apply(p);
+    const Clip* c = p.FindClip(id);
+    REQUIRE(c != nullptr);
+    CHECK(c->lane == 0);
+    CHECK(c->kind == ClipKind::Automation);
+    CHECK(c->automation->points == std::vector<AutomationPoint>{{0.0, 0.75f}, {16.0, 0.75f}});
+    // The next one goes below it; Master needs no id.
+    auto master = MakeAddAutomationClip(p, AutomationTarget::MasterVolume, 77, {}, 2.0f, 4.0, 8.0);
+    REQUIRE(master != nullptr);
+    master->Apply(p);
+    const Clip* m = p.FindClip(id + 1);
+    REQUIRE(m != nullptr);
+    CHECK(m->lane == 1);
+    CHECK(m->automation->id == 0);
+    CHECK(m->automation->points.front().value == 1.0f); // clamped
+    // Loop on: the loop's span.
+    p.markers.loop = true;
+    p.markers.loopStartBeat = 8.0;
+    p.markers.loopEndBeat = 12.0;
+    CHECK(AutomationClipSpan(p) == std::pair<double, double>{8.0, 4.0});
+    // Refused: a target that isn't there, a plugin's parameter id missing, no length.
+    CHECK(MakeAddAutomationClip(p, AutomationTarget::BusPan, 99, {}, 0.5f, 0.0, 4.0) == nullptr);
+    CHECK(MakeAddAutomationClip(p, AutomationTarget::EffectParam, 5, {}, 0.5f, 0.0, 4.0) == nullptr);
+    CHECK(MakeAddAutomationClip(p, AutomationTarget::ChannelPan, 1, {}, 0.5f, 0.0, 0.0) == nullptr);
+    CHECK(MakeAddAutomationClip(p, AutomationTarget::EffectParam, 5, "output", 0.5f, 0.0, 4.0) != nullptr);
+    master->Revert(p);
+    edit->Revert(p);
+    p.markers = before.markers;
+    CHECK(p == before);
+}
+
+TEST_CASE("automation point edits: move between neighbours, insert in order, never remove the last") {
+    const std::vector<AutomationPoint> pts{{0.0, 0.2f}, {4.0, 0.8f}, {8.0, 0.5f}};
+    auto moved = MoveAutomationPoint(pts, 1, 9.0, 1.5f);
+    CHECK(moved[1].beat == 8.0); // stops at the next point
+    CHECK(moved[1].value == 1.0f);
+    moved = MoveAutomationPoint(pts, 1, -3.0, -1.0f);
+    CHECK(moved[1].beat == 0.0);
+    CHECK(moved[1].value == 0.0f);
+    moved = MoveAutomationPoint(pts, 2, 12.0, 0.4f); // the last can go later
+    CHECK(moved[2].beat == 12.0);
+    moved = MoveAutomationPoint(pts, 0, 2.0, 0.3f); // the first can move right, up to the next
+    CHECK(moved[0].beat == 2.0);
+    CHECK(MoveAutomationPoint(pts, 7, 1.0, 0.1f) == pts);
+    CHECK(ValidAutomationPoints(MoveAutomationPoint(pts, 1, 6.0, 0.4f)));
+
+    auto [ins, at] = InsertAutomationPoint(pts, 6.0, 0.9f);
+    CHECK(at == 2);
+    CHECK(ins.size() == 4);
+    CHECK(ins[2] == AutomationPoint{6.0, 0.9f});
+    CHECK(ValidAutomationPoints(ins));
+    auto [step, at2] = InsertAutomationPoint(pts, 4.0, 0.1f); // same beat: after, a step
+    CHECK(at2 == 2);
+    CHECK(step[1].value == 0.8f);
+    CHECK(step[2].value == 0.1f);
+    CHECK(AutomationValueAt(Automation{AutomationTarget::MasterVolume, 0, {}, step}, 4.0001) == doctest::Approx(0.1f).epsilon(0.01));
+
+    auto removed = RemoveAutomationPoint(pts, 1);
+    CHECK(removed == std::vector<AutomationPoint>{{0.0, 0.2f}, {8.0, 0.5f}});
+    const std::vector<AutomationPoint> one{{0.0, 0.3f}};
+    CHECK(RemoveAutomationPoint(one, 0) == one);
+}

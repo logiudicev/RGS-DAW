@@ -435,6 +435,12 @@ private:
     // Playlist
     double plScrollBeats_ = 0.0;
     float plScrollY_ = 0.0f;
+    std::optional<std::uint32_t> plRevealLane_; // scroll this lane into view next draw
+    struct AutomationDrag {
+        std::uint32_t clip = 0;
+        std::size_t point = 0;
+    };
+    std::optional<AutomationDrag> plAutoDrag_; // the automation point being dragged
     float plPixelsPerBeat_ = 24.0f; // logical
     // Playlist state.
     PlaylistTool plTool_ = PlaylistTool::Draw;
@@ -548,6 +554,20 @@ private:
     friend class AppSnapshotIo;
     // A channel strip's menu (right-click): its instrument's outputs and where each goes.
     void ChannelMenu(std::uint32_t trackId);
+    // Automation clips (Automation.cpp): the right-click menu on a fader,
+    // pan or effect knob; what a clip is called; the control's 0..1 position
+    // now (the Mixer's), and on the curve at the playhead in song mode.
+    void AutomationMenu(model::AutomationTarget target, std::uint32_t id, std::string param = {});
+    void CreateAutomationClip(const model::Automation& a);
+    std::string AutomationName(const model::Automation& a) const;
+    float ControlPosition(const model::Automation& a) const;
+    std::optional<float> AutomatedPosition(model::AutomationTarget target, std::uint32_t id, std::string_view param = {}) const;
+    const dsp::ParamInfo* AutomatedParamInfo(const model::Automation& a) const;
+    ui::Color AutomationColor(const model::Automation& a) const;
+    // What a control shows: its automation at the playhead, else its own value.
+    float ShownGainDb(model::AutomationTarget target, std::uint32_t id, float gainDb) const;
+    float ShownPan(model::AutomationTarget target, std::uint32_t id, float pan) const;
+    std::string AutomationValueText(const model::Automation& a, float position) const; // "-6.0 dB", "25% L", "1.2 kHz"
     // The channel's instrument plugin's outputs, main first (empty if none is running).
     std::vector<std::string> InstrumentOutputNames(std::uint32_t trackId) const;
     void SendMenu(std::uint32_t trackId, std::uint32_t busId);

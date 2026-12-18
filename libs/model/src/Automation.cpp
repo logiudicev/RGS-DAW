@@ -93,4 +93,62 @@ std::unique_ptr<Edit> MakeSetAutomationPoints(const Project& project, std::uint3
     return MakeSnapshotEdit(project, std::move(after), "Edit automation", std::move(mergeKey));
 }
 
+std::unique_ptr<Edit> MakeAddAutomationClip(const Project& project, AutomationTarget target, std::uint32_t id, std::string param,
+                                            float value, double startBeat, double lengthBeats) {
+    if (!std::isfinite(value) || !std::isfinite(lengthBeats) || lengthBeats <= 0.0) return nullptr;
+    value = std::clamp(value, 0.0f, 1.0f);
+    Clip c;
+    c.kind = ClipKind::Automation;
+    c.startBeat = startBeat;
+    c.lengthBeats = lengthBeats;
+    std::uint32_t lane = 0;
+    bool any = false;
+    for (const Clip& other : project.clips) {
+        lane = std::max(lane, other.lane);
+        any = true;
+    }
+    c.lane = any ? lane + 1 : 0;
+    if (c.lane >= kMaxPlaylistLanes) return nullptr;
+    c.automation = Automation{target, target == AutomationTarget::MasterVolume ? 0u : id, std::move(param),
+                              {{0.0, value}, {lengthBeats, value}}};
+    if (!AutomationTargetExists(project, *c.automation)) return nullptr;
+    auto edit = MakeAddClip(project, std::move(c));
+    if (!edit) return nullptr;
+    Project after = project;
+    edit->Apply(after);
+    return MakeSnapshotEdit(project, std::move(after), "Create automation clip");
+}
+
+std::pair<double, double> AutomationClipSpan(const Project& project) {
+    const SongMarkers& m = project.markers;
+    if (m.loop && m.loopEndBeat > m.loopStartBeat) return {m.loopStartBeat, m.loopEndBeat - m.loopStartBeat};
+    const double end = project.SongEndBeat();
+    const double start = std::max(0.0, m.startBeat);
+    return {start, end > start ? end - start : 16.0};
+}
+
+std::vector<AutomationPoint> MoveAutomationPoint(std::vector<AutomationPoint> points, std::size_t index, double beat, float value) {
+    if (index >= points.size() || !std::isfinite(beat) || !std::isfinite(value)) return points;
+    const double lo = index > 0 ? points[index - 1].beat : 0.0;
+    const double hi = index + 1 < points.size() ? points[index + 1].beat : std::max(beat, lo);
+    points[index].beat = std::clamp(beat, lo, std::max(lo, hi));
+    points[index].value = std::clamp(value, 0.0f, 1.0f);
+    return points;
+}
+
+std::pair<std::vector<AutomationPoint>, std::size_t> InsertAutomationPoint(std::vector<AutomationPoint> points, double beat, float value) {
+    if (!std::isfinite(beat) || !std::isfinite(value)) return {std::move(points), 0};
+    beat = std::max(0.0, beat);
+    // After any points at the same beat, so a new point there makes a step.
+    const auto at = std::upper_bound(points.begin(), points.end(), beat, [](double b, const AutomationPoint& p) { return b < p.beat; });
+    const auto index = static_cast<std::size_t>(at - points.begin());
+    points.insert(at, AutomationPoint{beat, std::clamp(value, 0.0f, 1.0f)});
+    return {std::move(points), index};
+}
+
+std::vector<AutomationPoint> RemoveAutomationPoint(std::vector<AutomationPoint> points, std::size_t index) {
+    if (points.size() > 1 && index < points.size()) points.erase(points.begin() + static_cast<std::ptrdiff_t>(index));
+    return points;
+}
+
 } // namespace rgsdaw::model

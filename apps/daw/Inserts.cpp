@@ -391,7 +391,11 @@ void DawApp::DrawParamKnob(ui::Painter& p, const dsp::ParamInfo& info, ui::Widge
                            const char* name, const ParamGetter& get, const ParamSetter& set) {
     const float s = scale_;
     const std::string paramId = info.id;
-    const float v = get(paramId, info.def);
+    float v = get(paramId, info.def);
+    // An automated effect knob follows its clip while the song plays.
+    if (!effectEditor_.sampler) {
+        if (auto pos = AutomatedPosition(model::AutomationTarget::EffectParam, effectEditor_.slotId, paramId)) v = FromNorm(info, *pos);
+    }
     const std::string label = name != nullptr ? std::string(name) : std::string(info.name);
     // Toggles and two-way choices are a button that steps through; longer
     // choices (the delay's 13 divisions) are a stepped knob.
@@ -417,6 +421,10 @@ void DawApp::DrawParamKnob(ui::Painter& p, const dsp::ParamInfo& info, ui::Widge
     const bool bipolar = info.min < 0.0f && info.max > 0.0f && (info.unit == dsp::ParamUnit::Db || info.unit == dsp::ParamUnit::Semitones);
     const std::string tip = label + "  " + ParamText(info, v) + "  -  drag (Shift: fine), double-click: default";
     DrawLabelledKnob(p, wid, c, r, ToNorm(info, v), bipolar, color, tip, [this, paramId, info, get, set](const ui::PointerEvent& e) {
+        if (e.kind == ui::PointerEventKind::RightClick && !effectEditor_.sampler) {
+            AutomationMenu(model::AutomationTarget::EffectParam, effectEditor_.slotId, paramId);
+            return;
+        }
         switch (e.kind) {
         case ui::PointerEventKind::DragStart:
             undo_.BreakMerge();

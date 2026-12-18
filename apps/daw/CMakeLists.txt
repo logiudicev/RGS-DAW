@@ -40,6 +40,7 @@ add_executable(rgs-daw
     PluginList.cpp
     Reamp.cpp
     MidiNotes.cpp
+    Automation.cpp
     PianoRoll.cpp
     Mixer.cpp
     Inserts.cpp

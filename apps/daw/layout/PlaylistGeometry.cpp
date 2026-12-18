@@ -107,4 +107,26 @@ std::vector<std::uint32_t> ClipsInBox(const model::Project& project, double beat
     return ids;
 }
 
+float AutomationBox::ValueAt(float y) const noexcept {
+    if (height <= 0.0f) return 0.5f;
+    return std::clamp(1.0f - (y - top) / height, 0.0f, 1.0f);
+}
+
+std::optional<std::size_t> AutomationPointAt(const std::vector<model::AutomationPoint>& points, const AutomationBox& box, float x, float y,
+                                             float radius) {
+    std::optional<std::size_t> best;
+    float bestD = radius * radius;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const model::AutomationPoint& pt = points[i];
+        if (pt.beat < box.offsetBeats || pt.beat > box.offsetBeats + box.lengthBeats) continue; // sliced off
+        const float dx = box.X(pt.beat) - x, dy = box.Y(pt.value) - y;
+        const float d = dx * dx + dy * dy;
+        if (d <= bestD) { // ties: the later point (the one on top)
+            bestD = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
 } // namespace rgsdaw::app
