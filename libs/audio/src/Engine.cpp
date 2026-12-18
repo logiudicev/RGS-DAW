@@ -183,6 +183,7 @@ void Engine::SwapInNewGraph() noexcept {
             retired_.TryPush(std::move(finished)); // room checked above
         }
         current_ = next;
+        silentFrames_ = 0; // a new graph runs at least until it's been silent a while
     }
 }
 
@@ -766,6 +767,20 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
         }
     }
 
+    // Idle: stopped and silent for a while, nothing pending: the output is
+    // already zeroed, so skip the graph. The loudness meter still gets the
+    // silence, so it falls as it should.
+    if (current_ != nullptr && idleAllowed_.load(std::memory_order_relaxed) && !Busy(playing) &&
+        silentFrames_ >= static_cast<std::uint64_t>(kIdleAfterSeconds * current_->sampleRate)) {
+        idling_.store(true, std::memory_order_relaxed);
+        const std::size_t room = std::min(outLeft_.AvailableToWrite(), outRight_.AvailableToWrite());
+        const std::size_t n = std::min<std::size_t>(room, frames);
+        outLeft_.Write(left, n);
+        outRight_.Write(right, n);
+        return;
+    }
+    idling_.store(false, std::memory_order_relaxed);
+
     if (current_ != nullptr) {
         // Device blocks longer than the graph's scratch size are split, and so
         // are blocks that cross the loop end or the song end.
@@ -843,6 +858,12 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
     }
     StoreMax(peakLeft_, peakL);
     StoreMax(peakRight_, peakR);
+    // Counting toward idle: silent output while nothing's going on.
+    if (peakL <= kSilence && peakR <= kSilence && !Busy(playing_.load(std::memory_order_relaxed))) {
+        silentFrames_ += frames;
+    } else {
+        silentFrames_ = 0;
+    }
     // The loudness meter's copy: both channels or neither, so they stay in step.
     const std::size_t room = std::min(outLeft_.AvailableToWrite(), outRight_.AvailableToWrite());
     const std::size_t n = std::min<std::size_t>(room, frames);
@@ -852,6 +873,20 @@ void Engine::Process(const float* const* inputs, std::uint32_t inputCount, float
     // The metronome goes on last: heard, but not metered or in the master volume.
     if (current_ != nullptr) MixClicks(*current_, left, right, frames);
     clickCount_ = 0;
+}
+
+bool Engine::Busy(bool playing) const noexcept {
+    if (playing) return true;
+    if (previewSerial_.load(std::memory_order_acquire) != previewSeen_) return true; // a preview just asked for
+    if (previewPos_ != ~std::uint64_t{0} || clickPos_ != ~std::size_t{0}) return true;
+    if (instPreview_.track != 0 && (instPreview_.framesLeft > 0 || instPreview_.onPending)) return true;
+    if (instPreview_.releaseTrack != 0) return true;
+    if (current_ != nullptr) {
+        for (const TrackNode& t : current_->tracks) {
+            if (t.armed || t.monitor) return true; // live input
+        }
+    }
+    return false;
 }
 
 void Engine::ScheduleClicks(const RenderGraph& g, std::uint64_t position, std::uint32_t offset, std::uint32_t frames) noexcept {

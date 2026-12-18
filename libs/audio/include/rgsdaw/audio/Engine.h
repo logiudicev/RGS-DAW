@@ -50,6 +50,11 @@ public:
     void Stop() noexcept;
     bool IsPlaying() const noexcept { return playing_.load(std::memory_order_acquire); }
     bool IsRecording() const noexcept { return recording_.load(std::memory_order_acquire); }
+    // True while stopped and silent long enough that the graph isn't being run (tests).
+    bool Idling() const noexcept { return idling_.load(std::memory_order_relaxed); }
+    // Idle skipping on (default) or off: off runs the graph every block while
+    // stopped (for a plugin that needs blocks all the time; RGSDAW_NO_IDLE=1).
+    void SetIdleAllowed(bool allowed) noexcept { idleAllowed_.store(allowed, std::memory_order_relaxed); }
     std::uint64_t PositionFrames() const noexcept { return position_.load(std::memory_order_relaxed); }
     // Auditions a note on the built-in voice, through Master, playing or not
     // (clicking a piano key or placing a note). A new one replaces the last.
@@ -146,6 +151,16 @@ private:
     std::uint32_t previewSeen_ = 0;          // audio thread
     ScheduledNote previewNote_{};            // audio thread: start 0, end = length
     std::uint64_t previewPos_ = ~std::uint64_t{0}; // audio thread: frames into the note, or none
+    // Idle (audio thread): how long the output has been silent while nothing
+    // was going on. Past kIdleAfterSeconds the graph isn't run at all until
+    // something starts (play, a preview, a new graph, an armed or monitored
+    // channel): silence costs next to nothing.
+    static constexpr double kIdleAfterSeconds = 1.0;
+    static constexpr float kSilence = 1e-7f; // -140 dBFS
+    std::uint64_t silentFrames_ = 0;
+    std::atomic<bool> idling_{false};
+    std::atomic<bool> idleAllowed_{true};
+    bool Busy(bool playing) const noexcept;
     // Metronome (audio thread): clicks due in this device block, and the one sounding.
     struct ClickEvent {
         std::uint32_t offset = 0;

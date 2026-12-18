@@ -885,6 +885,9 @@ bool DawApp::Init(std::string& error) {
         StartAudio();
     }
     LoadPluginStatus(); // before the first sync launches any plugin: blocked ones stay off
+    if (const char* noIdle = std::getenv("RGSDAW_NO_IDLE"); noIdle != nullptr && *noIdle != '\0' && *noIdle != '0') {
+        engine_.SetIdleAllowed(false); // run the graph every block, even stopped and silent
+    }
     SyncWithDocument();
     settingsFile_ = model::DefaultUserSettingsFile();
     {

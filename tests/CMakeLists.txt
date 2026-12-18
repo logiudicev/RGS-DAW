@@ -19,6 +19,7 @@ add_executable(rgsdaw_unit_tests
     unit/audio/TestMultiOutput.cpp
     unit/audio/TestTakeStream.cpp
     unit/audio/TestMetronome.cpp
+    unit/audio/TestEngineIdle.cpp
     unit/audio/TestEngineBuses.cpp
     unit/audio/TestEngineLatency.cpp
     unit/audio/TestRecording.cpp
